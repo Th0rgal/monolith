@@ -46,6 +46,27 @@
 
         </activity>
 
+        <activity
+            android:name=".starship.MonolithCoverActivity"
+            android:exported="true"
+            android:label="Monolith Cover"
+            android:launchMode="singleTask"
+            android:taskAffinity="de.mm20.launcher2.cover"
+            android:theme="@style/LauncherTheme"
+            android:resizeableActivity="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.SECONDARY_HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="moto_cli_fullscreen_mode"
+                android:value="true" />
+            <meta-data
+                android:name="moto_cli_default_display_mode"
+                android:value="fullscreen" />
+        </activity>
+
         <service
             android:name=".starship.StarshipShellService"
             android:exported="true"
