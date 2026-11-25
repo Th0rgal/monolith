@@ -2,14 +2,15 @@ package de.mm20.launcher2.ui.starship
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.os.BatteryManager
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,7 +32,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.mm20.launcher2.ui.component.LauncherCard
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -47,7 +52,8 @@ import kotlinx.coroutines.delay
 
 /**
  * Adaptive Razr 60 Ultra Back/Cover Screen ("Pocket Mode") home experience.
- * Respects the bottom-right twin camera exclusion zone (`cameraSafeEndPadding >= 230dp`).
+ * Uses the bottom crop of the active main-screen wallpaper (Dark/Light synced)
+ * and strictly avoids the bottom-right twin camera rings (`cameraSafeEndPadding >= 230dp`).
  */
 @Composable
 fun StarshipPocketHome(
@@ -57,6 +63,18 @@ fun StarshipPocketHome(
     val context = LocalContext.current
     val isDark = LocalDarkTheme.current
     val media by StarshipLiveState.media.collectAsState()
+
+    val wallpaperBmp = remember(isDark) {
+        val name = if (isDark) "omarchnix-dark.jpg" else "omarchnix-light.jpg"
+        val file = File("/sdcard/Pictures/OmarchnixWallpapers/$name")
+        if (file.exists()) {
+            try {
+                BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+            } catch (_: Throwable) {
+                null
+            }
+        } else null
+    }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var batteryPct by remember { mutableIntStateOf(readBatteryPct(context)) }
@@ -73,13 +91,54 @@ fun StarshipPocketHome(
         SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(nowMs)).uppercase(Locale.getDefault())
     }
     val green = if (isDark) Color(0xFF199E70) else Color(0xFF10855B)
+    val heroFg = if (isDark) Color(0xFFF4F4F5) else Color(0xFF111318)
+    val heroSubtle = if (isDark) Color(0xFFD4D4D8) else Color(0xFF3A3F4B)
 
     Box(modifier = Modifier.fillMaxSize()) {
+        // Bottom half of the active main-screen wallpaper (continuous physical fold feel)
+        if (wallpaperBmp != null) {
+            Image(
+                bitmap = wallpaperBmp,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.BottomCenter,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // Subtle contrast scrim so the Michelangelus clock & date stay razor-sharp
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = if (isDark) {
+                                listOf(
+                                    Color.Black.copy(alpha = 0.42f),
+                                    Color.Black.copy(alpha = 0.14f),
+                                    Color.Black.copy(alpha = 0.36f),
+                                )
+                            } else {
+                                listOf(
+                                    Color.White.copy(alpha = 0.45f),
+                                    Color.White.copy(alpha = 0.12f),
+                                    Color.White.copy(alpha = 0.30f),
+                                )
+                            }
+                        )
+                    )
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
@@ -90,15 +149,16 @@ fun StarshipPocketHome(
                 Text(
                     text = dateText,
                     style = MaterialTheme.typography.labelSmall,
-                    letterSpacing = 0.8.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.9.sp,
+                    color = heroSubtle,
                 )
                 LauncherCard(
-                    backgroundOpacity = 0.42f,
+                    backgroundOpacity = 0.50f,
                     shape = RoundedCornerShape(10.dp),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -111,22 +171,23 @@ fun StarshipPocketHome(
                         Text(
                             text = "$batteryPct%",
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 }
             }
 
-            // Editorial Michelangelus clock (via MaterialTheme.typography.displayLarge)
+            // Editorial Michelangelus clock
             Text(
                 text = timeText,
                 style = MaterialTheme.typography.displayLarge,
-                fontSize = 58.sp,
-                lineHeight = 60.sp,
-                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 64.sp,
+                lineHeight = 66.sp,
+                color = heroFg,
             )
 
-            // Live glance strip (Spotify Now Playing or Scribe/SideSystem quick glance)
+            // Frosted live glance strip (Spotify Now Playing or Scribe quick capture)
             LauncherCard(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -138,19 +199,19 @@ fun StarshipPocketHome(
                             launchPkg(context, "com.th0rgal.orbvoice")
                         }
                     },
-                backgroundOpacity = 0.46f,
+                backgroundOpacity = 0.50f,
                 shape = RoundedCornerShape(16.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (media != null) media!!.title else "Scribe · Tap to capture",
+                            text = if (media != null) media!!.title else "Scribe · Tap to record",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -168,10 +229,10 @@ fun StarshipPocketHome(
                         }
                     }
                     if (media != null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
                                 text = "⏸",
-                                fontSize = 15.sp,
+                                fontSize = 16.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.clickable {
                                     media?.controller?.transportControls?.pause()
@@ -179,7 +240,7 @@ fun StarshipPocketHome(
                             )
                             Text(
                                 text = "⏭",
-                                fontSize = 15.sp,
+                                fontSize = 16.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.clickable {
                                     media?.controller?.transportControls?.skipToNext()
@@ -195,13 +256,13 @@ fun StarshipPocketHome(
         LauncherCard(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 12.dp, end = cameraSafeEndPadding, bottom = 12.dp),
-            backgroundOpacity = 0.42f,
+                .padding(start = 14.dp, end = cameraSafeEndPadding, bottom = 14.dp),
+            backgroundOpacity = 0.48f,
             shape = RoundedCornerShape(24.dp),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PocketDockBtn("Mic") { launchPkg(context, "com.th0rgal.orbvoice") }
@@ -225,7 +286,7 @@ private fun PocketDockBtn(label: String, onClick: () -> Unit) {
         modifier = Modifier
             .height(36.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
