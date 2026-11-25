@@ -212,6 +212,19 @@ internal object FeedComponent : ScaffoldComponent() {
 
             // Core personal apps
             OrbTodayCard(
+                title = "Monolith Voice Agent",
+                subtitle = "Ask anything or control phone inside Dynamic Island",
+                dotColor = blue,
+                onClick = {
+                    context.startForegroundService(
+                        Intent(context, StarshipShellService::class.java).apply {
+                            action = StarshipShellService.ACTION_VOICE_AGENT
+                        }
+                    )
+                },
+            )
+
+            OrbTodayCard(
                 title = "Scribe",
                 subtitle = "Voice capture, transcription & live translation",
                 dotColor = red,

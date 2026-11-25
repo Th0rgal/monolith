@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.app.WallpaperManager
-import android.os.IBinder
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -19,7 +18,13 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -87,12 +92,32 @@ data class StarshipMedia(
     val controller: MediaController?,
 )
 
+enum class AgentPhase { Idle, Listening, Thinking, Replying }
+
+data class MonolithAgentUi(
+    val phase: AgentPhase = AgentPhase.Idle,
+    val transcript: String = "",
+    val reply: String = "",
+    val actionTaken: String? = null,
+)
+
 object StarshipLiveState {
     private val _media = MutableStateFlow<StarshipMedia?>(null)
     val media = _media.asStateFlow()
 
+    private val _agent = MutableStateFlow(MonolithAgentUi())
+    val agent = _agent.asStateFlow()
+
     fun updateMedia(m: StarshipMedia?) {
         _media.value = m
+    }
+
+    fun updateAgent(ui: MonolithAgentUi) {
+        _agent.value = ui
+    }
+
+    fun resetAgent() {
+        _agent.value = MonolithAgentUi()
     }
 }
 
@@ -156,15 +181,96 @@ class StarshipShellService : Service() {
         syncWallpaperForMode(isNightMode(newConfig))
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var speechRecognizer: SpeechRecognizer? = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_SYNC_WALLPAPER) {
-            lastAppliedDark = null
-            syncWallpaperForMode(isNightMode(resources.configuration))
+        when (intent?.action) {
+            ACTION_SYNC_WALLPAPER -> {
+                lastAppliedDark = null
+                syncWallpaperForMode(isNightMode(resources.configuration))
+            }
+            ACTION_VOICE_AGENT -> {
+                val injected = intent.getStringExtra("prompt")?.trim().orEmpty()
+                if (injected.isNotEmpty()) {
+                    executeAgentPrompt(injected)
+                } else {
+                    startVoiceCapture()
+                }
+            }
         }
         return START_STICKY
     }
 
+    private fun startVoiceCapture() {
+        mainHandler.post {
+            try {
+                speechRecognizer?.destroy()
+                if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                    StarshipLiveState.updateAgent(
+                        MonolithAgentUi(
+                            phase = AgentPhase.Replying,
+                            reply = "SpeechRecognizer unavailable on device.",
+                        )
+                    )
+                    return@post
+                }
+                val sr = SpeechRecognizer.createSpeechRecognizer(this)
+                speechRecognizer = sr
+                StarshipLiveState.updateAgent(MonolithAgentUi(phase = AgentPhase.Listening, transcript = "Listening…"))
+                sr.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) {
+                        StarshipLiveState.updateAgent(
+                            MonolithAgentUi(phase = AgentPhase.Replying, reply = "Voice capture ended (code $error).")
+                        )
+                    }
+                    override fun onPartialResults(partial: Bundle?) {
+                        val text = partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                        if (text.isNotEmpty()) {
+                            StarshipLiveState.updateAgent(MonolithAgentUi(phase = AgentPhase.Listening, transcript = text))
+                        }
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                        executeAgentPrompt(text)
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+                val recIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                }
+                sr.startListening(recIntent)
+            } catch (t: Throwable) {
+                StarshipLiveState.updateAgent(
+                    MonolithAgentUi(phase = AgentPhase.Replying, reply = "Mic error: ${t.message?.take(60)}")
+                )
+            }
+        }
+    }
+
+    private fun executeAgentPrompt(prompt: String) {
+        StarshipLiveState.updateAgent(MonolithAgentUi(phase = AgentPhase.Thinking, transcript = prompt))
+        serviceScope.launch {
+            val res = MonolithAgentHarness.run(this@StarshipShellService, prompt)
+            StarshipLiveState.updateAgent(
+                MonolithAgentUi(
+                    phase = AgentPhase.Replying,
+                    transcript = prompt,
+                    reply = res.reply,
+                    actionTaken = res.actionTaken,
+                )
+            )
+        }
+    }
+
     override fun onDestroy() {
+        mainHandler.post { speechRecognizer?.destroy() }
         serviceScope.cancel()
         try {
             mediaManager?.removeOnActiveSessionsChangedListener(sessionsListener)
@@ -256,8 +362,8 @@ class StarshipShellService : Service() {
 
         val notif = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setContentTitle("Starship")
-            .setContentText("Island & Dark/Light wallpaper sync")
+            .setContentTitle("Monolith")
+            .setContentText("Island, Voice Agent & Dark/Light wallpaper sync")
             .setOngoing(true)
             .setContentIntent(openIntent)
             .build()
@@ -297,6 +403,7 @@ class StarshipShellService : Service() {
                         if (this.visibility != target) this.visibility = target
                     },
                     onLaunch = { pkg -> launchPackage(pkg) },
+                    onStartVoice = { startVoiceCapture() },
                 )
             }
         }
@@ -333,6 +440,7 @@ class StarshipShellService : Service() {
 
     companion object {
         const val ACTION_SYNC_WALLPAPER = "de.mm20.launcher2.STARSHIP_SYNC_WALLPAPER"
+        const val ACTION_VOICE_AGENT = "de.mm20.launcher2.MONOLITH_VOICE_AGENT"
         private const val CHANNEL_ID = "starship_shell"
         private const val NOTIF_ID = 4301
     }
@@ -344,25 +452,36 @@ private fun StarshipDynamicIsland(
     pillHeightDp: Float,
     onVisibilityChange: (Boolean) -> Unit,
     onLaunch: (String) -> Unit,
+    onStartVoice: () -> Unit,
 ) {
     val media by StarshipLiveState.media.collectAsState()
+    val agent by StarshipLiveState.agent.collectAsState()
     var expanded by remember { mutableStateOf(false) }
 
-    val visible = expanded || media != null
+    val agentActive = agent.phase != AgentPhase.Idle
+    val isExpanded = expanded || agentActive
+    val visible = isExpanded || media != null
     LaunchedEffect(visible) { onVisibilityChange(visible) }
     if (!visible) return
 
-    val bg = if (expanded) Color(0xF5181818) else Color(0xFF000000)
-    val border = if (expanded) Color(0xFF262626) else Color.White.copy(alpha = 0.14f)
-    val corner = if (expanded) 22.dp else (pillHeightDp / 2f).dp
+    val bg = if (isExpanded) Color(0xF5181818) else Color(0xFF000000)
+    val border = if (isExpanded) Color(0xFF262626) else Color.White.copy(alpha = 0.14f)
+    val corner = if (isExpanded) 22.dp else (pillHeightDp / 2f).dp
 
     Box(
         modifier = Modifier
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-            ) { expanded = !expanded }
-            .padding(bottom = if (expanded) 0.dp else 10.dp),
+            ) {
+                if (agentActive) {
+                    StarshipLiveState.resetAgent()
+                    expanded = false
+                } else {
+                    expanded = !expanded
+                }
+            }
+            .padding(bottom = if (isExpanded) 0.dp else 10.dp),
         contentAlignment = Alignment.TopCenter,
     ) {
         Box(
@@ -377,7 +496,7 @@ private fun StarshipDynamicIsland(
                     )
                 )
                 .then(
-                    if (!expanded) {
+                    if (!isExpanded) {
                         Modifier
                             .height(pillHeightDp.dp)
                             .padding(horizontal = 14.dp)
@@ -387,7 +506,7 @@ private fun StarshipDynamicIsland(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            if (!expanded) {
+            if (!isExpanded) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -408,61 +527,119 @@ private fun StarshipDynamicIsland(
                 }
             } else {
                 Column(
-                    modifier = Modifier.widthIn(min = 260.dp, max = 330.dp),
+                    modifier = Modifier.widthIn(min = 270.dp, max = 336.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Spacer(modifier = Modifier.height((pillHeightDp - 14f).coerceAtLeast(18f).dp))
-                    media?.let { m ->
+
+                    if (agentActive) {
+                        val dotColor = when (agent.phase) {
+                            AgentPhase.Listening -> Color(0xFFE05D5D)
+                            AgentPhase.Thinking -> Color(0xFFC98500)
+                            else -> Color(0xFF199E70)
+                        }
+                        val statusLabel = when (agent.phase) {
+                            AgentPhase.Listening -> "MONOLITH · LISTENING"
+                            AgentPhase.Thinking -> "MONOLITH · THINKING"
+                            AgentPhase.Replying -> agent.actionTaken?.let { "MONOLITH · $it" } ?: "MONOLITH"
+                            AgentPhase.Idle -> "MONOLITH"
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = m.title,
-                                    color = Color(0xFFF4F4F5),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (m.artist.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
+                            Text(
+                                text = statusLabel.uppercase(),
+                                color = Color(0xFF8E8E93),
+                                fontSize = 10.sp,
+                                letterSpacing = 0.8.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        if (agent.transcript.isNotEmpty()) {
+                            Text(
+                                text = agent.transcript,
+                                color = Color(0xFF8E8E93),
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (agent.reply.isNotEmpty()) {
+                            Text(
+                                text = agent.reply,
+                                color = Color(0xFFF4F4F5),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IslandPillBtn("Speak", Modifier.weight(1f)) { onStartVoice() }
+                            IslandPillBtn("Dismiss", Modifier.weight(1f)) {
+                                StarshipLiveState.resetAgent()
+                                expanded = false
+                            }
+                        }
+                    } else {
+                        media?.let { m ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = m.artist,
-                                        color = Color(0xFF8E8E93),
-                                        fontSize = 11.sp,
+                                        text = m.title,
+                                        color = Color(0xFFF4F4F5),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (m.artist.isNotEmpty()) {
+                                        Text(
+                                            text = m.artist,
+                                            color = Color(0xFF8E8E93),
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
+                                Text(
+                                    text = "⏸",
+                                    color = Color(0xFFF4F4F5),
+                                    fontSize = 16.sp,
+                                    modifier = Modifier.clickable {
+                                        m.controller?.transportControls?.pause()
+                                        expanded = false
+                                    },
+                                )
+                                Text(
+                                    text = "⏭",
+                                    color = Color(0xFF8E8E93),
+                                    fontSize = 16.sp,
+                                    modifier = Modifier.clickable {
+                                        m.controller?.transportControls?.skipToNext()
+                                    },
+                                )
                             }
-                            Text(
-                                text = "⏸",
-                                color = Color(0xFFF4F4F5),
-                                fontSize = 16.sp,
-                                modifier = Modifier.clickable {
-                                    m.controller?.transportControls?.pause()
-                                    expanded = false
-                                },
-                            )
-                            Text(
-                                text = "⏭",
-                                color = Color(0xFF8E8E93),
-                                fontSize = 16.sp,
-                                modifier = Modifier.clickable {
-                                    m.controller?.transportControls?.skipToNext()
-                                },
-                            )
                         }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        IslandPillBtn("Scribe", Modifier.weight(1f)) {
-                            expanded = false
-                            onLaunch("com.th0rgal.orbvoice")
-                        }
-                        IslandPillBtn("SideSystem", Modifier.weight(1f)) {
-                            expanded = false
-                            onLaunch("com.th0rgal.sidesystem")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IslandPillBtn("Ask Agent", Modifier.weight(1f)) { onStartVoice() }
+                            IslandPillBtn("Scribe", Modifier.weight(1f)) {
+                                expanded = false
+                                onLaunch("com.th0rgal.orbvoice")
+                            }
+                            IslandPillBtn("SideSystem", Modifier.weight(1f)) {
+                                expanded = false
+                                onLaunch("com.th0rgal.sidesystem")
+                            }
                         }
                     }
                 }

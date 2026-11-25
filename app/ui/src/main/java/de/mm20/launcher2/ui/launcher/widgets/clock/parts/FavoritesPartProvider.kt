@@ -38,11 +38,11 @@ import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
 private val DEFAULT_STARSHIP_DOCK_PACKAGES = listOf(
-    "com.android.chrome",
     "com.th0rgal.orbvoice",
-    "com.spotify.music",
-    "com.th0rgal.sidesystem",
     "com.motorola.camera5",
+    "com.spotify.music",
+    "com.google.android.youtube",
+    "com.twitter.android",
 )
 
 class FavoritesPartProvider : PartProvider, KoinComponent {

@@ -205,7 +205,13 @@ fun StarshipPocketHome(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PocketDockBtn("Mic") { launchPkg(context, "com.th0rgal.orbvoice") }
-                PocketDockBtn("AI") { launchPkg(context, "com.openai.chatgpt") }
+                PocketDockBtn("Agent") {
+                    context.startForegroundService(
+                        Intent(context, StarshipShellService::class.java).apply {
+                            action = StarshipShellService.ACTION_VOICE_AGENT
+                        }
+                    )
+                }
                 PocketDockBtn("Cam") { launchPkg(context, "com.motorola.camera5") }
                 PocketDockBtn("Find", onClick = onOpenSearch)
             }

@@ -36,6 +36,7 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:name=".LauncherApplication"
@@ -43,7 +44,7 @@
         android:crossProfile="true"
         android:fullBackupContent="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="Starship"
+        android:label="Monolith"
         android:requestLegacyExternalStorage="true"
         android:resizeableActivity="true"
         android:supportsRtl="true"
