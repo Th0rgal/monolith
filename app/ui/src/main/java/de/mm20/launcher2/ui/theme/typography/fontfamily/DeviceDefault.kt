@@ -7,9 +7,9 @@ import androidx.compose.ui.text.font.FontWeight
 import de.mm20.launcher2.ui.R
 
 // Orb / Omarchnix typography pairing:
-// - Display / Clock / Headlines: Michelangelus
-// - UI / Menus / Search / Labels: IBM Plex Sans
-private val OrbHeadlineFontFamily = FontFamily(
+// - Big Display / Clock ONLY: Michelangelus (OrbDisplaySerifFontFamily)
+// - All UI / Search / Titles / Labels: IBM Plex Sans (OrbBodyFontFamily)
+val OrbDisplaySerifFontFamily = FontFamily(
     Font(R.font.orb_michelangelus_regular, FontWeight.Thin),
     Font(R.font.orb_michelangelus_regular, FontWeight.ExtraLight),
     Font(R.font.orb_michelangelus_regular, FontWeight.Light),
@@ -21,7 +21,7 @@ private val OrbHeadlineFontFamily = FontFamily(
     Font(R.font.orb_michelangelus_bold, FontWeight.Black),
 )
 
-private val OrbBodyFontFamily = FontFamily(
+val OrbBodyFontFamily = FontFamily(
     Font(R.font.orb_ibm_plex_sans_regular, FontWeight.Thin),
     Font(R.font.orb_ibm_plex_sans_regular, FontWeight.ExtraLight),
     Font(R.font.orb_ibm_plex_sans_regular, FontWeight.Light),
@@ -33,6 +33,6 @@ private val OrbBodyFontFamily = FontFamily(
     Font(R.font.orb_ibm_plex_sans_bold, FontWeight.Black),
 )
 
-fun getDeviceHeadlineFontFamily(context: Context): FontFamily = OrbHeadlineFontFamily
+fun getDeviceHeadlineFontFamily(context: Context): FontFamily = OrbBodyFontFamily
 
 fun getDeviceBodyFontFamily(context: Context): FontFamily = OrbBodyFontFamily
