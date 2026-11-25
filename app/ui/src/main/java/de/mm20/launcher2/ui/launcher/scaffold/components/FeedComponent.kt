@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -101,14 +102,174 @@ internal object FeedComponent : ScaffoldComponent() {
         val blue = if (isDark) Color(0xFF86AEE4) else Color(0xFF2D6FD1)
         val red = if (isDark) Color(0xFFE05D5D) else Color(0xFFCC3B3B)
 
-        Column(
+        BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .padding(insets)
-                .padding(horizontal = 20.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val isWide = maxWidth > maxHeight || maxWidth >= 600.dp
+            if (isWide) {
+                // Two-column horizontal / foldable layout:
+                // Left: Date, Paloma title, battery, media & Quick Note. Right: All clickable controls.
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp, vertical = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(0.44f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column {
+                            Text(
+                                text = dateHeader,
+                                style = MaterialTheme.typography.labelSmall,
+                                letterSpacing = 0.8.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "Paloma",
+                                style = MaterialTheme.typography.displaySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        LauncherCard(
+                            backgroundOpacity = 0.42f,
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(green),
+                                )
+                                Text(
+                                    text = "$timeText · $batteryPct%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        Text(
+                            text = "QUICK NOTE",
+                            style = MaterialTheme.typography.labelSmall,
+                            letterSpacing = 0.8.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        LauncherCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            backgroundOpacity = 0.48f,
+                            shape = RoundedCornerShape(16.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                            ) {
+                                if (scratchNote.isEmpty()) {
+                                    Text(
+                                        text = "Jot a quick thought or agent prompt…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    )
+                                }
+                                BasicTextField(
+                                    value = scratchNote,
+                                    onValueChange = {
+                                        scratchNote = it
+                                        prefs.edit().putString("scratch_note", it).apply()
+                                    },
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(84.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(0.56f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OrbTodayCard(
+                            title = "Ask Paloma",
+                            subtitle = "Voice assistant & phone control inside Dynamic Island",
+                            dotColor = blue,
+                            onClick = {
+                                context.startForegroundService(
+                                    Intent(context, StarshipShellService::class.java).apply {
+                                        action = StarshipShellService.ACTION_VOICE_AGENT
+                                    }
+                                )
+                            },
+                        )
+                        OrbTodayCard(
+                            title = "Scribe",
+                            subtitle = "Voice capture, transcription & live translation",
+                            dotColor = red,
+                            onClick = { launchPackage(context, "com.th0rgal.orbvoice") },
+                        )
+                        OrbTodayCard(
+                            title = "SideSystem",
+                            subtitle = "NixOS + Hyprland pocket workstation",
+                            dotColor = green,
+                            onClick = { launchPackage(context, "com.th0rgal.sidesystem") },
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            QuickPill("ChatGPT", Modifier.weight(1f)) { launchPackage(context, "com.openai.chatgpt") }
+                            QuickPill("Gemini", Modifier.weight(1f)) { launchPackage(context, "com.google.android.apps.bard") }
+                            QuickPill("Google", Modifier.weight(1f)) { launchPackage(context, "com.android.chrome") }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            QuickPill("Spotify", Modifier.weight(1f)) { launchPackage(context, "com.spotify.music") }
+                            QuickPill("YouTube", Modifier.weight(1f)) { launchPackage(context, "com.google.android.youtube") }
+                            QuickPill("X", Modifier.weight(1f)) { launchPackage(context, "com.twitter.android") }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            QuickPill("Fonts & Theme", Modifier.weight(1f)) {
+                                launchPackage(context, "com.motorola.personalize")
+                            }
+                            QuickPill("Sync Wallpaper", Modifier.weight(1f)) {
+                                context.startForegroundService(
+                                    Intent(context, StarshipShellService::class.java).apply {
+                                        action = StarshipShellService.ACTION_SYNC_WALLPAPER
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
             // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -323,6 +484,8 @@ internal object FeedComponent : ScaffoldComponent() {
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
         }
     }
 

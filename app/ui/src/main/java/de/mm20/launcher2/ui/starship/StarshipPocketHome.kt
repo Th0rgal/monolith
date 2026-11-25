@@ -9,8 +9,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -94,7 +96,9 @@ fun StarshipPocketHome(
     val heroFg = if (isDark) Color(0xFFF4F4F5) else Color(0xFF111318)
     val heroSubtle = if (isDark) Color(0xFFD4D4D8) else Color(0xFF3A3F4B)
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isLandscape = maxWidth > maxHeight
+
         // Bottom half of the active main-screen wallpaper (continuous physical fold feel)
         if (wallpaperBmp != null) {
             Image(
@@ -134,156 +138,308 @@ fun StarshipPocketHome(
             )
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        if (isLandscape) {
+            // Two-column horizontal / tent-mode layout:
+            // Left: Date, Michelangelus clock & battery pill. Right: All interactive controls.
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = dateText,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.9.sp,
-                    color = heroSubtle,
-                )
-                LauncherCard(
-                    backgroundOpacity = 0.50f,
-                    shape = RoundedCornerShape(10.dp),
+                Column(
+                    modifier = Modifier
+                        .weight(0.45f)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(green),
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "$batteryPct%",
+                            text = dateText,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            letterSpacing = 0.9.sp,
+                            color = heroSubtle,
                         )
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.displayLarge,
+                            fontSize = 62.sp,
+                            lineHeight = 64.sp,
+                            color = heroFg,
+                        )
+                    }
+                    LauncherCard(
+                        backgroundOpacity = 0.50f,
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(green),
+                            )
+                            Text(
+                                text = "$batteryPct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(0.55f)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                ) {
+                    LauncherCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                if (media != null) launchPkg(context, "com.spotify.music")
+                                else launchPkg(context, "com.th0rgal.orbvoice")
+                            },
+                        backgroundOpacity = 0.52f,
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (media != null) media!!.title else "Scribe · Tap to record",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (media?.artist?.isNotEmpty() == true) {
+                                    Text(
+                                        text = media!!.artist,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (media != null) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text(
+                                        text = "⏸",
+                                        fontSize = 16.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.clickable {
+                                            media?.controller?.transportControls?.pause()
+                                        },
+                                    )
+                                    Text(
+                                        text = "⏭",
+                                        fontSize = 16.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.clickable {
+                                            media?.controller?.transportControls?.skipToNext()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PocketDockBtn("Mic", Modifier.weight(1f)) { launchPkg(context, "com.th0rgal.orbvoice") }
+                        PocketDockBtn("AI", Modifier.weight(1f)) {
+                            context.startForegroundService(
+                                Intent(context, StarshipShellService::class.java).apply {
+                                    action = StarshipShellService.ACTION_VOICE_AGENT
+                                }
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PocketDockBtn("Cam", Modifier.weight(1f)) { launchPkg(context, "com.motorola.camera5") }
+                        PocketDockBtn("Find", Modifier.weight(1f), onClick = onOpenSearch)
                     }
                 }
             }
-
-            // Editorial Michelangelus clock
-            Text(
-                text = timeText,
-                style = MaterialTheme.typography.displayLarge,
-                fontSize = 64.sp,
-                lineHeight = 66.sp,
-                color = heroFg,
-            )
-
-            // Frosted live glance strip (Spotify Now Playing or Scribe quick capture)
-            LauncherCard(
+        } else {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable {
-                        if (media != null) {
-                            launchPkg(context, "com.spotify.music")
-                        } else {
-                            launchPkg(context, "com.th0rgal.orbvoice")
-                        }
-                    },
-                backgroundOpacity = 0.50f,
-                shape = RoundedCornerShape(16.dp),
+                    .statusBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = dateText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.9.sp,
+                        color = heroSubtle,
+                    )
+                    LauncherCard(
+                        backgroundOpacity = 0.50f,
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(green),
+                            )
+                            Text(
+                                text = "$batteryPct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+
+                // Editorial Michelangelus clock
+                Text(
+                    text = timeText,
+                    style = MaterialTheme.typography.displayLarge,
+                    fontSize = 64.sp,
+                    lineHeight = 66.sp,
+                    color = heroFg,
+                )
+
+                // Frosted live glance strip (Spotify Now Playing or Scribe quick capture)
+                LauncherCard(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            if (media != null) {
+                                launchPkg(context, "com.spotify.music")
+                            } else {
+                                launchPkg(context, "com.th0rgal.orbvoice")
+                            }
+                        },
+                    backgroundOpacity = 0.50f,
+                    shape = RoundedCornerShape(16.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (media != null) media!!.title else "Scribe · Tap to record",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (media?.artist?.isNotEmpty() == true) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = media!!.artist,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = if (media != null) media!!.title else "Scribe · Tap to record",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (media?.artist?.isNotEmpty() == true) {
+                                Text(
+                                    text = media!!.artist,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                    }
-                    if (media != null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(
-                                text = "⏸",
-                                fontSize = 16.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.clickable {
-                                    media?.controller?.transportControls?.pause()
-                                },
-                            )
-                            Text(
-                                text = "⏭",
-                                fontSize = 16.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.clickable {
-                                    media?.controller?.transportControls?.skipToNext()
-                                },
-                            )
+                        if (media != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    text = "⏸",
+                                    fontSize = 16.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.clickable {
+                                        media?.controller?.transportControls?.pause()
+                                    },
+                                )
+                                Text(
+                                    text = "⏭",
+                                    fontSize = 16.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.clickable {
+                                        media?.controller?.transportControls?.skipToNext()
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Left-aligned floating frosted dock (strictly avoids bottom-right twin camera rings)
-        LauncherCard(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 14.dp, end = cameraSafeEndPadding, bottom = 22.dp),
-            backgroundOpacity = 0.52f,
-            shape = RoundedCornerShape(24.dp),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            // Left-aligned floating frosted dock (strictly avoids bottom-right twin camera rings)
+            LauncherCard(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 14.dp, end = cameraSafeEndPadding, bottom = 22.dp),
+                backgroundOpacity = 0.52f,
+                shape = RoundedCornerShape(24.dp),
             ) {
-                PocketDockBtn("Mic") { launchPkg(context, "com.th0rgal.orbvoice") }
-                PocketDockBtn("AI") {
-                    context.startForegroundService(
-                        Intent(context, StarshipShellService::class.java).apply {
-                            action = StarshipShellService.ACTION_VOICE_AGENT
-                        }
-                    )
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PocketDockBtn("Mic") { launchPkg(context, "com.th0rgal.orbvoice") }
+                    PocketDockBtn("AI") {
+                        context.startForegroundService(
+                            Intent(context, StarshipShellService::class.java).apply {
+                                action = StarshipShellService.ACTION_VOICE_AGENT
+                            }
+                        )
+                    }
+                    PocketDockBtn("Cam") { launchPkg(context, "com.motorola.camera5") }
+                    PocketDockBtn("Find", onClick = onOpenSearch)
                 }
-                PocketDockBtn("Cam") { launchPkg(context, "com.motorola.camera5") }
-                PocketDockBtn("Find", onClick = onOpenSearch)
             }
         }
     }
 }
 
 @Composable
-private fun PocketDockBtn(label: String, onClick: () -> Unit) {
+private fun PocketDockBtn(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .height(34.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
