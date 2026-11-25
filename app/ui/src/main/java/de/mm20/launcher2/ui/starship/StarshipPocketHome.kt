@@ -256,17 +256,17 @@ fun StarshipPocketHome(
         LauncherCard(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 14.dp, end = cameraSafeEndPadding, bottom = 14.dp),
-            backgroundOpacity = 0.48f,
+                .padding(start = 14.dp, end = cameraSafeEndPadding, bottom = 22.dp),
+            backgroundOpacity = 0.52f,
             shape = RoundedCornerShape(24.dp),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PocketDockBtn("Mic") { launchPkg(context, "com.th0rgal.orbvoice") }
-                PocketDockBtn("Paloma") {
+                PocketDockBtn("AI") {
                     context.startForegroundService(
                         Intent(context, StarshipShellService::class.java).apply {
                             action = StarshipShellService.ACTION_VOICE_AGENT
@@ -284,11 +284,11 @@ fun StarshipPocketHome(
 private fun PocketDockBtn(label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .height(36.dp)
+            .height(34.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -296,6 +296,8 @@ private fun PocketDockBtn(label: String, onClick: () -> Unit) {
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
