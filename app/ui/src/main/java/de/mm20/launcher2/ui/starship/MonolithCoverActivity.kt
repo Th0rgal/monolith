@@ -63,14 +63,14 @@ class MonolithCoverActivity : ComponentActivity() {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            window.setBackgroundBlurRadius(24)
-        }
 
         setContent {
             val useDark = isSystemInDarkTheme()
             SideEffect {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                    window.setBackgroundBlurRadius(24)
+                }
                 enableEdgeToEdge(
                     statusBarStyle = if (useDark) {
                         SystemBarStyle.dark(AndroidColor.TRANSPARENT)
