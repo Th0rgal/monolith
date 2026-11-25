@@ -233,21 +233,12 @@ fun ClockWidget(
                 }
                 val dockProvider by viewModel.dockProvider.collectAsState()
                 if (dockProvider != null) {
-                    de.mm20.launcher2.ui.component.LauncherCard(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .padding(bottom = 14.dp),
-                        backgroundOpacity = 0.35f,
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+                            .padding(bottom = 14.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp, horizontal = 6.dp)
-                        ) {
-                            dockProvider?.Component(false)
-                        }
+                        dockProvider?.Component(false)
                     }
                 }
             }

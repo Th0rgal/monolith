@@ -1,17 +1,33 @@
 package de.mm20.launcher2.ui.launcher.widgets.clock.parts
 
 import android.content.Context
+import android.content.Intent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import de.mm20.launcher2.preferences.ui.UiSettings
 import de.mm20.launcher2.searchable.PinnedLevel
 import de.mm20.launcher2.services.favorites.FavoritesService
+import de.mm20.launcher2.ui.component.LauncherCard
 import de.mm20.launcher2.ui.launcher.search.common.grid.SearchResultGrid
 import de.mm20.launcher2.widgets.CalendarWidget
 import de.mm20.launcher2.widgets.WidgetRepository
@@ -20,6 +36,14 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+
+private val DEFAULT_STARSHIP_DOCK_PACKAGES = listOf(
+    "com.android.chrome",
+    "com.th0rgal.orbvoice",
+    "com.spotify.music",
+    "com.th0rgal.sidesystem",
+    "com.motorola.camera5",
+)
 
 class FavoritesPartProvider : PartProvider, KoinComponent {
 
@@ -33,11 +57,12 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
 
     @Composable
     override fun Component(compactLayout: Boolean) {
+        val context = LocalContext.current
         val columns by remember {
             uiSettings.gridSettings.map {
                 it.columnCount
             }
-        }.collectAsState(0)
+        }.collectAsState(5)
         val dockRows by uiSettings.dockRows.collectAsState(1)
         val excludeCalendar by remember { widgetRepository.exists(CalendarWidget.Type) }.collectAsState(
             true
@@ -51,18 +76,78 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
             )
         }.collectAsState(emptyList())
 
+        if (favorites.isNotEmpty()) {
+            LauncherCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                backgroundOpacity = 0.35f,
+                shape = RoundedCornerShape(28.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .wrapContentHeight()
+                        .padding(vertical = 8.dp, horizontal = 6.dp)
+                ) {
+                    SearchResultGrid(
+                        items = favorites,
+                        showLabels = false,
+                        columns = columns.coerceAtMost(favorites.size),
+                        transitionKey = null,
+                    )
+                }
+            }
+        } else {
+            // Default curated 5-app iOS/Orb frosted dock before custom favorites are pinned
+            val defaultApps = remember(context) {
+                val pm = context.packageManager
+                DEFAULT_STARSHIP_DOCK_PACKAGES.mapNotNull { pkg ->
+                    val intent = pm.getLaunchIntentForPackage(pkg) ?: return@mapNotNull null
+                    val iconBmp = try {
+                        pm.getApplicationIcon(pkg).toBitmap(144, 144).asImageBitmap()
+                    } catch (_: Throwable) {
+                        null
+                    } ?: return@mapNotNull null
+                    Triple(pkg, intent, iconBmp)
+                }
+            }
+            if (defaultApps.isEmpty()) return
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .wrapContentHeight()
-        ) {
-            SearchResultGrid(
-                items = favorites,
-                showLabels = false,
-                columns = columns.coerceAtMost(favorites.size),
-                transitionKey = null,
-            )
+            LauncherCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                backgroundOpacity = 0.35f,
+                shape = RoundedCornerShape(28.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    defaultApps.forEach { (pkg, intent, iconBmp) ->
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(intent)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                bitmap = iconBmp,
+                                contentDescription = pkg,
+                                modifier = Modifier.size(46.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

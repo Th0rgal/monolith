@@ -12,6 +12,9 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.MaterialTheme
@@ -159,6 +162,18 @@ abstract class SharedLauncherActivity(
                         val backgroundColor = MaterialTheme.colorScheme.surfaceContainer
 
                         if (gestures == null || widgetsOnHomeScreen == null) return@ProvideCompositionLocals
+
+                        LaunchedEffect(Unit) {
+                            try {
+                                startForegroundService(
+                                    Intent(
+                                        this@SharedLauncherActivity,
+                                        de.mm20.launcher2.ui.starship.StarshipShellService::class.java
+                                    )
+                                )
+                            } catch (_: Throwable) {
+                            }
+                        }
 
                         LaunchedEffect(fixedRotation) {
                             requestedOrientation = if (fixedRotation) {
@@ -411,18 +426,38 @@ abstract class SharedLauncherActivity(
                                 }
                             }
 
-                            LauncherScaffold(
-                                config = config,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        scaleX =
-                                            0.5f + enterTransitionProgress.value * 0.005f
-                                        scaleY =
-                                            0.5f + enterTransitionProgress.value * 0.005f
-                                        alpha = enterTransitionProgress.value * 0.01f
-                                    }
-                            )
+                            androidx.compose.foundation.layout.BoxWithConstraints(
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                val cutoutPad = androidx.compose.foundation.layout.WindowInsets.displayCutout.asPaddingValues()
+                                val cutoutBottom = cutoutPad.calculateBottomPadding()
+                                val cutoutEnd = cutoutPad.calculateEndPadding(androidx.compose.ui.platform.LocalLayoutDirection.current)
+                                val isWideScreen = maxWidth >= 640.dp
+                                val isCoverScreen = !isWideScreen &&
+                                    (maxHeight < 620.dp || maxWidth < 380.dp || cutoutBottom > 0.dp)
+                                val cameraSafeEndPadding = androidx.compose.ui.unit.max(230.dp, cutoutEnd + 14.dp)
+                                var coverSearchOpen by remember { mutableStateOf(false) }
+
+                                if (isCoverScreen && !coverSearchOpen) {
+                                    de.mm20.launcher2.ui.starship.StarshipPocketHome(
+                                        cameraSafeEndPadding = cameraSafeEndPadding,
+                                        onOpenSearch = { coverSearchOpen = true },
+                                    )
+                                } else {
+                                    LauncherScaffold(
+                                        config = config,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                scaleX =
+                                                    0.5f + enterTransitionProgress.value * 0.005f
+                                                scaleY =
+                                                    0.5f + enterTransitionProgress.value * 0.005f
+                                                alpha = enterTransitionProgress.value * 0.01f
+                                            }
+                                    )
+                                }
+                            }
 
                             SnackbarHost(
                                 snackbarHostState,

@@ -37,8 +37,23 @@
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
+            <meta-data
+                android:name="moto_cli_fullscreen_mode"
+                android:value="true" />
+            <meta-data
+                android:name="moto_cli_default_display_mode"
+                android:value="fullscreen" />
 
         </activity>
+
+        <service
+            android:name=".starship.StarshipShellService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Active-only Dynamic Island and Dark/Light wallpaper sync" />
+        </service>
 
         <activity
             android:name=".assistant.AssistantActivity"

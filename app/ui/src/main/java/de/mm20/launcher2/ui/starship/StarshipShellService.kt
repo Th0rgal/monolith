@@ -1,0 +1,492 @@
+package de.mm20.launcher2.ui.starship
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.app.WallpaperManager
+import android.os.IBinder
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.BitmapFactory
+import android.graphics.PixelFormat
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import de.mm20.launcher2.ui.launcher.LauncherActivity
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+data class StarshipMedia(
+    val title: String,
+    val artist: String,
+    val isPlaying: Boolean,
+    val controller: MediaController?,
+)
+
+object StarshipLiveState {
+    private val _media = MutableStateFlow<StarshipMedia?>(null)
+    val media = _media.asStateFlow()
+
+    fun updateMedia(m: StarshipMedia?) {
+        _media.value = m
+    }
+}
+
+private class StarshipOverlayOwner : LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
+    private val lifecycleRegistry = LifecycleRegistry(this)
+    private val savedStateController = SavedStateRegistryController.create(this)
+    override val viewModelStore = ViewModelStore()
+    override val lifecycle: Lifecycle get() = lifecycleRegistry
+    override val savedStateRegistry: SavedStateRegistry get() = savedStateController.savedStateRegistry
+
+    fun start() {
+        savedStateController.performAttach()
+        savedStateController.performRestore(Bundle())
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+    }
+
+    fun stop() {
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        viewModelStore.clear()
+    }
+}
+
+/**
+ * Unified Starship background service:
+ * 1. Automatically swaps Dark (darkened portrait-lisbon-greenhouse-oculus) and
+ *    Light (portrait-sanqingshan-lone-pine-pinnacle) wallpapers on theme change.
+ * 2. Renders an active-only Dynamic Island pill around the punch-hole camera
+ *    (View.GONE at rest, clickable when Spotify/media is playing).
+ */
+class StarshipShellService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var windowManager: WindowManager? = null
+    private var composeView: ComposeView? = null
+    private var overlayOwner: StarshipOverlayOwner? = null
+    private var mediaManager: MediaSessionManager? = null
+    private var lastAppliedDark: Boolean? = null
+
+    private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
+        syncMedia(list)
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        startForegroundNotification()
+        setupMediaObserver()
+        if (Settings.canDrawOverlays(this)) {
+            attachOverlay()
+        }
+        syncWallpaperForMode(isNightMode(resources.configuration))
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        syncWallpaperForMode(isNightMode(newConfig))
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_SYNC_WALLPAPER) {
+            lastAppliedDark = null
+            syncWallpaperForMode(isNightMode(resources.configuration))
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        try {
+            mediaManager?.removeOnActiveSessionsChangedListener(sessionsListener)
+        } catch (_: Throwable) {
+        }
+        composeView?.let { v ->
+            try {
+                windowManager?.removeView(v)
+            } catch (_: Throwable) {
+            }
+        }
+        composeView = null
+        overlayOwner?.stop()
+        overlayOwner = null
+        super.onDestroy()
+    }
+
+    private fun isNightMode(config: Configuration): Boolean {
+        return (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun syncWallpaperForMode(isDark: Boolean) {
+        if (lastAppliedDark == isDark) return
+        val fileName = if (isDark) "omarchnix-dark.jpg" else "omarchnix-light.jpg"
+        val file = File("/sdcard/Pictures/OmarchnixWallpapers/$fileName")
+        if (!file.exists()) return
+        lastAppliedDark = isDark
+        serviceScope.launch {
+            try {
+                val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return@launch
+                val wm = WallpaperManager.getInstance(this@StarshipShellService)
+                wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK)
+                bmp.recycle()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun setupMediaObserver() {
+        try {
+            val mm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            mediaManager = mm
+            val listenerComponent = ComponentName(
+                packageName,
+                "de.mm20.launcher2.notifications.NotificationService",
+            )
+            mm.addOnActiveSessionsChangedListener(sessionsListener, listenerComponent)
+            syncMedia(mm.getActiveSessions(listenerComponent))
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun syncMedia(controllers: List<MediaController>?) {
+        val active = controllers?.firstOrNull {
+            it.playbackState?.state == PlaybackState.STATE_PLAYING
+        }
+        if (active == null) {
+            StarshipLiveState.updateMedia(null)
+            return
+        }
+        val meta = active.metadata
+        StarshipLiveState.updateMedia(
+            StarshipMedia(
+                title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().ifEmpty { "Now Playing" },
+                artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(),
+                isPlaying = true,
+                controller = active,
+            )
+        )
+    }
+
+    private fun startForegroundNotification() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Starship Shell",
+            NotificationManager.IMPORTANCE_MIN,
+        ).apply {
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(channel)
+
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, LauncherActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notif = Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setContentTitle("Starship")
+            .setContentText("Island & Dark/Light wallpaper sync")
+            .setOngoing(true)
+            .setContentIntent(openIntent)
+            .build()
+
+        startForeground(NOTIF_ID, notif)
+    }
+
+    private fun attachOverlay() {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        windowManager = wm
+
+        val metrics = wm.currentWindowMetrics
+        val cutoutRect = metrics.windowInsets.displayCutout?.boundingRects?.firstOrNull()
+        val density = resources.displayMetrics.density
+        val cutoutBottomPx = cutoutRect?.bottom?.takeIf { it > 0 } ?: (43 * density).toInt()
+        val topOffsetPx = (6 * density).toInt()
+        val activePillHeightDp = ((cutoutBottomPx - topOffsetPx) / density + 6f).coerceIn(38f, 48f)
+        val cutoutWidthDp = if (cutoutRect != null && cutoutRect.width() < metrics.bounds.width() / 2) {
+            (cutoutRect.width() / density).coerceIn(34f, 44f)
+        } else {
+            39f
+        }
+
+        val owner = StarshipOverlayOwner().also { it.start() }
+        overlayOwner = owner
+
+        val view = ComposeView(this).apply {
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeViewModelStoreOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setContent {
+                StarshipDynamicIsland(
+                    cutoutWidthDp = cutoutWidthDp,
+                    pillHeightDp = activePillHeightDp,
+                    onVisibilityChange = { visible ->
+                        val target = if (visible) View.VISIBLE else View.GONE
+                        if (this.visibility != target) this.visibility = target
+                    },
+                    onLaunch = { pkg -> launchPackage(pkg) },
+                )
+            }
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = topOffsetPx
+            fitInsetsTypes = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        }
+
+        view.visibility = View.GONE
+        wm.addView(view, params)
+        composeView = view
+    }
+
+    private fun launchPackage(pkg: String) {
+        val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(intent)
+    }
+
+    companion object {
+        const val ACTION_SYNC_WALLPAPER = "de.mm20.launcher2.STARSHIP_SYNC_WALLPAPER"
+        private const val CHANNEL_ID = "starship_shell"
+        private const val NOTIF_ID = 4301
+    }
+}
+
+@Composable
+private fun StarshipDynamicIsland(
+    cutoutWidthDp: Float,
+    pillHeightDp: Float,
+    onVisibilityChange: (Boolean) -> Unit,
+    onLaunch: (String) -> Unit,
+) {
+    val media by StarshipLiveState.media.collectAsState()
+    var expanded by remember { mutableStateOf(false) }
+
+    val visible = expanded || media != null
+    LaunchedEffect(visible) { onVisibilityChange(visible) }
+    if (!visible) return
+
+    val bg = if (expanded) Color(0xF5181818) else Color(0xFF000000)
+    val border = if (expanded) Color(0xFF262626) else Color.White.copy(alpha = 0.14f)
+    val corner = if (expanded) 22.dp else (pillHeightDp / 2f).dp
+
+    Box(
+        modifier = Modifier
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { expanded = !expanded }
+            .padding(bottom = if (expanded) 0.dp else 10.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(corner))
+                .background(bg)
+                .border(1.dp, border, RoundedCornerShape(corner))
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium,
+                    )
+                )
+                .then(
+                    if (!expanded) {
+                        Modifier
+                            .height(pillHeightDp.dp)
+                            .padding(horizontal = 14.dp)
+                    } else {
+                        Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                    }
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (!expanded) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF86AEE4)),
+                    )
+                    Spacer(modifier = Modifier.width(cutoutWidthDp.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF199E70)),
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier.widthIn(min = 260.dp, max = 330.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Spacer(modifier = Modifier.height((pillHeightDp - 14f).coerceAtLeast(18f).dp))
+                    media?.let { m ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = m.title,
+                                    color = Color(0xFFF4F4F5),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (m.artist.isNotEmpty()) {
+                                    Text(
+                                        text = m.artist,
+                                        color = Color(0xFF8E8E93),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "⏸",
+                                color = Color(0xFFF4F4F5),
+                                fontSize = 16.sp,
+                                modifier = Modifier.clickable {
+                                    m.controller?.transportControls?.pause()
+                                    expanded = false
+                                },
+                            )
+                            Text(
+                                text = "⏭",
+                                color = Color(0xFF8E8E93),
+                                fontSize = 16.sp,
+                                modifier = Modifier.clickable {
+                                    m.controller?.transportControls?.skipToNext()
+                                },
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IslandPillBtn("Scribe", Modifier.weight(1f)) {
+                            expanded = false
+                            onLaunch("com.th0rgal.orbvoice")
+                        }
+                        IslandPillBtn("SideSystem", Modifier.weight(1f)) {
+                            expanded = false
+                            onLaunch("com.th0rgal.sidesystem")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IslandPillBtn(label: String, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF1E1E1E))
+            .border(1.dp, Color(0xFF262626), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = Color(0xFFF4F4F5),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
