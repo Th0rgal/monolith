@@ -539,10 +539,10 @@ private fun StarshipDynamicIsland(
                             else -> Color(0xFF199E70)
                         }
                         val statusLabel = when (agent.phase) {
-                            AgentPhase.Listening -> "MONOLITH · LISTENING"
-                            AgentPhase.Thinking -> "MONOLITH · THINKING"
-                            AgentPhase.Replying -> agent.actionTaken?.let { "MONOLITH · $it" } ?: "MONOLITH"
-                            AgentPhase.Idle -> "MONOLITH"
+                            AgentPhase.Listening -> "PALOMA · LISTENING"
+                            AgentPhase.Thinking -> "PALOMA · THINKING"
+                            AgentPhase.Replying -> agent.actionTaken?.let { "PALOMA · $it" } ?: "PALOMA"
+                            AgentPhase.Idle -> "PALOMA"
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -631,7 +631,7 @@ private fun StarshipDynamicIsland(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            IslandPillBtn("Ask Agent", Modifier.weight(1f)) { onStartVoice() }
+                            IslandPillBtn("Ask Paloma", Modifier.weight(1f)) { onStartVoice() }
                             IslandPillBtn("Scribe", Modifier.weight(1f)) {
                                 expanded = false
                                 onLaunch("com.th0rgal.orbvoice")

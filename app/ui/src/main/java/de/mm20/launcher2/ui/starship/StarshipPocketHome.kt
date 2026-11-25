@@ -205,7 +205,7 @@ fun StarshipPocketHome(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PocketDockBtn("Mic") { launchPkg(context, "com.th0rgal.orbvoice") }
-                PocketDockBtn("Agent") {
+                PocketDockBtn("Paloma") {
                     context.startForegroundService(
                         Intent(context, StarshipShellService::class.java).apply {
                             action = StarshipShellService.ACTION_VOICE_AGENT

@@ -123,7 +123,7 @@ internal object FeedComponent : ScaffoldComponent() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "Orb Today",
+                        text = "Paloma",
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -212,8 +212,8 @@ internal object FeedComponent : ScaffoldComponent() {
 
             // Core personal apps
             OrbTodayCard(
-                title = "Monolith Voice Agent",
-                subtitle = "Ask anything or control phone inside Dynamic Island",
+                title = "Ask Paloma",
+                subtitle = "Voice assistant & phone control inside Dynamic Island",
                 dotColor = blue,
                 onClick = {
                     context.startForegroundService(
