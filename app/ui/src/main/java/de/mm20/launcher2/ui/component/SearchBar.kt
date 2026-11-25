@@ -102,10 +102,10 @@ fun SearchBar(
             }
         }) {
         when {
-            it == SearchBarLevel.Active -> MaterialTheme.transparency.surface
+            it == SearchBarLevel.Active -> MaterialTheme.transparency.elevatedSurface
             style != SearchBarStyle.Transparent -> 1f
-            it == SearchBarLevel.Resting -> 0f
-            else -> 1f
+            it == SearchBarLevel.Resting -> 0.34f
+            else -> MaterialTheme.transparency.elevatedSurface
         }
     }
 

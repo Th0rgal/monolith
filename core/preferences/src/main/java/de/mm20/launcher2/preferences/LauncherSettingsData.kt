@@ -15,13 +15,13 @@ data class LauncherSettingsData internal constructor(
 
     val uiColorScheme: ColorScheme = ColorScheme.System,
     @Serializable(with = UUIDSerializer::class)
-    val uiColorsId: UUID = UUID(0L, 0L),
+    val uiColorsId: UUID = UUID(0L, 42L),
     @Serializable(with = UUIDSerializer::class)
     val uiShapesId: UUID = UUID(0L, 0L),
     @Serializable(with = UUIDSerializer::class)
-    val uiTransparenciesId: UUID = UUID(0L, 0L),
+    val uiTransparenciesId: UUID = UUID(0L, 42L),
     @Serializable(with = UUIDSerializer::class)
-    val uiTypographyId: UUID = UUID(0L, 0L),
+    val uiTypographyId: UUID = UUID(0L, 1L),
 
     val uiCompatModeColors: Boolean = false,
     @Deprecated("No longer in use, only used for migration")
@@ -30,7 +30,7 @@ data class LauncherSettingsData internal constructor(
 
     val wallpaperDim: Boolean = false,
     val wallpaperBlur: Boolean = true,
-    val wallpaperBlurRadius: Int = 32,
+    val wallpaperBlurRadius: Int = 36,
 
     val mediaAllowList: Set<String> = emptySet(),
     val mediaDenyList: Set<String> = emptySet(),
@@ -61,7 +61,7 @@ data class LauncherSettingsData internal constructor(
     val clockWidgetFillHeight: Boolean = false,
     val clockWidgetAlignment: ClockWidgetAlignment = ClockWidgetAlignment.Bottom,
 
-    val homeScreenDock: Boolean = false,
+    val homeScreenDock: Boolean = true,
     val homeScreenDockRows: Int = 1,
     val homeScreenWidgets: Boolean = false,
 
@@ -116,7 +116,7 @@ data class LauncherSettingsData internal constructor(
     val searchBarColors: SearchBarColors = SearchBarColors.Auto,
     val searchBarKeyboard: Boolean = true,
     val searchLaunchOnEnter: Boolean = true,
-    val searchBarBottom: Boolean = false,
+    val searchBarBottom: Boolean = true,
     val searchBarFixed: Boolean = false,
 
     val searchResultsReversed: Boolean = false,
@@ -153,7 +153,7 @@ data class LauncherSettingsData internal constructor(
 
     val gesturesSwipeDown: GestureAction = GestureAction.Search,
     val gesturesSwipeLeft: GestureAction = GestureAction.NoAction,
-    val gesturesSwipeRight: GestureAction = GestureAction.NoAction,
+    val gesturesSwipeRight: GestureAction = GestureAction.Feed,
     val gesturesSwipeUp: GestureAction = GestureAction.Widgets(),
     val gesturesDoubleTap: GestureAction = GestureAction.ScreenLock,
     val gesturesLongPress: GestureAction = GestureAction.NoAction,

@@ -5,6 +5,7 @@ import de.mm20.launcher2.database.AppDatabase
 import de.mm20.launcher2.themes.BlackAndWhiteThemeId
 import de.mm20.launcher2.themes.DefaultThemeId
 import de.mm20.launcher2.themes.HighContrastThemeId
+import de.mm20.launcher2.themes.OrbGlassThemeId
 import de.mm20.launcher2.themes.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,7 @@ class ColorsRepository(
         if (id == DefaultThemeId) return flowOf(default)
         if (id == HighContrastThemeId) return flowOf(highContrast)
         if (id == BlackAndWhiteThemeId) return flowOf(blackAndWhite)
+        if (id == OrbGlassThemeId) return flowOf(orbGlass)
         return database.themeDao().getColors(id).map { it?.let { Colors(it) } }
             .flowOn(Dispatchers.Default)
     }
@@ -62,11 +64,22 @@ class ColorsRepository(
 
     private fun getBuiltIn(): List<Colors> {
         return listOf(
+            orbGlass,
             default,
             highContrast,
             blackAndWhite,
         )
     }
+
+    private val orbGlass: Colors
+        get() = Colors(
+            id = OrbGlassThemeId,
+            builtIn = true,
+            name = "Orb Glass",
+            corePalette = EmptyCorePalette,
+            lightColorScheme = OrbGlassLightColorScheme,
+            darkColorScheme = OrbGlassDarkColorScheme,
+        )
 
     private val default: Colors
         get() = Colors(

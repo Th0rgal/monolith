@@ -9,7 +9,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import de.mm20.launcher2.ui.locals.LocalCardStyle
+import de.mm20.launcher2.ui.locals.LocalDarkTheme
 import de.mm20.launcher2.ui.theme.transparency.transparency
 
 @Composable
@@ -26,13 +26,23 @@ fun LauncherCard(
     ),
     content: @Composable () -> Unit = {}
 ) {
+    val isDark = LocalDarkTheme.current
+    val glassBorder = if (backgroundOpacity in 0.05f..0.99f) {
+        BorderStroke(
+            width = 1.dp,
+            color = if (isDark) Color.White.copy(alpha = 0.11f) else Color(0xFF111318).copy(alpha = 0.09f),
+        )
+    } else {
+        null
+    }
     Surface(
         modifier = modifier,
         shape = shape,
         content = content,
         contentColor = MaterialTheme.colorScheme.onSurface,
         color = color,
+        border = glassBorder,
         shadowElevation = if (backgroundOpacity == 1f) elevation else 0.dp,
-        tonalElevation = elevation,
+        tonalElevation = if (backgroundOpacity == 1f) elevation else 0.dp,
     )
 }

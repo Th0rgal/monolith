@@ -1,50 +1,61 @@
 package de.mm20.launcher2.ui.launcher.scaffold.components
 
 import android.annotation.SuppressLint
-import androidx.activity.compose.LocalActivity
-import androidx.appcompat.app.AppCompatActivity
+import android.content.Context
+import android.content.Intent
+import android.os.BatteryManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import de.mm20.launcher2.feed.FeedConnection
-import de.mm20.launcher2.feed.FeedService
-import de.mm20.launcher2.preferences.feed.FeedSettings
-import de.mm20.launcher2.ui.R
+import androidx.compose.ui.unit.sp
+import de.mm20.launcher2.ui.component.LauncherCard
 import de.mm20.launcher2.ui.ktx.toIntOffset
 import de.mm20.launcher2.ui.launcher.scaffold.LauncherScaffoldState
-import kotlinx.coroutines.flow.flowOf
-import org.koin.core.component.KoinComponent
-import org.koin.core.component.inject
+import de.mm20.launcher2.ui.locals.LocalDarkTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.delay
 
-internal object FeedComponent : ScaffoldComponent(), KoinComponent {
+/**
+ * Replaces the stock Google Discover / News left-swipe feed with a calm,
+ * frosted-glass "Orb Today" operational panel (Scribe, SideSystem, Omarchdroid,
+ * Personalize Fonts, and live date/battery telemetry).
+ */
+internal object FeedComponent : ScaffoldComponent() {
 
-    private val feedSettings: FeedSettings by inject()
-    private val feedService: FeedService by inject()
-
+    override val drawBackground: Boolean = true
     override val survivesPause: Boolean = true
-
-    private var state = mutableIntStateOf(0)
 
     @Composable
     override fun Component(
@@ -52,118 +63,169 @@ internal object FeedComponent : ScaffoldComponent(), KoinComponent {
         insets: PaddingValues,
         state: LauncherScaffoldState
     ) {
-        val activity = LocalActivity.current
+        val context = LocalContext.current
+        val isDark = LocalDarkTheme.current
 
-        val feedProviderPackage by remember { feedSettings.providerPackage }.collectAsState(null)
-
-        var feedConnection by remember { mutableStateOf<FeedConnection?>(null) }
-
-        val feedReady by remember(feedConnection) {
-            feedConnection?.ready ?: flowOf(false)
-        }.collectAsState(false)
-
-        val feedAvailable by remember(feedConnection) {
-            feedConnection?.available ?: flowOf(false)
-        }.collectAsState(false)
-
-
-        val feedHasContent by remember(feedConnection) {
-            feedConnection?.hasContent ?: flowOf(false)
-        }.collectAsState(false)
-
-        val feedProgress by remember(feedConnection) {
-            feedConnection?.scrollProgress ?: flowOf(0f)
-        }.collectAsState(0f)
-
-        val progress = state.currentProgress
-
-        DisposableEffect(feedProviderPackage) {
-            val conn = feedProviderPackage?.let {
-                feedService.createFeedInstance(activity as AppCompatActivity, it)
-            }
-            feedConnection = conn
-
-            onDispose {
-                conn?.destroy()
+        var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        var batteryPct by remember { mutableIntStateOf(readBatteryPct(context)) }
+        LaunchedEffect(Unit) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                batteryPct = readBatteryPct(context)
+                delay(15_000L)
             }
         }
 
-        if (feedHasContent && feedReady && feedAvailable) {
-            if (state.currentComponent == this) {
-                LaunchedEffect(Unit) {
-                    feedConnection?.startScroll()
-                }
-
-
-                DisposableEffect(Unit) {
-                    onDispose {
-                        feedConnection?.onScroll(0f)
-                        feedConnection?.endScroll()
-                    }
-                }
-
-                if (isActive) {
-                    SideEffect {
-                        state.setProgress(feedProgress)
-                    }
-
-                    if (feedProgress <= 0) {
-                        LaunchedEffect(Unit) {
-                            feedConnection?.endScroll()
-                            state.onPredictiveBackEnd()
-                        }
-                    }
-                } else {
-                    SideEffect {
-                        if (feedProgress != progress) {
-                            feedConnection?.onScroll(progress)
-                        }
-                    }
-                }
-
-                if (state.isSettledOnSecondaryPage && feedProgress >= 0.8f) {
-                    LaunchedEffect(Unit) {
-                        feedConnection?.endScroll()
-                    }
-                }
-
-            }
+        val dateHeader = remember(nowMs) {
+            SimpleDateFormat("EEEE, MMMM d", Locale.getDefault())
+                .format(Date(nowMs))
+                .uppercase(Locale.getDefault())
         }
+        val timeText = remember(nowMs) {
+            SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(nowMs))
+        }
+
+        val green = if (isDark) Color(0xFF199E70) else Color(0xFF10855B)
+        val blue = if (isDark) Color(0xFF86AEE4) else Color(0xFF2D6FD1)
+        val red = if (isDark) Color(0xFFE05D5D) else Color(0xFFCC3B3B)
 
         Column(
-            modifier = modifier,
-            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        )
-        {
-            if (!feedAvailable) {
-                Icon(
-                    painterResource(R.drawable.error_48px),
-                    null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(48.dp)
+            modifier = modifier
+                .fillMaxSize()
+                .padding(insets)
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        text = dateHeader,
+                        style = MaterialTheme.typography.labelSmall,
+                        letterSpacing = 0.8.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Orb Today",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                LauncherCard(
+                    backgroundOpacity = 0.42f,
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(green),
+                        )
+                        Text(
+                            text = "$timeText · $batteryPct%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            OrbTodayCard(
+                title = "Scribe",
+                subtitle = "Real-time voice transcription & live translation",
+                dotColor = red,
+                onClick = { launchPackage(context, "com.th0rgal.orbvoice") },
+            )
+
+            OrbTodayCard(
+                title = "SideSystem",
+                subtitle = "NixOS + Hyprland desktop container",
+                dotColor = green,
+                onClick = { launchPackage(context, "com.th0rgal.sidesystem") },
+            )
+
+            OrbTodayCard(
+                title = "Omarchdroid Island",
+                subtitle = "Dynamic Island & cover-screen panel",
+                dotColor = blue,
+                onClick = { launchPackage(context, "com.th0rgal.omarchdroid") },
+            )
+
+            OrbTodayCard(
+                title = "Personalize & Fonts",
+                subtitle = "IBM Plex Sans · Michelangelus · Lilex",
+                dotColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                onClick = { launchPackage(context, "com.motorola.personalize") },
+            )
+        }
+    }
+
+    @Composable
+    private fun OrbTodayCard(
+        title: String,
+        subtitle: String,
+        dotColor: Color,
+        onClick: () -> Unit,
+    ) {
+        LauncherCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onClick),
+            backgroundOpacity = 0.48f,
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
                 )
-                Text(
-                    "Feed could not be loaded.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Center,
-                )
-            } else if (!feedHasContent) {
-                Icon(
-                    painterResource(R.drawable.news_48px),
-                    null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(48.dp)
-                )
-                Text(
-                    "Feed has no content.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
+    }
+
+    private fun launchPackage(context: Context, pkg: String) {
+        val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }
+
+    private fun readBatteryPct(context: Context): Int {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
     }
 
     @SuppressLint("ModifierFactoryExtensionFunction")
@@ -183,26 +245,4 @@ internal object FeedComponent : ScaffoldComponent(), KoinComponent {
             .offset { state.currentOffset.toIntOffset() }
             .alpha(1f - state.currentProgress)
     }
-
-    override fun onPreActivate(state: LauncherScaffoldState) {
-        super.onPreActivate(state)
-        this.state.intValue = 2
-    }
-
-    override suspend fun onActivate(state: LauncherScaffoldState) {
-        super.onActivate(state)
-        this.state.intValue = 3
-    }
-
-    override suspend fun onDismiss(state: LauncherScaffoldState) {
-        super.onDismiss(state)
-        this.state.intValue = 0
-    }
-
-    override fun onPreDismiss(state: LauncherScaffoldState) {
-        super.onPreDismiss(state)
-        this.state.intValue = 1
-    }
-
-
 }
