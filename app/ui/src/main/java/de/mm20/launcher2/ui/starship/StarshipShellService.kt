@@ -464,9 +464,9 @@ private fun StarshipDynamicIsland(
     LaunchedEffect(visible) { onVisibilityChange(visible) }
     if (!visible) return
 
-    val bg = if (isExpanded) Color(0xF5181818) else Color(0xFF000000)
-    val border = if (isExpanded) Color(0xFF262626) else Color.White.copy(alpha = 0.14f)
-    val corner = if (isExpanded) 22.dp else (pillHeightDp / 2f).dp
+    val bg = Color(0xFF000000)
+    val border = if (isExpanded) Color(0xFF242426) else Color.White.copy(alpha = 0.14f)
+    val corner = if (isExpanded) 26.dp else (pillHeightDp / 2f).dp
 
     Box(
         modifier = Modifier
@@ -654,8 +654,8 @@ private fun IslandPillBtn(label: String, modifier: Modifier, onClick: () -> Unit
         modifier = modifier
             .height(34.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF1E1E1E))
-            .border(1.dp, Color(0xFF262626), RoundedCornerShape(10.dp))
+            .background(Color(0xFF141414))
+            .border(1.dp, Color(0xFF242426), RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
