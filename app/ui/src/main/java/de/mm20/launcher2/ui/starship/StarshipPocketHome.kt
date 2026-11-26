@@ -172,18 +172,20 @@ fun StarshipPocketHome(
             }
         } else {
             // Portrait Razr 60 Ultra cover layout:
-            // Top-center: Big centered Michelangelus clock + date + battery pill.
-            // Bottom-left (camera-safe): Real-icon frosted dock (Scribe · Camera · Paloma).
-            Column(
+            // Top-center: Big centered Michelangelus clock + date.
+            // Lower-center (above twin cameras): Centered real-icon frosted dock (Scribe · Camera · Paloma).
+            // Bottom-left (left of twin cameras): Compact frosted Battery pill.
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .padding(start = 20.dp, end = 20.dp, top = 26.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .padding(horizontal = 20.dp),
             ) {
+                // Upper-center: Date + Big Michelangelus Clock
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 26.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -208,24 +210,33 @@ fun StarshipPocketHome(
                             )
                         },
                     )
-                    Spacer(Modifier.size(4.dp))
-                    BatteryChip(batteryPct = batteryPct, dotColor = green)
                 }
 
-                media?.let { m -> CoverMediaCard(m = m, dotColor = blue, context = context) }
-
-                // Bottom-left camera-safe zone: 3 real app icons + swipe-right hint
-                Box(
+                // Lower-center (cleanly above the bottom-right twin cameras):
+                // Optional live media card + centered frosted app icon dock.
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(end = (cameraSafeEndPadding - 20.dp).coerceAtLeast(180.dp)),
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 172.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    media?.let { m -> CoverMediaCard(m = m, dotColor = blue, context = context) }
                     CoverRealIconDock(
                         scribeIcon = scribeIcon,
                         cameraIcon = cameraIcon,
                         assistantIcon = assistantIcon,
                         context = context,
                     )
+                }
+
+                // Bottom-left (left of the twin cameras, camera-safe zone): Battery pill
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(bottom = 26.dp, end = (cameraSafeEndPadding - 20.dp).coerceAtLeast(180.dp)),
+                ) {
+                    BatteryChip(batteryPct = batteryPct, dotColor = green)
                 }
             }
         }

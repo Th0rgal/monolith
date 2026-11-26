@@ -20,6 +20,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,10 +63,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -101,6 +107,12 @@ import kotlinx.coroutines.withContext
 class MonolithCoverActivity : ComponentActivity() {
 
     private var resumePulse by mutableIntStateOf(0)
+    private var homeResetPulse by mutableIntStateOf(0)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        homeResetPulse++
+    }
 
     private fun dismissIfOnMainDisplay(): Boolean {
         val currentDisplayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -182,6 +194,38 @@ class MonolithCoverActivity : ComponentActivity() {
                 // 0 = Calendar (left), 1 = Home (center), 2 = Apps (right)
                 val pagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
                 val scope = rememberCoroutineScope()
+                val goHome: () -> Unit = {
+                    if (pagerState.currentPage != 1) {
+                        scope.launch { pagerState.animateScrollToPage(1) }
+                    }
+                }
+                LaunchedEffect(homeResetPulse) {
+                    if (homeResetPulse > 0 && pagerState.currentPage != 1) {
+                        pagerState.animateScrollToPage(1)
+                    }
+                }
+                // Slide down when at the top of Calendar/Apps returns smoothly to center Home
+                val pullDownHomeConnection = remember(pagerState) {
+                    var dragDownAccum = 0f
+                    object : NestedScrollConnection {
+                        override fun onPostScroll(
+                            consumed: Offset,
+                            available: Offset,
+                            source: NestedScrollSource,
+                        ): Offset {
+                            if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                                dragDownAccum += available.y
+                                if (dragDownAccum > 140f) {
+                                    dragDownAccum = 0f
+                                    goHome()
+                                }
+                            } else if (available.y < 0f) {
+                                dragDownAccum = 0f
+                            }
+                            return Offset.Zero
+                        }
+                    }
+                }
 
                 val wallpaperBmp = remember(useDark) {
                     val name = if (useDark) "omarchnix-dark.jpg" else "omarchnix-light.jpg"
@@ -245,14 +289,43 @@ class MonolithCoverActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxSize(),
                         ) { page ->
                             when (page) {
-                                0 -> CoverCalendarPage()
+                                0 -> Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .nestedScroll(pullDownHomeConnection)
+                                        .pointerInput(Unit) {
+                                            var downAccum = 0f
+                                            detectVerticalDragGestures(
+                                                onDragEnd = { downAccum = 0f },
+                                                onDragCancel = { downAccum = 0f },
+                                            ) { _, dragAmount ->
+                                                if (dragAmount > 0f) {
+                                                    downAccum += dragAmount
+                                                    if (downAccum > 140f) {
+                                                        downAccum = 0f
+                                                        goHome()
+                                                    }
+                                                } else {
+                                                    downAccum = 0f
+                                                }
+                                            }
+                                        },
+                                ) {
+                                    CoverCalendarPage()
+                                }
                                 1 -> StarshipPocketHome(
                                     cameraSafeEndPadding = cameraSafeEndPadding,
                                     onOpenSearch = {
                                         scope.launch { pagerState.animateScrollToPage(2) }
                                     },
                                 )
-                                2 -> CoverAppsPage()
+                                2 -> Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .nestedScroll(pullDownHomeConnection),
+                                ) {
+                                    CoverAppsPage()
+                                }
                             }
                         }
                     }
