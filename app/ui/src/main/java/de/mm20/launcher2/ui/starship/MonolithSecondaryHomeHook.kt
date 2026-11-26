@@ -118,7 +118,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         val event = param.args.firstOrNull() as? KeyEvent ?: return
-                        if (event.keyCode != KeyEvent.KEYCODE_F13) return
+                        if (event.keyCode != KeyEvent.KEYCODE_F13 && event.scanCode != 217) return
                         val ctx = try {
                             XposedHelpers.getObjectField(param.thisObject, "mContext") as? Context
                         } catch (_: Throwable) {
