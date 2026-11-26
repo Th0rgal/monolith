@@ -316,23 +316,26 @@ class StarshipShellService : Service() {
                 wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK)
 
                 // Also keep Motorola's external cover lockscreen wallpaper (/data/system/users/0/wallpaper_cli*)
-                // synced to the exact 1080x1272 bottom crop of the active Light/Dark wallpaper.
+                // synced to the exact 1080x1272 bottom crop of the active Light/Dark wallpaper
+                // (reusing pre-cropped cache per theme so switching is instant).
                 try {
-                    val targetW = 1080
-                    val targetH = 1272
-                    val scale = maxOf(targetW.toFloat() / bmp.width, targetH.toFloat() / bmp.height)
-                    val sw = (bmp.width * scale).toInt().coerceAtLeast(targetW)
-                    val sh = (bmp.height * scale).toInt().coerceAtLeast(targetH)
-                    val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, sw, sh, true)
-                    val cropX = ((sw - targetW) / 2).coerceAtLeast(0)
-                    val cropY = (sh - targetH).coerceAtLeast(0)
-                    val cropped = android.graphics.Bitmap.createBitmap(scaled, cropX, cropY, targetW, targetH)
-                    val cliTmp = File(cacheDir, "wallpaper_cli_sync.jpg")
-                    cliTmp.outputStream().use { out ->
-                        cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                    val cliTmp = File(cacheDir, if (isDark) "wallpaper_cli_dark.jpg" else "wallpaper_cli_light.jpg")
+                    if (!cliTmp.exists() || cliTmp.lastModified() < file.lastModified()) {
+                        val targetW = 1080
+                        val targetH = 1272
+                        val scale = maxOf(targetW.toFloat() / bmp.width, targetH.toFloat() / bmp.height)
+                        val sw = (bmp.width * scale).toInt().coerceAtLeast(targetW)
+                        val sh = (bmp.height * scale).toInt().coerceAtLeast(targetH)
+                        val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, sw, sh, true)
+                        val cropX = ((sw - targetW) / 2).coerceAtLeast(0)
+                        val cropY = (sh - targetH).coerceAtLeast(0)
+                        val cropped = android.graphics.Bitmap.createBitmap(scaled, cropX, cropY, targetW, targetH)
+                        cliTmp.outputStream().use { out ->
+                            cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                        }
+                        cropped.recycle()
+                        if (scaled !== bmp) scaled.recycle()
                     }
-                    cropped.recycle()
-                    if (scaled !== bmp) scaled.recycle()
                     Runtime.getRuntime().exec(
                         arrayOf(
                             "su", "-c",

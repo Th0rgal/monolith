@@ -2,6 +2,7 @@ package de.mm20.launcher2.ui.starship
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.withScale
 import de.mm20.launcher2.weather.WeatherRepository
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.flowOf
@@ -80,6 +82,28 @@ object MonolithDesign {
 
     fun editorialRule(isDark: Boolean): Color {
         return if (isDark) Color(0xFFEAE5DC).copy(alpha = 0.22f) else Color(0xFF1C1A17).copy(alpha = 0.20f)
+    }
+
+    private var cachedDarkWallpaper: ImageBitmap? = null
+    private var cachedLightWallpaper: ImageBitmap? = null
+
+    /**
+     * In-memory cached Light/Dark wallpaper bitmap so Dark <-> Light theme cross-fades
+     * happen immediately with zero disk-decode stutter.
+     */
+    fun loadWallpaperBitmap(isDark: Boolean): ImageBitmap? {
+        val existing = if (isDark) cachedDarkWallpaper else cachedLightWallpaper
+        if (existing != null) return existing
+        val name = if (isDark) "omarchnix-dark.jpg" else "omarchnix-light.jpg"
+        val file = File("/sdcard/Pictures/OmarchnixWallpapers/$name")
+        if (!file.exists()) return null
+        return try {
+            val bmp = BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() ?: return null
+            if (isDark) cachedDarkWallpaper = bmp else cachedLightWallpaper = bmp
+            bmp
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     fun readCuratedPackages(context: Context): List<String> {

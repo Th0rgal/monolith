@@ -301,32 +301,40 @@ class MonolithCoverActivity : ComponentActivity() {
                             .fillMaxSize()
                             .alpha(fadeAlpha.value),
                     ) {
-                        if (wallpaperBmp != null) {
-                            Image(
-                                bitmap = wallpaperBmp,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                alignment = Alignment.BottomCenter,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .then(if (blurRadius > 0.5.dp) Modifier.blur(blurRadius) else Modifier),
-                            )
-                            if (blurProgress > 0.01f) {
+                        androidx.compose.animation.Crossfade(
+                            targetState = useDark,
+                            animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+                            label = "coverWallpaperCrossfade",
+                            modifier = Modifier.fillMaxSize(),
+                        ) { dark ->
+                            val bmp = remember(dark) { MonolithDesign.loadWallpaperBitmap(dark) }
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    alignment = Alignment.BottomCenter,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .then(if (blurRadius > 0.5.dp) Modifier.blur(blurRadius) else Modifier),
+                                )
+                            } else {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .background(
-                                            MaterialTheme.colorScheme.background.copy(
-                                                alpha = (if (useDark) 0.30f else 0.34f) * blurProgress,
-                                            )
-                                        ),
+                                        .background(MaterialTheme.colorScheme.background),
                                 )
                             }
-                        } else {
+                        }
+                        if (blurProgress > 0.01f) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(MaterialTheme.colorScheme.background),
+                                    .background(
+                                        MaterialTheme.colorScheme.background.copy(
+                                            alpha = (if (useDark) 0.30f else 0.34f) * blurProgress,
+                                        )
+                                    ),
                             )
                         }
 

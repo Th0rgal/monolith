@@ -74,8 +74,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.mm20.launcher2.ui.component.LauncherCard
+import de.mm20.launcher2.ui.component.weather.WeatherIcon
 import de.mm20.launcher2.ui.ktx.toIntOffset
 import de.mm20.launcher2.ui.launcher.scaffold.LauncherScaffoldState
+import de.mm20.launcher2.ui.launcher.widgets.weather.weatherIconById
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
 import de.mm20.launcher2.ui.starship.MonolithDesign
 import de.mm20.launcher2.ui.starship.StarshipShellService
@@ -384,10 +386,10 @@ internal object FeedComponent : ScaffoldComponent() {
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        WeatherGlyph(
-                            iconCode = current.icon,
-                            color = inkColor,
-                            modifier = Modifier.size(28.dp),
+                        WeatherIcon(
+                            icon = weatherIconById(current.icon),
+                            night = current.night,
+                            modifier = Modifier.size(32.dp),
                         )
                         val rainPct = current.precipProbability ?: 0
                         if (rainPct > 0) {
@@ -423,10 +425,10 @@ internal object FeedComponent : ScaffoldComponent() {
                                     ),
                                     color = metaColor,
                                 )
-                                WeatherGlyph(
-                                    iconCode = fc.icon,
-                                    color = inkColor.copy(alpha = 0.85f),
-                                    modifier = Modifier.size(18.dp),
+                                WeatherIcon(
+                                    icon = weatherIconById(fc.icon),
+                                    night = fc.night,
+                                    modifier = Modifier.size(22.dp),
                                 )
                                 Text(
                                     text = "${tC}°",
