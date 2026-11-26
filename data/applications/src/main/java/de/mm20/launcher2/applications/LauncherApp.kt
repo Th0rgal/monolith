@@ -106,6 +106,18 @@ internal data class LauncherApp(
                     launcherActivityInfo.getIcon(0)
 
                 } ?: return null
+            if (componentName.packageName.startsWith("sh.sandboxed")) {
+                // Keep Orb as a crisp circular orb inset inside the squircle icon
+                // rather than clipping the orb itself into a squircle.
+                val orbFg = (icon as? AdaptiveIconDrawable)?.foreground ?: icon
+                return StaticLauncherIcon(
+                    foregroundLayer = StaticIconLayer(
+                        icon = orbFg,
+                        scale = 0.74f,
+                    ),
+                    backgroundLayer = ColorLayer(0xFFFFFFFF.toInt()),
+                )
+            }
             if (icon is AdaptiveIconDrawable) {
                 if (themed && isAtLeastApiLevel(33) && icon.monochrome != null) {
                     return StaticLauncherIcon(

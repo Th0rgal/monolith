@@ -131,12 +131,10 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
                 }
             }
         } else {
-            // Default curated 5-app iOS/Orb frosted dock keeping full brand colors over
-            // dark (#0E0E10) or light (#FFFFFF) theme-adaptive tiles.
+            // Default curated 5-app iOS/Orb frosted dock using each app's full-size
+            // default icon in the active Dark/Light theme configuration.
             val isDark = de.mm20.launcher2.ui.locals.LocalDarkTheme.current
-            val iconTileBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF0E0E10) else androidx.compose.ui.graphics.Color(0xFFFFFFFF)
-            val iconTileBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
-            val defaultApps = remember(context) {
+            val defaultApps = remember(context, isDark) {
                 val pm = context.packageManager
                 DEFAULT_STARSHIP_DOCK_PACKAGES.mapNotNull { pkg ->
                     val intent = pm.getLaunchIntentForPackage(pkg) ?: return@mapNotNull null
@@ -145,24 +143,18 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
                     } catch (_: Throwable) {
                         null
                     } ?: return@mapNotNull null
-                    val adaptive = raw as? AdaptiveIconDrawable
-                    val bmp = when {
-                        adaptive?.foreground != null -> adaptive.foreground.toBitmap(144, 144).asImageBitmap()
-                        else -> raw.toBitmap(144, 144).asImageBitmap()
-                    }
+                    val bmp = raw.toBitmap(160, 160).asImageBitmap()
                     Triple(pkg, intent, bmp)
                 }
             }
             if (defaultApps.isEmpty()) return
 
             @Composable
-            fun ThemedDockIcon(pkg: String, intent: Intent, bmp: androidx.compose.ui.graphics.ImageBitmap, tileDp: Int) {
+            fun DockIconTile(pkg: String, intent: Intent, bmp: androidx.compose.ui.graphics.ImageBitmap, tileDp: Int) {
                 Box(
                     modifier = Modifier
                         .size(tileDp.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(iconTileBg)
-                        .border(1.dp, iconTileBorder, RoundedCornerShape(14.dp))
                         .clickable {
                             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             context.startActivity(intent)
@@ -172,7 +164,7 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
                     Image(
                         bitmap = bmp,
                         contentDescription = pkg,
-                        modifier = Modifier.size((tileDp - 6).dp),
+                        modifier = Modifier.size(tileDp.dp),
                     )
                 }
             }
@@ -196,7 +188,7 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 rowApps.forEach { (pkg, intent, bmp) ->
-                                    ThemedDockIcon(pkg, intent, bmp, 52)
+                                    DockIconTile(pkg, intent, bmp, 52)
                                 }
                             }
                         }
@@ -218,7 +210,7 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         defaultApps.forEach { (pkg, intent, bmp) ->
-                            ThemedDockIcon(pkg, intent, bmp, 50)
+                            DockIconTile(pkg, intent, bmp, 52)
                         }
                     }
                 }
