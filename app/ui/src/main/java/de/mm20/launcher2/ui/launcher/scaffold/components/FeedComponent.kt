@@ -421,9 +421,19 @@ internal object FeedComponent : ScaffoldComponent() {
         context: Context,
     ) {
         val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+        val dayFmt = remember { SimpleDateFormat("EEE · HH:mm", Locale.getDefault()) }
+        val todayEndMs = remember {
+            Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+                set(Calendar.SECOND, 59)
+                set(Calendar.MILLISECOND, 999)
+            }.timeInMillis
+        }
+        val headerLabel = if (events.any { it.beginMs <= todayEndMs }) "TODAY" else "UPCOMING"
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "TODAY",
+                text = headerLabel,
                 style = MaterialTheme.typography.labelSmall,
                 letterSpacing = 1.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -441,7 +451,7 @@ internal object FeedComponent : ScaffoldComponent() {
                             .padding(horizontal = 18.dp, vertical = 16.dp),
                     ) {
                         Text(
-                            text = "Clear schedule today",
+                            text = "No upcoming events",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -454,10 +464,12 @@ internal object FeedComponent : ScaffoldComponent() {
                     ) {
                         events.forEachIndexed { idx, ev ->
                             val barColor = ev.colorInt?.let { Color(it) } ?: fallbackAccent
-                            val timeLabel = if (ev.allDay) {
-                                "All day"
-                            } else {
-                                "${timeFmt.format(Date(ev.beginMs))} – ${timeFmt.format(Date(ev.endMs))}"
+                            val isToday = ev.beginMs <= todayEndMs
+                            val timeLabel = when {
+                                ev.allDay && isToday -> "All day"
+                                ev.allDay -> SimpleDateFormat("EEE · All day", Locale.getDefault()).format(Date(ev.beginMs))
+                                isToday -> "${timeFmt.format(Date(ev.beginMs))} – ${timeFmt.format(Date(ev.endMs))}"
+                                else -> dayFmt.format(Date(ev.beginMs))
                             }
                             Row(
                                 modifier = Modifier
@@ -522,16 +534,24 @@ internal object FeedComponent : ScaffoldComponent() {
     }
 
     private fun queryTodayEvents(context: Context): List<TodayEvent> {
-        return try {
-            val cal = Calendar.getInstance()
-            cal.set(Calendar.HOUR_OF_DAY, 0)
-            cal.set(Calendar.MINUTE, 0)
-            cal.set(Calendar.SECOND, 0)
-            cal.set(Calendar.MILLISECOND, 0)
-            val startMs = cal.timeInMillis
-            cal.add(Calendar.DAY_OF_MONTH, 1)
-            val endMs = cal.timeInMillis - 1L
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val startMs = cal.timeInMillis
+        cal.add(Calendar.DAY_OF_MONTH, 1)
+        val todayEndMs = cal.timeInMillis - 1L
+        val today = queryEventsInRange(context, startMs, todayEndMs, limit = 8)
+        if (today.isNotEmpty()) return today
+        // If today is clear, show up to 4 upcoming events in the next 7 days
+        val nowMs = System.currentTimeMillis()
+        val weekEndMs = nowMs + 7L * 24L * 60L * 60L * 1000L
+        return queryEventsInRange(context, nowMs, weekEndMs, limit = 4)
+    }
 
+    private fun queryEventsInRange(context: Context, startMs: Long, endMs: Long, limit: Int): List<TodayEvent> {
+        return try {
             val builder: Uri.Builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
             ContentUris.appendId(builder, startMs)
             ContentUris.appendId(builder, endMs)
@@ -550,9 +570,9 @@ internal object FeedComponent : ScaffoldComponent() {
                 projection,
                 "${CalendarContract.Instances.VISIBLE} = 1",
                 null,
-                "${CalendarContract.Instances.ALL_DAY} DESC, ${CalendarContract.Instances.BEGIN} ASC",
+                "${CalendarContract.Instances.BEGIN} ASC",
             )?.use { c ->
-                while (c.moveToNext() && out.size < 8) {
+                while (c.moveToNext() && out.size < limit) {
                     val id = c.getLong(0)
                     val title = c.getString(1)?.takeIf { it.isNotBlank() } ?: continue
                     val begin = c.getLong(2)

@@ -1,9 +1,11 @@
 package de.mm20.launcher2.ui.starship
 
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.BatteryManager
+import android.provider.CalendarContract
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,6 +31,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -88,11 +91,15 @@ fun StarshipPocketHome(
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var batteryPct by remember { mutableIntStateOf(readBatteryPct(context)) }
+    var nextEvent by remember { mutableStateOf<Triple<Long, String, String>?>(null) }
     LaunchedEffect(Unit) {
         while (true) {
             nowMs = System.currentTimeMillis()
             batteryPct = readBatteryPct(context)
-            delay(15_000L)
+            nextEvent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                queryNextCoverEvent(context)
+            }
+            delay(30_000L)
         }
     }
 
@@ -175,8 +182,12 @@ fun StarshipPocketHome(
                     verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    media?.let { m ->
-                        CoverMediaCard(m = m, dotColor = blue, context = context)
+                    if (media != null) {
+                        media?.let { m -> CoverMediaCard(m = m, dotColor = blue, context = context) }
+                    } else {
+                        nextEvent?.let { (id, title, timeLabel) ->
+                            CoverCalendarGlance(id, title, timeLabel, green, context)
+                        }
                     }
                     CoverRealIconDock(
                         scribeIcon = scribeIcon,
@@ -189,6 +200,7 @@ fun StarshipPocketHome(
         } else {
             // Portrait Razr 60 Ultra cover layout:
             // Top: Big editorial Michelangelus clock + date + battery pill.
+            // Middle: Live Media or Next Calendar Event glance card.
             // Bottom-left (camera-safe): Real-icon frosted dock (Scribe · Camera · Paloma).
             Column(
                 modifier = Modifier
@@ -228,8 +240,12 @@ fun StarshipPocketHome(
                     )
                 }
 
-                media?.let { m ->
-                    CoverMediaCard(m = m, dotColor = blue, context = context)
+                if (media != null) {
+                    media?.let { m -> CoverMediaCard(m = m, dotColor = blue, context = context) }
+                } else {
+                    nextEvent?.let { (id, title, timeLabel) ->
+                        CoverCalendarGlance(id, title, timeLabel, green, context)
+                    }
                 }
 
                 // Bottom-left camera-safe zone: 3 real app icons + swipe-right hint
@@ -404,6 +420,102 @@ private fun CoverIconButton(
                 color = MaterialTheme.colorScheme.onSurface,
             )
         }
+    }
+}
+
+@Composable
+private fun CoverCalendarGlance(
+    eventId: Long,
+    title: String,
+    timeLabel: String,
+    dotColor: Color,
+    context: Context,
+) {
+    LauncherCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable {
+                try {
+                    val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, uri).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                } catch (_: Throwable) {
+                }
+            },
+        backgroundOpacity = 0.46f,
+        shape = RoundedCornerShape(18.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+private fun queryNextCoverEvent(context: Context): Triple<Long, String, String>? {
+    return try {
+        val now = System.currentTimeMillis()
+        val end = now + 7L * 24L * 60L * 60L * 1000L
+        val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+        ContentUris.appendId(builder, now)
+        ContentUris.appendId(builder, end)
+        val projection = arrayOf(
+            CalendarContract.Instances.EVENT_ID,
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.ALL_DAY,
+        )
+        context.contentResolver.query(
+            builder.build(),
+            projection,
+            "${CalendarContract.Instances.VISIBLE} = 1",
+            null,
+            "${CalendarContract.Instances.BEGIN} ASC",
+        )?.use { c ->
+            if (c.moveToFirst()) {
+                val id = c.getLong(0)
+                val title = c.getString(1)?.takeIf { it.isNotBlank() } ?: return null
+                val begin = c.getLong(2)
+                val allDay = c.getInt(3) != 0
+                val fmt = if (allDay) {
+                    SimpleDateFormat("EEE · All day", Locale.getDefault())
+                } else {
+                    SimpleDateFormat("EEE · HH:mm", Locale.getDefault())
+                }
+                Triple(id, title, fmt.format(Date(begin)))
+            } else null
+        }
+    } catch (_: Throwable) {
+        null
     }
 }
 

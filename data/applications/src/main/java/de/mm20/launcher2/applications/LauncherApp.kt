@@ -107,15 +107,37 @@ internal data class LauncherApp(
 
                 } ?: return null
             if (componentName.packageName.startsWith("sh.sandboxed")) {
-                // Keep Orb as a crisp circular orb inset inside the squircle icon
-                // rather than clipping the orb itself into a squircle.
-                val orbFg = (icon as? AdaptiveIconDrawable)?.foreground ?: icon
+                // Clip Orb to a clean circle inset inside a pure black squircle
+                // (avoids showing the source icon's square edges inside the squircle).
+                val orbSrc = (icon as? AdaptiveIconDrawable)?.foreground ?: icon
+                val circularOrb = object : android.graphics.drawable.DrawableWrapper(orbSrc) {
+                    private val clipPath = android.graphics.Path()
+                    override fun draw(canvas: android.graphics.Canvas) {
+                        val b = bounds
+                        val cx = b.exactCenterX()
+                        val cy = b.exactCenterY()
+                        val radius = minOf(b.width(), b.height()) * 0.38f
+                        val save = canvas.save()
+                        clipPath.reset()
+                        clipPath.addCircle(cx, cy, radius, android.graphics.Path.Direction.CW)
+                        canvas.clipPath(clipPath)
+                        val inset = ((minOf(b.width(), b.height()) / 2f) - radius).toInt()
+                        drawable?.setBounds(
+                            b.left + inset,
+                            b.top + inset,
+                            b.right - inset,
+                            b.bottom - inset,
+                        )
+                        drawable?.draw(canvas)
+                        canvas.restoreToCount(save)
+                    }
+                }
                 return StaticLauncherIcon(
                     foregroundLayer = StaticIconLayer(
-                        icon = orbFg,
-                        scale = 0.74f,
+                        icon = circularOrb,
+                        scale = 1f,
                     ),
-                    backgroundLayer = ColorLayer(0xFFFFFFFF.toInt()),
+                    backgroundLayer = ColorLayer(0xFF000000.toInt()),
                 )
             }
             if (icon is AdaptiveIconDrawable) {
