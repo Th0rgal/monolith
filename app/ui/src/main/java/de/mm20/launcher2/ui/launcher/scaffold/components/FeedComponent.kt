@@ -62,12 +62,15 @@ import androidx.compose.ui.unit.sp
 import de.mm20.launcher2.ui.component.LauncherCard
 import de.mm20.launcher2.ui.ktx.toIntOffset
 import de.mm20.launcher2.ui.launcher.scaffold.LauncherScaffoldState
+import de.mm20.launcher2.ui.launcher.widgets.weather.WeatherWidget as WeatherWidgetView
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
 import de.mm20.launcher2.ui.starship.StarshipShellService
+import de.mm20.launcher2.widgets.WeatherWidget
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -187,8 +190,8 @@ internal object FeedComponent : ScaffoldComponent() {
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
+                        WeatherCard()
                         TodayCalendarCard(todayEvents, blue, context)
-                        MinimalActions(context, blue, red, green)
                     }
                 }
             } else {
@@ -200,8 +203,8 @@ internal object FeedComponent : ScaffoldComponent() {
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     PalomaHeader(dateHeader, timeText, batteryPct, green, compactBelow = false)
+                    WeatherCard()
                     TodayCalendarCard(todayEvents, blue, context)
-                    MinimalActions(context, blue, red, green)
                     QuickNoteCard(
                         value = scratchNote,
                         minHeightDp = 88,
@@ -213,6 +216,20 @@ internal object FeedComponent : ScaffoldComponent() {
                     Spacer(modifier = Modifier.height(12.dp))
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun WeatherCard() {
+        val weatherWidget = remember {
+            WeatherWidget(id = UUID.fromString("00000000-0000-0000-0000-000000000001"))
+        }
+        LauncherCard(
+            modifier = Modifier.fillMaxWidth(),
+            backgroundOpacity = 0.50f,
+            shape = RoundedCornerShape(18.dp),
+        ) {
+            WeatherWidgetView(widget = weatherWidget)
         }
     }
 
@@ -234,7 +251,7 @@ internal object FeedComponent : ScaffoldComponent() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "Paloma",
+                        text = "Today",
                         style = MaterialTheme.typography.displayMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -255,7 +272,7 @@ internal object FeedComponent : ScaffoldComponent() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "Paloma",
+                        text = "Today",
                         style = MaterialTheme.typography.displayMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )

@@ -61,6 +61,7 @@ import de.mm20.launcher2.ui.launcher.scaffold.ScaffoldGesture
 import de.mm20.launcher2.ui.launcher.scaffold.SearchBarPosition
 import de.mm20.launcher2.ui.launcher.scaffold.components.ClockAndWidgetsHomeComponent
 import de.mm20.launcher2.ui.launcher.scaffold.components.ClockHomeComponent
+import de.mm20.launcher2.ui.launcher.scaffold.components.CuratedAppsComponent
 import de.mm20.launcher2.ui.launcher.scaffold.components.DismissComponent
 import de.mm20.launcher2.ui.launcher.scaffold.components.FeedComponent
 import de.mm20.launcher2.ui.launcher.scaffold.components.LaunchComponent
@@ -270,6 +271,10 @@ abstract class SharedLauncherActivity(
                                         reverse = reverseSearchResults,
                                         openKeyboard = searchBarAutofocus,
                                     )
+                                    val swipeUpSpotlightComponent = SearchComponent(
+                                        reverse = reverseSearchResults,
+                                        openKeyboard = false,
+                                    )
                                     val dismissComponent =
                                         DismissComponent(this@SharedLauncherActivity)
                                     ScaffoldConfiguration(
@@ -293,6 +298,10 @@ abstract class SharedLauncherActivity(
                                     val searchComponent = SearchComponent(
                                         reverse = reverseSearchResults,
                                         openKeyboard = searchBarAutofocus,
+                                    )
+                                    val swipeUpSpotlightComponent = SearchComponent(
+                                        reverse = reverseSearchResults,
+                                        openKeyboard = false,
                                     )
 
                                     fun getScaffoldGesture(
@@ -379,20 +388,18 @@ abstract class SharedLauncherActivity(
                                             ClockHomeComponent
                                         },
                                         searchComponent = searchComponent,
-                                        swipeUp = getScaffoldGesture(
-                                            gestures.swipeUpAction,
-                                            gestures.swipeUpApp,
-                                            Gesture.SwipeUp,
+                                        swipeUp = ScaffoldGesture(
+                                            component = swipeUpSpotlightComponent,
+                                            animation = ScaffoldAnimation.Push,
                                         ),
                                         swipeDown = getScaffoldGesture(
                                             gestures.swipeDownAction,
                                             gestures.swipeDownApp,
                                             Gesture.SwipeDown,
                                         ),
-                                        swipeLeft = getScaffoldGesture(
-                                            gestures.swipeLeftAction,
-                                            gestures.swipeLeftApp,
-                                            Gesture.SwipeLeft,
+                                        swipeLeft = ScaffoldGesture(
+                                            component = CuratedAppsComponent,
+                                            animation = ScaffoldAnimation.Push,
                                         ),
                                         swipeRight = getScaffoldGesture(
                                             gestures.swipeRightAction,
