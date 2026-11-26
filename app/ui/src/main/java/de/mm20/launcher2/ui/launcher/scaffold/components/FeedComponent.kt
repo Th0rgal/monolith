@@ -1,9 +1,12 @@
 package de.mm20.launcher2.ui.launcher.scaffold.components
 
 import android.annotation.SuppressLint
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.BatteryManager
+import android.provider.CalendarContract
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,11 +22,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,9 +57,21 @@ import de.mm20.launcher2.ui.launcher.scaffold.LauncherScaffoldState
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
 import de.mm20.launcher2.ui.starship.StarshipShellService
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+private data class TodayEvent(
+    val eventId: Long,
+    val title: String,
+    val beginMs: Long,
+    val endMs: Long,
+    val allDay: Boolean,
+    val colorInt: Int?,
+)
 
 /**
  * Minimal, serene left-swipe Paloma panel:
@@ -79,11 +97,13 @@ internal object FeedComponent : ScaffoldComponent() {
 
         var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
         var batteryPct by remember { mutableIntStateOf(readBatteryPct(context)) }
+        var todayEvents by remember { mutableStateOf<List<TodayEvent>>(emptyList()) }
         LaunchedEffect(Unit) {
             while (true) {
                 nowMs = System.currentTimeMillis()
                 batteryPct = readBatteryPct(context)
-                delay(15_000L)
+                todayEvents = withContext(Dispatchers.IO) { queryTodayEvents(context) }
+                delay(30_000L)
             }
         }
 
@@ -134,8 +154,9 @@ internal object FeedComponent : ScaffoldComponent() {
                         modifier = Modifier
                             .weight(0.55f)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
+                        TodayCalendarCard(todayEvents, blue, context)
                         MinimalActions(context, blue, red, green)
                     }
                 }
@@ -148,10 +169,11 @@ internal object FeedComponent : ScaffoldComponent() {
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     PalomaHeader(dateHeader, timeText, batteryPct, green, compactBelow = false)
+                    TodayCalendarCard(todayEvents, blue, context)
                     MinimalActions(context, blue, red, green)
                     QuickNoteCard(
                         value = scratchNote,
-                        minHeightDp = 96,
+                        minHeightDp = 88,
                         onValueChange = {
                             scratchNote = it
                             prefs.edit().putString("scratch_note", it).apply()
@@ -389,6 +411,172 @@ internal object FeedComponent : ScaffoldComponent() {
                     )
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun TodayCalendarCard(
+        events: List<TodayEvent>,
+        fallbackAccent: Color,
+        context: Context,
+    ) {
+        val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "TODAY",
+                style = MaterialTheme.typography.labelSmall,
+                letterSpacing = 1.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LauncherCard(
+                modifier = Modifier.fillMaxWidth(),
+                backgroundOpacity = 0.44f,
+                shape = RoundedCornerShape(18.dp),
+            ) {
+                if (events.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { openCalendarApp(context) }
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                    ) {
+                        Text(
+                            text = "Clear schedule today",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                    ) {
+                        events.forEachIndexed { idx, ev ->
+                            val barColor = ev.colorInt?.let { Color(it) } ?: fallbackAccent
+                            val timeLabel = if (ev.allDay) {
+                                "All day"
+                            } else {
+                                "${timeFmt.format(Date(ev.beginMs))} – ${timeFmt.format(Date(ev.endMs))}"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        try {
+                                            val uri = ContentUris.withAppendedId(
+                                                CalendarContract.Events.CONTENT_URI,
+                                                ev.eventId,
+                                            )
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, uri).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                            )
+                                        } catch (_: Throwable) {
+                                            openCalendarApp(context)
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(32.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(barColor),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = ev.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = timeLabel,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (idx < events.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    thickness = 1.dp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun queryTodayEvents(context: Context): List<TodayEvent> {
+        return try {
+            val cal = Calendar.getInstance()
+            cal.set(Calendar.HOUR_OF_DAY, 0)
+            cal.set(Calendar.MINUTE, 0)
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
+            val startMs = cal.timeInMillis
+            cal.add(Calendar.DAY_OF_MONTH, 1)
+            val endMs = cal.timeInMillis - 1L
+
+            val builder: Uri.Builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+            ContentUris.appendId(builder, startMs)
+            ContentUris.appendId(builder, endMs)
+
+            val projection = arrayOf(
+                CalendarContract.Instances.EVENT_ID,
+                CalendarContract.Instances.TITLE,
+                CalendarContract.Instances.BEGIN,
+                CalendarContract.Instances.END,
+                CalendarContract.Instances.ALL_DAY,
+                CalendarContract.Instances.DISPLAY_COLOR,
+            )
+            val out = mutableListOf<TodayEvent>()
+            context.contentResolver.query(
+                builder.build(),
+                projection,
+                "${CalendarContract.Instances.VISIBLE} = 1",
+                null,
+                "${CalendarContract.Instances.ALL_DAY} DESC, ${CalendarContract.Instances.BEGIN} ASC",
+            )?.use { c ->
+                while (c.moveToNext() && out.size < 8) {
+                    val id = c.getLong(0)
+                    val title = c.getString(1)?.takeIf { it.isNotBlank() } ?: continue
+                    val begin = c.getLong(2)
+                    val end = c.getLong(3)
+                    val allDay = c.getInt(4) != 0
+                    val color = if (c.isNull(5)) null else c.getInt(5)
+                    out.add(TodayEvent(id, title, begin, end, allDay, color))
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun openCalendarApp(context: Context) {
+        try {
+            val uri = CalendarContract.CONTENT_URI.buildUpon().appendPath("time").build()
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        } catch (_: Throwable) {
         }
     }
 
