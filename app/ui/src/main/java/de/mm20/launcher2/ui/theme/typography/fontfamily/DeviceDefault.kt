@@ -33,6 +33,18 @@ val OrbBodyFontFamily = FontFamily(
     Font(R.font.orb_ibm_plex_sans_bold, FontWeight.Black),
 )
 
+val OrbMonoFontFamily = FontFamily(
+    Font(R.font.orb_lilex_regular, FontWeight.Thin),
+    Font(R.font.orb_lilex_regular, FontWeight.ExtraLight),
+    Font(R.font.orb_lilex_regular, FontWeight.Light),
+    Font(R.font.orb_lilex_regular, FontWeight.Normal),
+    Font(R.font.orb_lilex_medium, FontWeight.Medium),
+    Font(R.font.orb_lilex_bold, FontWeight.SemiBold),
+    Font(R.font.orb_lilex_bold, FontWeight.Bold),
+    Font(R.font.orb_lilex_bold, FontWeight.ExtraBold),
+    Font(R.font.orb_lilex_bold, FontWeight.Black),
+)
+
 fun getDeviceHeadlineFontFamily(context: Context): FontFamily = OrbBodyFontFamily
 
 fun getDeviceBodyFontFamily(context: Context): FontFamily = OrbBodyFontFamily

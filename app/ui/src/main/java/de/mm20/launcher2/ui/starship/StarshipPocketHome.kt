@@ -57,6 +57,7 @@ import androidx.core.graphics.drawable.toBitmap
 import de.mm20.launcher2.notifications.Notification
 import de.mm20.launcher2.ui.component.LauncherCard
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
+import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbMonoFontFamily
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -82,9 +83,10 @@ fun StarshipPocketHome(
     val isDark = LocalDarkTheme.current
     val media by StarshipLiveState.media.collectAsState()
 
-    val scribeIcon = remember(context, isDark) { loadAppIconBitmap(context, "com.th0rgal.orbvoice") }
-    val cameraIcon = remember(context, isDark) { loadAppIconBitmap(context, "com.motorola.camera5") }
-    val assistantIcon = remember(context, isDark) { loadAppIconBitmap(context, context.packageName) }
+    val scribeIcon = remember(context, isDark) { MonolithDesign.loadAppIcon(context, "com.th0rgal.orbvoice", isDark) }
+    val cameraIcon = remember(context, isDark) { MonolithDesign.loadAppIcon(context, "com.motorola.camera5", isDark) }
+    val assistantIcon = remember(context, isDark) { MonolithDesign.loadAppIcon(context, context.packageName, isDark) }
+    val weatherBrief = rememberCurrentWeatherBrief()
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var batteryPct by remember { mutableIntStateOf(readBatteryPct(context)) }
@@ -99,9 +101,10 @@ fun StarshipPocketHome(
     }
 
     val timeText = remember(nowMs) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(nowMs)) }
-    val dateText = remember(nowMs) {
+    val baseDateText = remember(nowMs) {
         SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(nowMs)).uppercase(Locale.getDefault())
     }
+    val dateText = if (weatherBrief != null) "$baseDateText · ${weatherBrief.compactTemp}" else baseDateText
     val clockColor = if (isDark) Color(0xFFF4F4F5) else Color(0xFF111318)
     val subColor = if (isDark) Color(0xFFD4D4D8) else Color(0xFF2B2F38)
     val green = if (isDark) Color(0xFF199E70) else Color(0xFF10855B)
@@ -302,6 +305,7 @@ private fun BatteryTextLabel(
         Text(
             text = "$batteryPct%",
             style = MaterialTheme.typography.labelMedium.copy(
+                fontFamily = OrbMonoFontFamily,
                 fontWeight = FontWeight.Medium,
                 fontFeatureSettings = "tnum",
             ),

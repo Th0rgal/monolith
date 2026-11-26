@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
@@ -27,10 +28,27 @@ fun LauncherCard(
     content: @Composable () -> Unit = {}
 ) {
     val isDark = LocalDarkTheme.current
+    // Top-lit specular frosted glass hairline border (Omarchnix / macOS cut-glass feel)
     val glassBorder = if (backgroundOpacity in 0.05f..0.99f) {
         BorderStroke(
             width = 1.dp,
-            color = if (isDark) Color.White.copy(alpha = 0.11f) else Color(0xFF111318).copy(alpha = 0.09f),
+            brush = if (isDark) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.White.copy(alpha = 0.22f),
+                        0.35f to Color.White.copy(alpha = 0.09f),
+                        1.0f to Color.White.copy(alpha = 0.04f),
+                    )
+                )
+            } else {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.White.copy(alpha = 0.72f),
+                        0.35f to Color(0xFF111318).copy(alpha = 0.08f),
+                        1.0f to Color(0xFF111318).copy(alpha = 0.14f),
+                    )
+                )
+            },
         )
     } else {
         null

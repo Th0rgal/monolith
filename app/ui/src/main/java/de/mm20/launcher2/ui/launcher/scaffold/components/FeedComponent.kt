@@ -64,7 +64,12 @@ import de.mm20.launcher2.ui.ktx.toIntOffset
 import de.mm20.launcher2.ui.launcher.scaffold.LauncherScaffoldState
 import de.mm20.launcher2.ui.launcher.widgets.weather.WeatherWidget as WeatherWidgetView
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
+import de.mm20.launcher2.ui.starship.MonolithDesign
 import de.mm20.launcher2.ui.starship.StarshipShellService
+import de.mm20.launcher2.ui.starship.WeatherBrief
+import de.mm20.launcher2.ui.starship.rememberCurrentWeatherBrief
+import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbDisplaySerifFontFamily
+import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbMonoFontFamily
 import de.mm20.launcher2.widgets.WeatherWidget
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -107,14 +112,13 @@ internal object FeedComponent : ScaffoldComponent() {
 
         val prefs = remember { context.getSharedPreferences("starship_today", Context.MODE_PRIVATE) }
         var scratchNote by remember { mutableStateOf(prefs.getString("scratch_note", "").orEmpty()) }
+        val weatherBrief = rememberCurrentWeatherBrief()
 
         var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-        var batteryPct by remember { mutableIntStateOf(readBatteryPct(context)) }
         var todayEvents by remember { mutableStateOf<List<TodayEvent>>(emptyList()) }
         LaunchedEffect(Unit) {
             while (true) {
                 nowMs = System.currentTimeMillis()
-                batteryPct = readBatteryPct(context)
                 todayEvents = withContext(Dispatchers.IO) { queryTodayEvents(context) }
                 delay(30_000L)
             }
@@ -125,13 +129,11 @@ internal object FeedComponent : ScaffoldComponent() {
                 .format(Date(nowMs))
                 .uppercase(Locale.getDefault())
         }
-        val timeText = remember(nowMs) {
-            SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(nowMs))
-        }
 
-        val green = if (isDark) Color(0xFF199E70) else Color(0xFF10855B)
         val blue = if (isDark) Color(0xFF86AEE4) else Color(0xFF2D6FD1)
-        val red = if (isDark) Color(0xFFE05D5D) else Color(0xFFCC3B3B)
+        val stone = MonolithDesign.editorialStone(isDark)
+        val ruleColor = MonolithDesign.editorialRule(isDark)
+        val paperSurface = MonolithDesign.editorialSurface(isDark, alpha = 0.56f)
 
         BoxWithConstraints(
             modifier = modifier
@@ -174,10 +176,12 @@ internal object FeedComponent : ScaffoldComponent() {
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        PalomaHeader(dateHeader, timeText, batteryPct, green, compactBelow = true)
+                        EditorialHeader(dateHeader, weatherBrief, stone, ruleColor, compactBelow = true)
                         QuickNoteCard(
                             value = scratchNote,
                             minHeightDp = 104,
+                            stoneColor = stone,
+                            paperColor = paperSurface,
                             onValueChange = {
                                 scratchNote = it
                                 prefs.edit().putString("scratch_note", it).apply()
@@ -191,7 +195,7 @@ internal object FeedComponent : ScaffoldComponent() {
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         WeatherCard()
-                        TodayCalendarCard(todayEvents, blue, context)
+                        TodayCalendarCard(todayEvents, blue, stone, paperSurface, context)
                     }
                 }
             } else {
@@ -202,12 +206,14 @@ internal object FeedComponent : ScaffoldComponent() {
                         .padding(horizontal = 24.dp, vertical = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    PalomaHeader(dateHeader, timeText, batteryPct, green, compactBelow = false)
+                    EditorialHeader(dateHeader, weatherBrief, stone, ruleColor, compactBelow = false)
                     WeatherCard()
-                    TodayCalendarCard(todayEvents, blue, context)
+                    TodayCalendarCard(todayEvents, blue, stone, paperSurface, context)
                     QuickNoteCard(
                         value = scratchNote,
-                        minHeightDp = 88,
+                        minHeightDp = 96,
+                        stoneColor = stone,
+                        paperColor = paperSurface,
                         onValueChange = {
                             scratchNote = it
                             prefs.edit().putString("scratch_note", it).apply()
@@ -234,77 +240,79 @@ internal object FeedComponent : ScaffoldComponent() {
     }
 
     @Composable
-    private fun PalomaHeader(
+    private fun EditorialHeader(
         dateHeader: String,
-        timeText: String,
-        batteryPct: Int,
-        dotColor: Color,
+        weather: WeatherBrief?,
+        stoneColor: Color,
+        ruleColor: Color,
         compactBelow: Boolean,
     ) {
-        if (compactBelow) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (compactBelow) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = dateHeader,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = OrbMonoFontFamily,
+                            fontFeatureSettings = "tnum",
+                        ),
                         letterSpacing = 1.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = stoneColor,
                     )
                     Text(
                         text = "Today",
                         style = MaterialTheme.typography.displayMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
+                    if (weather != null) {
+                        Text(
+                            text = weather.cityTemp,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = OrbMonoFontFamily,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            letterSpacing = 0.8.sp,
+                            color = stoneColor,
+                        )
+                    }
                 }
-                StatusChip(timeText, batteryPct, dotColor)
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = dateHeader,
-                        style = MaterialTheme.typography.labelSmall,
-                        letterSpacing = 1.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = "Today",
-                        style = MaterialTheme.typography.displayMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = dateHeader,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = OrbMonoFontFamily,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            letterSpacing = 1.sp,
+                            color = stoneColor,
+                        )
+                        Text(
+                            text = "Today",
+                            style = MaterialTheme.typography.displayMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    if (weather != null) {
+                        Text(
+                            text = weather.cityTemp,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = OrbMonoFontFamily,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            letterSpacing = 0.8.sp,
+                            color = stoneColor,
+                            modifier = Modifier.padding(bottom = 6.dp),
+                        )
+                    }
                 }
-                StatusChip(timeText, batteryPct, dotColor)
             }
-        }
-    }
-
-    @Composable
-    private fun StatusChip(timeText: String, batteryPct: Int, dotColor: Color) {
-        LauncherCard(
-            backgroundOpacity = 0.40f,
-            shape = RoundedCornerShape(999.dp),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-                Text(
-                    text = "$timeText · $batteryPct%",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
+            HorizontalDivider(thickness = 1.dp, color = ruleColor)
         }
     }
 
@@ -420,36 +428,48 @@ internal object FeedComponent : ScaffoldComponent() {
     private fun QuickNoteCard(
         value: String,
         minHeightDp: Int,
+        stoneColor: Color,
+        paperColor: Color,
         onValueChange: (String) -> Unit,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 text = "NOTE",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = OrbMonoFontFamily,
+                ),
                 letterSpacing = 1.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = stoneColor,
             )
             LauncherCard(
                 modifier = Modifier.fillMaxWidth(),
-                backgroundOpacity = 0.42f,
+                backgroundOpacity = 0.56f,
+                color = paperColor,
                 shape = RoundedCornerShape(18.dp),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
                 ) {
                     if (value.isEmpty()) {
                         Text(
                             text = "Write a thought…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontFamily = OrbDisplaySerifFontFamily,
+                                fontSize = 17.sp,
+                                lineHeight = 25.sp,
+                            ),
+                            color = stoneColor.copy(alpha = 0.65f),
                         )
                     }
                     BasicTextField(
                         value = value,
                         onValueChange = onValueChange,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            fontFamily = OrbDisplaySerifFontFamily,
+                            fontSize = 17.sp,
+                            lineHeight = 25.sp,
                             color = MaterialTheme.colorScheme.onSurface,
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -466,8 +486,11 @@ internal object FeedComponent : ScaffoldComponent() {
     private fun TodayCalendarCard(
         events: List<TodayEvent>,
         fallbackAccent: Color,
+        stoneColor: Color,
+        paperColor: Color,
         context: Context,
     ) {
+        val isDark = LocalDarkTheme.current
         val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
         val dayFmt = remember { SimpleDateFormat("EEE · HH:mm", Locale.getDefault()) }
         val todayEndMs = remember {
@@ -482,13 +505,16 @@ internal object FeedComponent : ScaffoldComponent() {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 text = headerLabel,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = OrbMonoFontFamily,
+                ),
                 letterSpacing = 1.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = stoneColor,
             )
             LauncherCard(
                 modifier = Modifier.fillMaxWidth(),
-                backgroundOpacity = 0.44f,
+                backgroundOpacity = 0.56f,
+                color = paperColor,
                 shape = RoundedCornerShape(18.dp),
             ) {
                 if (events.isEmpty()) {
@@ -501,7 +527,7 @@ internal object FeedComponent : ScaffoldComponent() {
                         Text(
                             text = "No upcoming events",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = stoneColor,
                         )
                     }
                 } else {
@@ -560,10 +586,10 @@ internal object FeedComponent : ScaffoldComponent() {
                                     Text(
                                         text = timeLabel,
                                         style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = OrbMonoFontFamily,
                                             fontFeatureSettings = "tnum",
                                         ),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = stoneColor,
                                     )
                                 }
                             }
@@ -571,7 +597,7 @@ internal object FeedComponent : ScaffoldComponent() {
                                 HorizontalDivider(
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                     thickness = 1.dp,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                                    color = MonolithDesign.editorialRule(isDark),
                                 )
                             }
                         }

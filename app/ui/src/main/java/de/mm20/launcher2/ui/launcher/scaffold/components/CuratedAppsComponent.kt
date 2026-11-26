@@ -60,6 +60,7 @@ import de.mm20.launcher2.ui.component.LauncherCard
 import de.mm20.launcher2.ui.ktx.toIntOffset
 import de.mm20.launcher2.ui.launcher.scaffold.LauncherScaffoldState
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
+import de.mm20.launcher2.ui.starship.MonolithDesign
 
 private data class CuratedAppInfo(
     val pkg: String,
@@ -101,7 +102,7 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
         val isDark = LocalDarkTheme.current
         val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
-        val allInstalled = remember(context) { loadAllLauncherApps(context) }
+        val allInstalled = remember(context, isDark) { loadAllLauncherApps(context, isDark) }
         val byPkg = remember(allInstalled) { allInstalled.associateBy { it.pkg } }
 
         var pinnedPkgs by remember(allInstalled) {
@@ -127,6 +128,7 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
         }
 
         val hairline = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+        val stone = MonolithDesign.editorialStone(isDark)
 
         BoxWithConstraints(
             modifier = modifier
@@ -152,7 +154,7 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                             text = if (editMode) "TAP × TO REMOVE · + TO ADD" else "WORKSPACE",
                             style = MaterialTheme.typography.labelSmall,
                             letterSpacing = 1.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = stone,
                         )
                         Text(
                             text = "Apps",
@@ -398,7 +400,7 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                     ) {
                         Text(
                             text = "Choose apps",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.displaySmall,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
@@ -507,7 +509,7 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
         }
     }
 
-    private fun loadAllLauncherApps(context: Context): List<CuratedAppInfo> {
+    private fun loadAllLauncherApps(context: Context, isDark: Boolean): List<CuratedAppInfo> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return pm.queryIntentActivities(intent, 0)
@@ -516,7 +518,7 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                 if (pkg == context.packageName) return@mapNotNull null
                 val label = ri.loadLabel(pm).toString()
                 val bmp = try {
-                    ri.loadIcon(pm).toBitmap(144, 144).asImageBitmap()
+                    MonolithDesign.renderDrawable(ri.loadIcon(pm), pkg, isDark, 144).asImageBitmap()
                 } catch (_: Throwable) {
                     return@mapNotNull null
                 }

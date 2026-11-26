@@ -107,35 +107,14 @@ internal data class LauncherApp(
 
                 } ?: return null
             if (componentName.packageName.startsWith("sh.sandboxed")) {
-                // Clip Orb to a clean circle inset inside a pure black squircle
-                // (avoids showing the source icon's square edges inside the squircle).
+                // Render Orb's circular foreground cleanly at goldilocks scale (~74% of squircle)
+                // over pure #000000 obsidian black (matching CuratedApps & Cover icon geometry).
                 val orbSrc = (icon as? AdaptiveIconDrawable)?.foreground ?: icon
-                val circularOrb = object : android.graphics.drawable.DrawableWrapper(orbSrc) {
-                    private val clipPath = android.graphics.Path()
-                    override fun draw(canvas: android.graphics.Canvas) {
-                        val b = bounds
-                        val cx = b.exactCenterX()
-                        val cy = b.exactCenterY()
-                        val radius = minOf(b.width(), b.height()) * 0.38f
-                        val save = canvas.save()
-                        clipPath.reset()
-                        clipPath.addCircle(cx, cy, radius, android.graphics.Path.Direction.CW)
-                        canvas.clipPath(clipPath)
-                        val inset = ((minOf(b.width(), b.height()) / 2f) - radius).toInt()
-                        drawable?.setBounds(
-                            b.left + inset,
-                            b.top + inset,
-                            b.right - inset,
-                            b.bottom - inset,
-                        )
-                        drawable?.draw(canvas)
-                        canvas.restoreToCount(save)
-                    }
-                }
+                val fgScale = if (icon is AdaptiveIconDrawable) 1.18f else 0.78f
                 return StaticLauncherIcon(
                     foregroundLayer = StaticIconLayer(
-                        icon = circularOrb,
-                        scale = 1f,
+                        icon = orbSrc,
+                        scale = fgScale,
                     ),
                     backgroundLayer = StaticIconLayer(
                         icon = android.graphics.drawable.ColorDrawable(0xFF000000.toInt()),

@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.em
 import de.mm20.launcher2.ktx.tryStartActivity
 import de.mm20.launcher2.ui.base.LocalTime
 import de.mm20.launcher2.ui.locals.LocalCalendarSystems
+import de.mm20.launcher2.ui.starship.rememberCurrentWeatherBrief
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import java.util.*
@@ -33,6 +34,8 @@ class DatePartProvider : PartProvider {
         val date = Date(time)
         val verticalLayout = !compactLayout
         val context = LocalContext.current
+        val weather = rememberCurrentWeatherBrief()
+        val tempSuffix = weather?.let { " · ${it.compactTemp}" }.orEmpty()
 
         val calendars = LocalCalendarSystems.current
 
@@ -62,9 +65,9 @@ class DatePartProvider : PartProvider {
                     Text(
                         text = DateFormat.getInstanceForSkeleton(
                             primaryCal,
-                            "EEEE, MMMM d, yyyy",
+                            "EEEE, MMMM d",
                             ULocale.getDefault(),
-                        ).format(date),
+                        ).format(date) + tempSuffix,
                         style = MaterialTheme.typography.titleMedium
                     )
 
@@ -94,7 +97,7 @@ class DatePartProvider : PartProvider {
                             primaryCal,
                             "MMMM d",
                             ULocale.getDefault(),
-                        ).format(date)
+                        ).format(date) + tempSuffix
                     Text(
                         text = "$line1\n$line2",
                         lineHeight = 1.2.em,
