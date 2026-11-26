@@ -370,11 +370,10 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             fontFeatureSettings = "tnum"
         }
-        private val knockoutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val filledTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             fontFeatureSettings = "tnum"
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
         }
         private val bodyRect = RectF()
         private val capRect = RectF()
@@ -404,6 +403,13 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
             val isLow = !pluggedIn && level <= 15
             val solidColor = if (isLow) 0xFFEF4444.toInt() else (0xFF000000.toInt() or baseRgb)
 
+            // Pick crisp contrasting ink for digits drawn on top of the solid fill
+            val r = (solidColor shr 16) and 0xFF
+            val g = (solidColor shr 8) and 0xFF
+            val bl = solidColor and 0xFF
+            val luminance = (0.299f * r + 0.587f * g + 0.114f * bl) / 255f
+            val inverseColor = if (luminance > 0.5f) 0xFF09090B.toInt() else 0xFFFAFAFA.toInt()
+
             // 1. Translucent rounded capsule background + positive terminal cap
             trackPaint.color = (0x55000000) or baseRgb
             canvas.drawRoundRect(bodyRect, radius, radius, trackPaint)
@@ -413,29 +419,28 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
             capRect.set(bodyRight + capGap, capTop, b.right.toFloat(), capTop + capH)
             canvas.drawRoundRect(capRect, capW, capW, trackPaint)
 
-            // 2. Centered bold tabular percentage text (base layer for unfilled area)
+            // 2. Centered bold tabular percentage text (visible in the unfilled right portion)
             val label = level.toString()
-            val textSize = bodyRect.height() * (if (level >= 100) 0.66f else 0.72f)
+            val textSize = bodyRect.height() * (if (level >= 100) 0.68f else 0.74f)
             textPaint.textSize = textSize
             textPaint.color = solidColor
-            knockoutPaint.textSize = textSize
+            filledTextPaint.textSize = textSize
+            filledTextPaint.color = inverseColor
 
             val fm = textPaint.fontMetrics
             val textX = bodyRect.centerX()
             val textY = bodyRect.centerY() - (fm.ascent + fm.descent) / 2f
             canvas.drawText(label, textX, textY, textPaint)
 
-            // 3. Solid fill bar clipped to charge level with crisp knockout digits inside
+            // 3. Solid fill bar clipped to charge level with crisp contrasting digits inside
             val fillWidth = bodyRect.width() * (level / 100f)
             if (fillWidth > 0.5f) {
-                val saved = canvas.saveLayer(bodyRect, null)
                 val clipSaved = canvas.save()
                 canvas.clipRect(bodyRect.left, bodyRect.top, bodyRect.left + fillWidth, bodyRect.bottom)
                 fillPaint.color = solidColor
                 canvas.drawRoundRect(bodyRect, radius, radius, fillPaint)
+                canvas.drawText(label, textX, textY, filledTextPaint)
                 canvas.restoreToCount(clipSaved)
-                canvas.drawText(label, textX, textY, knockoutPaint)
-                canvas.restoreToCount(saved)
             }
         }
 
@@ -443,6 +448,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
             trackPaint.alpha = alpha
             fillPaint.alpha = alpha
             textPaint.alpha = alpha
+            filledTextPaint.alpha = alpha
             invalidateSelf()
         }
 

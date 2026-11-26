@@ -328,6 +328,24 @@ class MonolithCoverActivity : ComponentActivity() {
                             )
                         }
 
+                        // Subtle top status-bar gradient scrim (light in Light mode, dark in Dark mode)
+                        val topScrimBase = if (useDark) Color(0xFF09090B) else Color(0xFFF7F7F5)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .height(68.dp)
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to topScrimBase.copy(alpha = if (useDark) 0.54f else 0.60f),
+                                            0.55f to topScrimBase.copy(alpha = if (useDark) 0.20f else 0.24f),
+                                            1.0f to Color.Transparent,
+                                        )
+                                    )
+                                ),
+                        )
+
                         HorizontalPager(
                             state = pagerState,
                             userScrollEnabled = !showNotifications,

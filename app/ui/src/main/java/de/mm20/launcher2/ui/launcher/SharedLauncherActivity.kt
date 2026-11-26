@@ -11,7 +11,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.displayCutout
@@ -460,6 +463,29 @@ abstract class SharedLauncherActivity(
                                             }
                                     )
                                 }
+
+                                // Subtle top status-bar gradient scrim so status bar time & icons
+                                // stay crisp over bright/busy wallpaper details (inverted per theme).
+                                val scrimBase = if (LocalDarkTheme.current) {
+                                    androidx.compose.ui.graphics.Color(0xFF09090B)
+                                } else {
+                                    androidx.compose.ui.graphics.Color(0xFFF7F7F5)
+                                }
+                                androidx.compose.foundation.layout.Box(
+                                    modifier = Modifier
+                                        .align(androidx.compose.ui.Alignment.TopCenter)
+                                        .fillMaxWidth()
+                                        .height(74.dp)
+                                        .background(
+                                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                                colorStops = arrayOf(
+                                                    0.0f to scrimBase.copy(alpha = if (LocalDarkTheme.current) 0.56f else 0.62f),
+                                                    0.55f to scrimBase.copy(alpha = if (LocalDarkTheme.current) 0.22f else 0.26f),
+                                                    1.0f to androidx.compose.ui.graphics.Color.Transparent,
+                                                )
+                                            )
+                                        )
+                                )
                             }
 
                             SnackbarHost(
