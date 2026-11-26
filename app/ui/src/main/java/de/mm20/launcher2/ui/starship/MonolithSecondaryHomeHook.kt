@@ -3,6 +3,7 @@ package de.mm20.launcher2.ui.starship
 import android.content.ComponentName
 import android.content.Intent
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.Typeface
 import android.widget.TextClock
 import android.widget.TextView
@@ -78,6 +79,18 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
         }
     }
 
+    private fun isGlobalDarkMode(): Boolean {
+        val uiMode = Resources.getSystem().configuration.uiMode
+        return (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun isLockClockView(obj: Any): Boolean {
+        val cls = obj.javaClass.name
+        return obj is TextClock ||
+            cls.contains("AnimatableClockView") ||
+            cls.contains("StrokeTextClock")
+    }
+
     private fun hookLockscreenClock(lpparam: XC_LoadPackage.LoadPackageParam) {
         val michelangelus = loadMichelangelus() ?: run {
             XposedBridge.log("MonolithSecondaryHomeHook: Michelangelus font not found at $MICHELANGELUS_PATH")
@@ -92,11 +105,8 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                     if (tv.typeface !== michelangelus) {
                         tv.typeface = michelangelus
                     }
-                    // Apply crisp Obsidian black in Light mode on non-AOD interactive lockscreen
-                    val uiMode = tv.context.applicationContext.resources.configuration.uiMode
-                    val isDark = (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-                    val clsName = tv.javaClass.name
-                    if (!isDark && clsName.contains("StrokeTextClock", ignoreCase = true)) {
+                    // Use global Resources.getSystem() uiMode (Display #1 forces night in mot-cli).
+                    if (!isGlobalDarkMode()) {
                         tv.setTextColor(0xFF111318.toInt())
                     }
                 }
@@ -109,13 +119,23 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
             )
             XposedHelpers.findAndHookMethod(
                 TextView::class.java,
+                "setTextColor",
+                Int::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (isLockClockView(param.thisObject) && !isGlobalDarkMode()) {
+                            param.args[0] = 0xFF111318.toInt()
+                        }
+                    }
+                },
+            )
+            XposedHelpers.findAndHookMethod(
+                TextView::class.java,
                 "setTypeface",
                 Typeface::class.java,
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        val obj = param.thisObject
-                        val cls = obj.javaClass.name
-                        if (obj is TextClock || cls.contains("AnimatableClockView") || cls.contains("StrokeTextClock")) {
+                        if (isLockClockView(param.thisObject)) {
                             param.args[0] = michelangelus
                         }
                     }
@@ -128,16 +148,14 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                 Int::class.javaPrimitiveType,
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        val obj = param.thisObject
-                        val cls = obj.javaClass.name
-                        if (obj is TextClock || cls.contains("AnimatableClockView") || cls.contains("StrokeTextClock")) {
+                        if (isLockClockView(param.thisObject)) {
                             param.args[0] = michelangelus
                             param.args[1] = Typeface.NORMAL
                         }
                     }
                 },
             )
-            XposedBridge.log("MonolithSecondaryHomeHook: hooked lockscreen clock typography in ${lpparam.packageName} -> Michelangelus")
+            XposedBridge.log("MonolithSecondaryHomeHook: hooked lockscreen clock typography & Light/Dark color in ${lpparam.packageName} -> Michelangelus")
         } catch (t: Throwable) {
             XposedBridge.log("MonolithSecondaryHomeHook: lockscreen clock hook error in ${lpparam.packageName}")
             XposedBridge.log(t)

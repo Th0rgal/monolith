@@ -314,6 +314,39 @@ class StarshipShellService : Service() {
                 val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return@launch
                 val wm = WallpaperManager.getInstance(this@StarshipShellService)
                 wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK)
+
+                // Also keep Motorola's external cover lockscreen wallpaper (/data/system/users/0/wallpaper_cli*)
+                // synced to the exact 1080x1272 bottom crop of the active Light/Dark wallpaper.
+                try {
+                    val targetW = 1080
+                    val targetH = 1272
+                    val scale = maxOf(targetW.toFloat() / bmp.width, targetH.toFloat() / bmp.height)
+                    val sw = (bmp.width * scale).toInt().coerceAtLeast(targetW)
+                    val sh = (bmp.height * scale).toInt().coerceAtLeast(targetH)
+                    val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, sw, sh, true)
+                    val cropX = ((sw - targetW) / 2).coerceAtLeast(0)
+                    val cropY = (sh - targetH).coerceAtLeast(0)
+                    val cropped = android.graphics.Bitmap.createBitmap(scaled, cropX, cropY, targetW, targetH)
+                    val cliTmp = File(cacheDir, "wallpaper_cli_sync.jpg")
+                    cliTmp.outputStream().use { out ->
+                        cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                    }
+                    cropped.recycle()
+                    if (scaled !== bmp) scaled.recycle()
+                    Runtime.getRuntime().exec(
+                        arrayOf(
+                            "su", "-c",
+                            "for f in wallpaper_cli wallpaper_cli_orig wallpaper_cli_lock wallpaper_cli_lock_orig; do " +
+                                "if [ -f /data/system/users/0/\$f ]; then " +
+                                "cp '${cliTmp.absolutePath}' /data/system/users/0/\$f && " +
+                                "chown system:system /data/system/users/0/\$f && " +
+                                "restorecon /data/system/users/0/\$f 2>/dev/null || true; " +
+                                "fi; done"
+                        )
+                    ).waitFor()
+                } catch (_: Throwable) {
+                }
+
                 bmp.recycle()
             } catch (_: Throwable) {
             }
