@@ -1,10 +1,12 @@
 package de.mm20.launcher2.ui.starship
 
+import android.content.ContentUris
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import android.provider.CalendarContract
 import android.view.Display
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -28,9 +30,13 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -38,6 +44,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,16 +66,24 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
+import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import de.mm20.launcher2.ui.component.LauncherCard
 import de.mm20.launcher2.ui.theme.LauncherTheme
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Dedicated Back/Cover Screen ("Pocket Mode") launcher activity for Motorola Razr 60 Ultra.
@@ -158,7 +173,9 @@ class MonolithCoverActivity : ComponentActivity() {
                 val cutoutPad = WindowInsets.displayCutout.asPaddingValues()
                 val cutoutEnd = cutoutPad.calculateEndPadding(LocalLayoutDirection.current)
                 val cameraSafeEndPadding = max(230.dp, cutoutEnd + 14.dp)
-                val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+                // 3-page cover layout matching the main launcher:
+                // 0 = Calendar (left), 1 = Home (center), 2 = Apps (right)
+                val pagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
                 val scope = rememberCoroutineScope()
 
                 Box(
@@ -173,15 +190,20 @@ class MonolithCoverActivity : ComponentActivity() {
                             .alpha(fadeAlpha.value),
                     ) { page ->
                         when (page) {
-                            0 -> StarshipPocketHome(
-                                cameraSafeEndPadding = cameraSafeEndPadding,
-                                onOpenSearch = {
+                            0 -> CoverCalendarPage(
+                                onBack = {
                                     scope.launch { pagerState.animateScrollToPage(1) }
                                 },
                             )
-                            1 -> CoverAppsPage(
+                            1 -> StarshipPocketHome(
+                                cameraSafeEndPadding = cameraSafeEndPadding,
+                                onOpenSearch = {
+                                    scope.launch { pagerState.animateScrollToPage(2) }
+                                },
+                            )
+                            2 -> CoverAppsPage(
                                 onBack = {
-                                    scope.launch { pagerState.animateScrollToPage(0) }
+                                    scope.launch { pagerState.animateScrollToPage(1) }
                                 },
                             )
                         }
@@ -190,6 +212,241 @@ class MonolithCoverActivity : ComponentActivity() {
             }
         }
     }
+}
+
+private data class CoverCalendarEvent(
+    val eventId: Long,
+    val title: String,
+    val beginMs: Long,
+    val endMs: Long,
+    val allDay: Boolean,
+    val colorInt: Int?,
+)
+
+@Composable
+private fun CoverCalendarPage(
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    var events by remember { mutableStateOf<List<CoverCalendarEvent>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        events = withContext(Dispatchers.IO) { queryCoverCalendarEvents(context) }
+    }
+
+    val dateHeader = remember {
+        SimpleDateFormat("EEEE, MMM d", Locale.getDefault())
+            .format(Date())
+            .uppercase(Locale.getDefault())
+    }
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val dayFmt = remember { SimpleDateFormat("EEE · HH:mm", Locale.getDefault()) }
+    val todayEndMs = remember {
+        Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }.timeInMillis
+    }
+    val accent = MaterialTheme.colorScheme.primary
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.84f))
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text(
+                    text = dateHeader,
+                    style = MaterialTheme.typography.labelSmall,
+                    letterSpacing = 1.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = if (events.any { it.beginMs <= todayEndMs }) "Today" else "Upcoming",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            LauncherCard(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onBack),
+                backgroundOpacity = 0.52f,
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(
+                    text = "Home",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
+
+        if (events.isEmpty()) {
+            LauncherCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable {
+                        try {
+                            val uri = CalendarContract.CONTENT_URI.buildUpon().appendPath("time").build()
+                            context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            })
+                        } catch (_: Throwable) {
+                        }
+                    },
+                backgroundOpacity = 0.48f,
+                shape = RoundedCornerShape(18.dp),
+            ) {
+                Text(
+                    text = "Clear schedule",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
+                )
+            }
+        } else {
+            LauncherCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                backgroundOpacity = 0.48f,
+                shape = RoundedCornerShape(18.dp),
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 6.dp, bottom = 150.dp),
+                ) {
+                    itemsIndexed(events) { idx, ev ->
+                        val barColor = ev.colorInt?.let { Color(it) } ?: accent
+                        val isToday = ev.beginMs <= todayEndMs
+                        val timeLabel = when {
+                            ev.allDay && isToday -> "All day"
+                            ev.allDay -> SimpleDateFormat("EEE · All day", Locale.getDefault()).format(Date(ev.beginMs))
+                            isToday -> "${timeFmt.format(Date(ev.beginMs))} – ${timeFmt.format(Date(ev.endMs))}"
+                            else -> dayFmt.format(Date(ev.beginMs))
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    try {
+                                        val uri = ContentUris.withAppendedId(
+                                            CalendarContract.Events.CONTENT_URI,
+                                            ev.eventId,
+                                        )
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        })
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(barColor),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ev.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = timeLabel,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (idx < events.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun queryCoverCalendarEvents(context: android.content.Context): List<CoverCalendarEvent> {
+    fun runQuery(startMs: Long, endMs: Long, limit: Int): List<CoverCalendarEvent> {
+        return try {
+            val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+            ContentUris.appendId(builder, startMs)
+            ContentUris.appendId(builder, endMs)
+            val projection = arrayOf(
+                CalendarContract.Instances.EVENT_ID,
+                CalendarContract.Instances.TITLE,
+                CalendarContract.Instances.BEGIN,
+                CalendarContract.Instances.END,
+                CalendarContract.Instances.ALL_DAY,
+                CalendarContract.Instances.DISPLAY_COLOR,
+            )
+            val out = mutableListOf<CoverCalendarEvent>()
+            context.contentResolver.query(
+                builder.build(),
+                projection,
+                "${CalendarContract.Instances.VISIBLE} = 1",
+                null,
+                "${CalendarContract.Instances.BEGIN} ASC",
+            )?.use { c ->
+                while (c.moveToNext() && out.size < limit) {
+                    val id = c.getLong(0)
+                    val title = c.getString(1)?.takeIf { it.isNotBlank() } ?: continue
+                    val begin = c.getLong(2)
+                    val end = c.getLong(3)
+                    val allDay = c.getInt(4) != 0
+                    val color = if (c.isNull(5)) null else c.getInt(5)
+                    out.add(CoverCalendarEvent(id, title, begin, end, allDay, color))
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    val cal = Calendar.getInstance()
+    cal.set(Calendar.HOUR_OF_DAY, 0)
+    cal.set(Calendar.MINUTE, 0)
+    cal.set(Calendar.SECOND, 0)
+    cal.set(Calendar.MILLISECOND, 0)
+    val startMs = cal.timeInMillis
+    cal.add(Calendar.DAY_OF_MONTH, 1)
+    val todayEndMs = cal.timeInMillis - 1L
+    val today = runQuery(startMs, todayEndMs, 8)
+    if (today.isNotEmpty()) return today
+    val now = System.currentTimeMillis()
+    return runQuery(now, now + 7L * 24L * 60L * 60L * 1000L, 6)
 }
 
 private data class CoverAppEntry(

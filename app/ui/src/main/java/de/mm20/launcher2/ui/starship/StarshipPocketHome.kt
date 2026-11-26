@@ -91,15 +91,11 @@ fun StarshipPocketHome(
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var batteryPct by remember { mutableIntStateOf(readBatteryPct(context)) }
-    var nextEvent by remember { mutableStateOf<Triple<Long, String, String>?>(null) }
     LaunchedEffect(Unit) {
         while (true) {
             nowMs = System.currentTimeMillis()
             batteryPct = readBatteryPct(context)
-            nextEvent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                queryNextCoverEvent(context)
-            }
-            delay(30_000L)
+            delay(15_000L)
         }
     }
 
@@ -182,13 +178,7 @@ fun StarshipPocketHome(
                     verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    if (media != null) {
-                        media?.let { m -> CoverMediaCard(m = m, dotColor = blue, context = context) }
-                    } else {
-                        nextEvent?.let { (id, title, timeLabel) ->
-                            CoverCalendarGlance(id, title, timeLabel, green, context)
-                        }
-                    }
+                    media?.let { m -> CoverMediaCard(m = m, dotColor = blue, context = context) }
                     CoverRealIconDock(
                         scribeIcon = scribeIcon,
                         cameraIcon = cameraIcon,
@@ -200,7 +190,6 @@ fun StarshipPocketHome(
         } else {
             // Portrait Razr 60 Ultra cover layout:
             // Top: Big editorial Michelangelus clock + date + battery pill.
-            // Middle: Live Media or Next Calendar Event glance card.
             // Bottom-left (camera-safe): Real-icon frosted dock (Scribe · Camera · Paloma).
             Column(
                 modifier = Modifier
@@ -240,13 +229,7 @@ fun StarshipPocketHome(
                     )
                 }
 
-                if (media != null) {
-                    media?.let { m -> CoverMediaCard(m = m, dotColor = blue, context = context) }
-                } else {
-                    nextEvent?.let { (id, title, timeLabel) ->
-                        CoverCalendarGlance(id, title, timeLabel, green, context)
-                    }
-                }
+                media?.let { m -> CoverMediaCard(m = m, dotColor = blue, context = context) }
 
                 // Bottom-left camera-safe zone: 3 real app icons + swipe-right hint
                 Box(
