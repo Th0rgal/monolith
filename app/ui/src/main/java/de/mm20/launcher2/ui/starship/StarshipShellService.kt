@@ -16,6 +16,9 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -158,6 +161,8 @@ class StarshipShellService : Service() {
     private var composeView: ComposeView? = null
     private var overlayOwner: StarshipOverlayOwner? = null
     private var mediaManager: MediaSessionManager? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var wifiSignalCallback: ConnectivityManager.NetworkCallback? = null
     private var lastAppliedDark: Boolean? = null
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
@@ -170,6 +175,7 @@ class StarshipShellService : Service() {
         super.onCreate()
         startForegroundNotification()
         setupMediaObserver()
+        setupWifiSignalSync()
         if (Settings.canDrawOverlays(this)) {
             attachOverlay()
         }
@@ -276,6 +282,11 @@ class StarshipShellService : Service() {
             mediaManager?.removeOnActiveSessionsChangedListener(sessionsListener)
         } catch (_: Throwable) {
         }
+        try {
+            wifiSignalCallback?.let { connectivityManager?.unregisterNetworkCallback(it) }
+        } catch (_: Throwable) {
+        }
+        wifiSignalCallback = null
         composeView?.let { v ->
             try {
                 windowManager?.removeView(v)
@@ -306,6 +317,41 @@ class StarshipShellService : Service() {
                 bmp.recycle()
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    private fun setupWifiSignalSync() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            connectivityManager = cm
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    updateStatusBarIconBlacklist(cm)
+                }
+
+                override fun onLost(network: Network) {
+                    updateStatusBarIconBlacklist(cm)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    updateStatusBarIconBlacklist(cm)
+                }
+            }
+            wifiSignalCallback = callback
+            cm.registerDefaultNetworkCallback(callback)
+            updateStatusBarIconBlacklist(cm)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun updateStatusBarIconBlacklist(cm: ConnectivityManager) {
+        try {
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            val onWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            val base = "nfc,ims,alarm_clock,bluetooth,volume,mute,headset,rotate,data_saver,managed_profile"
+            val value = if (onWifi) "$base,mobile" else base
+            Settings.Secure.putString(contentResolver, "icon_blacklist", value)
+        } catch (_: Throwable) {
         }
     }
 
