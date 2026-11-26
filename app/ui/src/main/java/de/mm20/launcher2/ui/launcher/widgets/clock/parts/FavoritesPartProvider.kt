@@ -11,8 +11,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import kotlin.math.ceil
+import kotlin.math.sqrt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -77,25 +81,48 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
         }.collectAsState(emptyList())
 
         if (favorites.isNotEmpty()) {
-            LauncherCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                backgroundOpacity = 0.35f,
-                shape = RoundedCornerShape(28.dp),
-            ) {
-                Column(
+            if (compactLayout) {
+                val squareCols = ceil(sqrt(favorites.size.toDouble())).toInt().coerceIn(2, 3)
+                LauncherCard(
+                    modifier = Modifier.width((squareCols * 68 + 24).dp),
+                    backgroundOpacity = 0.35f,
+                    shape = RoundedCornerShape(28.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight()
+                            .padding(10.dp),
+                    ) {
+                        SearchResultGrid(
+                            items = favorites,
+                            showLabels = false,
+                            columns = squareCols,
+                            transitionKey = null,
+                        )
+                    }
+                }
+            } else {
+                LauncherCard(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .wrapContentHeight()
-                        .padding(vertical = 8.dp, horizontal = 6.dp)
+                        .padding(horizontal = 12.dp),
+                    backgroundOpacity = 0.35f,
+                    shape = RoundedCornerShape(28.dp),
                 ) {
-                    SearchResultGrid(
-                        items = favorites,
-                        showLabels = false,
-                        columns = columns.coerceAtMost(favorites.size),
-                        transitionKey = null,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight()
+                            .padding(vertical = 8.dp, horizontal = 6.dp)
+                    ) {
+                        SearchResultGrid(
+                            items = favorites,
+                            showLabels = false,
+                            columns = columns.coerceAtMost(favorites.size),
+                            transitionKey = null,
+                        )
+                    }
                 }
             }
         } else {
@@ -114,36 +141,78 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
             }
             if (defaultApps.isEmpty()) return
 
-            LauncherCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                backgroundOpacity = 0.35f,
-                shape = RoundedCornerShape(28.dp),
-            ) {
-                Row(
+            if (compactLayout) {
+                // Landscape right-side square frosted app pad (3x2 / 2x3 balanced grid)
+                val gridCols = if (defaultApps.size <= 4) 2 else 3
+                LauncherCard(
+                    modifier = Modifier.wrapContentSize(),
+                    backgroundOpacity = 0.35f,
+                    shape = RoundedCornerShape(28.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        defaultApps.chunked(gridCols).forEach { rowApps ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                rowApps.forEach { (pkg, intent, iconBmp) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                context.startActivity(intent)
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Image(
+                                            bitmap = iconBmp,
+                                            contentDescription = pkg,
+                                            modifier = Modifier.size(48.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                LauncherCard(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(horizontal = 12.dp),
+                    backgroundOpacity = 0.35f,
+                    shape = RoundedCornerShape(28.dp),
                 ) {
-                    defaultApps.forEach { (pkg, intent, iconBmp) ->
-                        Box(
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    context.startActivity(intent)
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Image(
-                                bitmap = iconBmp,
-                                contentDescription = pkg,
-                                modifier = Modifier.size(46.dp),
-                            )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        defaultApps.forEach { (pkg, intent, iconBmp) ->
+                            Box(
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        context.startActivity(intent)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    bitmap = iconBmp,
+                                    contentDescription = pkg,
+                                    modifier = Modifier.size(46.dp),
+                                )
+                            }
                         }
                     }
                 }
