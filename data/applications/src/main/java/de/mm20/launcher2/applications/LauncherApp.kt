@@ -137,7 +137,10 @@ internal data class LauncherApp(
                         icon = circularOrb,
                         scale = 1f,
                     ),
-                    backgroundLayer = ColorLayer(0xFF000000.toInt()),
+                    backgroundLayer = StaticIconLayer(
+                        icon = android.graphics.drawable.ColorDrawable(0xFF000000.toInt()),
+                        scale = 1f,
+                    ),
                 )
             }
             if (icon is AdaptiveIconDrawable) {
