@@ -153,4 +153,5 @@ dependencies {
     implementation(project(":services:favorites"))
     implementation(project(":services:feed"))
     implementation(project(":core:devicepose"))
+    compileOnly(files("libs/xposed-api-82.jar"))
 }
