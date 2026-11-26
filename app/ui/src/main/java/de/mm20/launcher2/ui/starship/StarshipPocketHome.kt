@@ -111,26 +111,9 @@ fun StarshipPocketHome(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isLandscape = maxWidth > maxHeight
 
-        // Raw, unfiltered bottom crop of the active main-screen wallpaper
-        if (wallpaperBmp != null) {
-            Image(
-                bitmap = wallpaperBmp,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.BottomCenter,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background)
-            )
-        }
-
         if (isLandscape) {
             // Two-column horizontal / tent-mode layout:
-            // Left: Big Michelangelus clock & date. Right: Live glance + real-icon dock.
+            // Left: Big centered Michelangelus clock & date. Right: Live media + real-icon dock.
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -148,15 +131,15 @@ fun StarshipPocketHome(
                 ) {
                     Text(
                         text = dateText,
-                        style = MaterialTheme.typography.labelSmall,
-                        letterSpacing = 1.sp,
+                        style = MaterialTheme.typography.labelMedium,
+                        letterSpacing = 1.2.sp,
                         color = subColor,
                     )
                     Text(
                         text = timeText,
                         style = MaterialTheme.typography.displayLarge.copy(
-                            fontSize = 68.sp,
-                            lineHeight = 72.sp,
+                            fontSize = 76.sp,
+                            lineHeight = 80.sp,
                         ),
                         color = clockColor,
                         modifier = Modifier.clickable {
@@ -189,34 +172,32 @@ fun StarshipPocketHome(
             }
         } else {
             // Portrait Razr 60 Ultra cover layout:
-            // Top: Big editorial Michelangelus clock + date + battery pill.
+            // Top-center: Big centered Michelangelus clock + date + battery pill.
             // Bottom-left (camera-safe): Real-icon frosted dock (Scribe · Camera · Paloma).
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
+                    .padding(start = 20.dp, end = 20.dp, top = 26.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = dateText,
-                            style = MaterialTheme.typography.labelSmall,
-                            letterSpacing = 1.sp,
-                            color = subColor,
-                        )
-                        BatteryChip(batteryPct = batteryPct, dotColor = green)
-                    }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = dateText,
+                        style = MaterialTheme.typography.labelMedium,
+                        letterSpacing = 1.2.sp,
+                        color = subColor,
+                    )
                     Text(
                         text = timeText,
                         style = MaterialTheme.typography.displayLarge.copy(
-                            fontSize = 78.sp,
-                            lineHeight = 82.sp,
+                            fontSize = 94.sp,
+                            lineHeight = 98.sp,
                         ),
                         color = clockColor,
                         modifier = Modifier.clickable {
@@ -227,6 +208,8 @@ fun StarshipPocketHome(
                             )
                         },
                     )
+                    Spacer(Modifier.size(4.dp))
+                    BatteryChip(batteryPct = batteryPct, dotColor = green)
                 }
 
                 media?.let { m -> CoverMediaCard(m = m, dotColor = blue, context = context) }

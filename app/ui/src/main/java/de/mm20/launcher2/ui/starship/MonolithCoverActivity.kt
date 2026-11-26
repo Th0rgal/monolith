@@ -3,6 +3,7 @@ package de.mm20.launcher2.ui.starship
 import android.content.ContentUris
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
@@ -59,11 +60,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
@@ -77,10 +80,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import de.mm20.launcher2.ui.component.LauncherCard
 import de.mm20.launcher2.ui.theme.LauncherTheme
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -178,34 +183,77 @@ class MonolithCoverActivity : ComponentActivity() {
                 val pagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
                 val scope = rememberCoroutineScope()
 
+                val wallpaperBmp = remember(useDark) {
+                    val name = if (useDark) "omarchnix-dark.jpg" else "omarchnix-light.jpg"
+                    val file = File("/sdcard/Pictures/OmarchnixWallpapers/$name")
+                    if (file.exists()) {
+                        try {
+                            BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    } else null
+                }
+
+                // 0f on Home (sharp wallpaper), smoothly approaches 1f on Calendar/Apps (frosted blur)
+                val sideProgress = abs(
+                    (pagerState.currentPage - 1) + pagerState.currentPageOffsetFraction
+                ).coerceIn(0f, 1f)
+                val blurRadius = (26f * sideProgress).dp
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black),
                 ) {
-                    HorizontalPager(
-                        state = pagerState,
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .alpha(fadeAlpha.value),
-                    ) { page ->
-                        when (page) {
-                            0 -> CoverCalendarPage(
-                                onBack = {
-                                    scope.launch { pagerState.animateScrollToPage(1) }
-                                },
+                    ) {
+                        if (wallpaperBmp != null) {
+                            Image(
+                                bitmap = wallpaperBmp,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.BottomCenter,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(if (blurRadius > 0.5.dp) Modifier.blur(blurRadius) else Modifier),
                             )
-                            1 -> StarshipPocketHome(
-                                cameraSafeEndPadding = cameraSafeEndPadding,
-                                onOpenSearch = {
-                                    scope.launch { pagerState.animateScrollToPage(2) }
-                                },
+                            if (sideProgress > 0.01f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            MaterialTheme.colorScheme.background.copy(
+                                                alpha = 0.24f * sideProgress,
+                                            )
+                                        ),
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.background),
                             )
-                            2 -> CoverAppsPage(
-                                onBack = {
-                                    scope.launch { pagerState.animateScrollToPage(1) }
-                                },
-                            )
+                        }
+
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.fillMaxSize(),
+                        ) { page ->
+                            when (page) {
+                                0 -> CoverCalendarPage()
+                                1 -> StarshipPocketHome(
+                                    cameraSafeEndPadding = cameraSafeEndPadding,
+                                    onOpenSearch = {
+                                        scope.launch { pagerState.animateScrollToPage(2) }
+                                    },
+                                )
+                                2 -> CoverAppsPage()
+                            }
                         }
                     }
                 }
@@ -224,9 +272,7 @@ private data class CoverCalendarEvent(
 )
 
 @Composable
-private fun CoverCalendarPage(
-    onBack: () -> Unit,
-) {
+private fun CoverCalendarPage() {
     val context = LocalContext.current
     var events by remember { mutableStateOf<List<CoverCalendarEvent>>(emptyList()) }
     LaunchedEffect(Unit) {
@@ -253,44 +299,22 @@ private fun CoverCalendarPage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.84f))
             .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text(
-                    text = dateHeader,
-                    style = MaterialTheme.typography.labelSmall,
-                    letterSpacing = 1.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = if (events.any { it.beginMs <= todayEndMs }) "Today" else "Upcoming",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            LauncherCard(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onBack),
-                backgroundOpacity = 0.52f,
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Text(
-                    text = "Home",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
+        Column {
+            Text(
+                text = dateHeader,
+                style = MaterialTheme.typography.labelSmall,
+                letterSpacing = 1.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = if (events.any { it.beginMs <= todayEndMs }) "Today" else "Upcoming",
+                style = MaterialTheme.typography.displaySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
 
         if (events.isEmpty()) {
@@ -456,9 +480,7 @@ private data class CoverAppEntry(
 )
 
 @Composable
-private fun CoverAppsPage(
-    onBack: () -> Unit,
-) {
+private fun CoverAppsPage() {
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
 
@@ -490,54 +512,32 @@ private fun CoverAppsPage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.82f))
             .statusBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
+        LauncherCard(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            backgroundOpacity = 0.46f,
+            shape = RoundedCornerShape(20.dp),
         ) {
-            LauncherCard(
-                modifier = Modifier.weight(1f),
-                backgroundOpacity = 0.56f,
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = "Search apps…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.fillMaxWidth(),
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Search apps…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            }
-            LauncherCard(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(onClick = onBack),
-                backgroundOpacity = 0.56f,
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Text(
-                    text = "Home",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
