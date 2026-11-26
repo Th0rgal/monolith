@@ -7,6 +7,13 @@ import android.content.Intent
 import android.net.Uri
 import android.os.BatteryManager
 import android.provider.CalendarContract
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -22,6 +29,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -46,9 +56,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -62,7 +76,6 @@ import androidx.compose.ui.unit.sp
 import de.mm20.launcher2.ui.component.LauncherCard
 import de.mm20.launcher2.ui.ktx.toIntOffset
 import de.mm20.launcher2.ui.launcher.scaffold.LauncherScaffoldState
-import de.mm20.launcher2.ui.launcher.widgets.weather.WeatherWidget as WeatherWidgetView
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
 import de.mm20.launcher2.ui.starship.MonolithDesign
 import de.mm20.launcher2.ui.starship.StarshipShellService
@@ -70,15 +83,20 @@ import de.mm20.launcher2.ui.starship.WeatherBrief
 import de.mm20.launcher2.ui.starship.rememberCurrentWeatherBrief
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbDisplaySerifFontFamily
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbMonoFontFamily
-import de.mm20.launcher2.widgets.WeatherWidget
+import de.mm20.launcher2.weather.Forecast
+import de.mm20.launcher2.weather.WeatherRepository
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
+import org.koin.core.context.GlobalContext
 
 private data class TodayEvent(
     val eventId: Long,
@@ -112,7 +130,18 @@ internal object FeedComponent : ScaffoldComponent() {
 
         val prefs = remember { context.getSharedPreferences("starship_today", Context.MODE_PRIVATE) }
         var scratchNote by remember { mutableStateOf(prefs.getString("scratch_note", "").orEmpty()) }
+        var isNoteFocused by remember { mutableStateOf(false) }
         val weatherBrief = rememberCurrentWeatherBrief()
+        val weatherRepo = remember {
+            try {
+                GlobalContext.getOrNull()?.get<WeatherRepository>()
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val forecasts by remember(weatherRepo) {
+            weatherRepo?.getForecasts(12) ?: flowOf(emptyList())
+        }.collectAsState(initial = emptyList())
 
         var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
         var todayEvents by remember { mutableStateOf<List<TodayEvent>>(emptyList()) }
@@ -139,11 +168,18 @@ internal object FeedComponent : ScaffoldComponent() {
         val paperAlpha = if (isDark) 0.62f else 0.70f
         val paperSurface = MonolithDesign.editorialSurface(isDark, alpha = paperAlpha)
 
+        val dismissNoteFocus: () -> Unit = {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            isNoteFocused = false
+        }
+
         BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
                 .background(MonolithDesign.pageFrostVeil(isDark))
                 .padding(insets)
+                .imePadding()
                 .pointerInput(focusManager, keyboardController) {
                     var lastTapMs = 0L
                     var lastTapPos = Offset.Zero
@@ -155,8 +191,7 @@ internal object FeedComponent : ScaffoldComponent() {
                             val now = System.currentTimeMillis()
                             val dist = (up.position - lastTapPos).getDistance()
                             if (now - lastTapMs <= 340L && dist <= maxDistPx) {
-                                focusManager.clearFocus(force = true)
-                                keyboardController?.hide()
+                                dismissNoteFocus()
                                 lastTapMs = 0L
                             } else {
                                 lastTapMs = now
@@ -181,15 +216,25 @@ internal object FeedComponent : ScaffoldComponent() {
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        EditorialHeader(dateHeader, weatherBrief, wallInk, wallEyebrow, ruleColor, compactBelow = true)
+                        AnimatedVisibility(
+                            visible = !isNoteFocused,
+                            enter = fadeIn(tween(150)) + expandVertically(tween(170)),
+                            exit = fadeOut(tween(110)) + shrinkVertically(tween(140)),
+                        ) {
+                            EditorialHeader(dateHeader, weatherBrief, wallInk, wallEyebrow, ruleColor, compactBelow = true)
+                        }
                         QuickNoteCard(
                             value = scratchNote,
-                            minHeightDp = 104,
+                            isFocused = isNoteFocused,
+                            minHeightDp = if (isNoteFocused) 200 else 104,
+                            maxHeightDp = if (isNoteFocused) 300 else 160,
                             eyebrowColor = wallEyebrow,
                             inkColor = cardInk,
                             metaColor = cardMeta,
                             paperAlpha = paperAlpha,
                             paperColor = paperSurface,
+                            onFocusChanged = { isNoteFocused = it },
+                            onDone = dismissNoteFocus,
                             onValueChange = {
                                 scratchNote = it
                                 prefs.edit().putString("scratch_note", it).apply()
@@ -202,7 +247,7 @@ internal object FeedComponent : ScaffoldComponent() {
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        WeatherCard(paperAlpha, paperSurface)
+                        EditorialWeatherCard(forecasts, cardInk, cardMeta, ruleColor, paperAlpha, paperSurface, context)
                         TodayCalendarCard(todayEvents, blue, wallEyebrow, cardInk, cardMeta, paperAlpha, paperSurface, context)
                     }
                 }
@@ -211,20 +256,32 @@ internal object FeedComponent : ScaffoldComponent() {
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 24.dp, vertical = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                        .padding(horizontal = 24.dp, vertical = if (isNoteFocused) 16.dp else 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    EditorialHeader(dateHeader, weatherBrief, wallInk, wallEyebrow, ruleColor, compactBelow = false)
-                    WeatherCard(paperAlpha, paperSurface)
-                    TodayCalendarCard(todayEvents, blue, wallEyebrow, cardInk, cardMeta, paperAlpha, paperSurface, context)
+                    AnimatedVisibility(
+                        visible = !isNoteFocused,
+                        enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                        exit = fadeOut(tween(110)) + shrinkVertically(tween(150)),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                            EditorialHeader(dateHeader, weatherBrief, wallInk, wallEyebrow, ruleColor, compactBelow = false)
+                            EditorialWeatherCard(forecasts, cardInk, cardMeta, ruleColor, paperAlpha, paperSurface, context)
+                            TodayCalendarCard(todayEvents, blue, wallEyebrow, cardInk, cardMeta, paperAlpha, paperSurface, context)
+                        }
+                    }
                     QuickNoteCard(
                         value = scratchNote,
-                        minHeightDp = 96,
+                        isFocused = isNoteFocused,
+                        minHeightDp = if (isNoteFocused) 260 else 96,
+                        maxHeightDp = if (isNoteFocused) 420 else 180,
                         eyebrowColor = wallEyebrow,
                         inkColor = cardInk,
                         metaColor = cardMeta,
                         paperAlpha = paperAlpha,
                         paperColor = paperSurface,
+                        onFocusChanged = { isNoteFocused = it },
+                        onDone = dismissNoteFocus,
                         onValueChange = {
                             scratchNote = it
                             prefs.edit().putString("scratch_note", it).apply()
@@ -237,17 +294,233 @@ internal object FeedComponent : ScaffoldComponent() {
     }
 
     @Composable
-    private fun WeatherCard(paperAlpha: Float, paperColor: Color) {
-        val weatherWidget = remember {
-            WeatherWidget(id = UUID.fromString("00000000-0000-0000-0000-000000000001"))
+    private fun EditorialWeatherCard(
+        forecasts: List<Forecast>,
+        inkColor: Color,
+        metaColor: Color,
+        ruleColor: Color,
+        paperAlpha: Float,
+        paperColor: Color,
+        context: Context,
+    ) {
+        val current = forecasts.firstOrNull() ?: return
+        val tempC = (current.temperature - 273.15).roundToInt()
+        val todayTemps = remember(forecasts) {
+            forecasts.take(8).map { (it.temperature - 273.15).roundToInt() }
         }
+        val highC = current.maxTemp?.let { (it - 273.15).roundToInt() } ?: todayTemps.maxOrNull() ?: tempC
+        val lowC = current.minTemp?.let { (it - 273.15).roundToInt() } ?: todayTemps.minOrNull() ?: tempC
+        val hourly = remember(forecasts) { forecasts.drop(1).take(5) }
+        val hourFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+
         LauncherCard(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .clickable {
+                    val url = current.providerUrl
+                    if (url.isNotBlank()) {
+                        try {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            )
+                        } catch (_: Throwable) {
+                        }
+                    }
+                },
             backgroundOpacity = paperAlpha,
             color = paperColor,
             shape = RoundedCornerShape(18.dp),
         ) {
-            WeatherWidgetView(widget = weatherWidget)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "${tempC}°",
+                            style = MaterialTheme.typography.displayMedium.copy(
+                                fontSize = 44.sp,
+                                lineHeight = 46.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = inkColor,
+                        )
+                        Column(
+                            modifier = Modifier.padding(bottom = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = current.condition,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = inkColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "H:${highC}°  L:${lowC}°",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = OrbMonoFontFamily,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = metaColor,
+                            )
+                        }
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        WeatherGlyph(
+                            iconCode = current.icon,
+                            color = inkColor,
+                            modifier = Modifier.size(28.dp),
+                        )
+                        val rainPct = current.precipProbability ?: 0
+                        if (rainPct > 0) {
+                            Text(
+                                text = "$rainPct%",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = OrbMonoFontFamily,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = metaColor,
+                            )
+                        }
+                    }
+                }
+
+                if (hourly.isNotEmpty()) {
+                    HorizontalDivider(thickness = 1.dp, color = ruleColor)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        hourly.forEach { fc ->
+                            val tC = (fc.temperature - 273.15).roundToInt()
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = hourFmt.format(Date(fc.timestamp)),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = OrbMonoFontFamily,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = metaColor,
+                                )
+                                WeatherGlyph(
+                                    iconCode = fc.icon,
+                                    color = inkColor.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "${tC}°",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = OrbMonoFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = inkColor,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun WeatherGlyph(
+        iconCode: Int,
+        color: Color,
+        modifier: Modifier = Modifier,
+    ) {
+        Canvas(modifier = modifier) {
+            val w = size.width
+            val h = size.height
+            val stroke = Stroke(width = (w * 0.085f).coerceAtLeast(1.4.dp.toPx()), cap = StrokeCap.Round)
+            when (iconCode) {
+                Forecast.CLEAR, Forecast.EXTREME_HEAT -> {
+                    val r = w * 0.24f
+                    val c = Offset(w * 0.5f, h * 0.5f)
+                    drawCircle(color = color, radius = r, center = c, style = stroke)
+                    for (i in 0 until 8) {
+                        val rad = Math.toRadians(i * 45.0)
+                        val start = Offset(
+                            c.x + (r * 1.45f * cos(rad)).toFloat(),
+                            c.y + (r * 1.45f * sin(rad)).toFloat(),
+                        )
+                        val end = Offset(
+                            c.x + (r * 1.85f * cos(rad)).toFloat(),
+                            c.y + (r * 1.85f * sin(rad)).toFloat(),
+                        )
+                        drawLine(color = color, start = start, end = end, strokeWidth = stroke.width, cap = StrokeCap.Round)
+                    }
+                }
+                Forecast.LIGHT_RAIN, Forecast.RAIN, Forecast.HEAVY_RAIN, Forecast.THUNDER, Forecast.THUNDERSTORM, Forecast.SLEET -> {
+                    // Minimal cloud arc + 3 rain drops
+                    drawArc(
+                        color = color,
+                        startAngle = 180f,
+                        sweepAngle = 180f,
+                        useCenter = false,
+                        topLeft = Offset(w * 0.16f, h * 0.16f),
+                        size = Size(w * 0.68f, h * 0.44f),
+                        style = stroke,
+                    )
+                    drawLine(color, Offset(w * 0.16f, h * 0.54f), Offset(w * 0.84f, h * 0.54f), stroke.width, StrokeCap.Round)
+                    listOf(0.32f, 0.52f, 0.72f).forEach { rx ->
+                        drawLine(
+                            color = color,
+                            start = Offset(w * rx, h * 0.68f),
+                            end = Offset(w * (rx - 0.06f), h * 0.86f),
+                            strokeWidth = stroke.width,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+                Forecast.FOG, Forecast.HAZE, Forecast.WIND -> {
+                    listOf(0.30f, 0.52f, 0.74f).forEachIndexed { idx, ry ->
+                        val inset = if (idx == 1) 0.12f else 0.22f
+                        drawLine(
+                            color = color,
+                            start = Offset(w * inset, h * ry),
+                            end = Offset(w * (1f - inset), h * ry),
+                            strokeWidth = stroke.width,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+                else -> {
+                    // Minimal overcast / partly cloudy silhouette
+                    drawArc(
+                        color = color,
+                        startAngle = 180f,
+                        sweepAngle = 180f,
+                        useCenter = false,
+                        topLeft = Offset(w * 0.16f, h * 0.26f),
+                        size = Size(w * 0.68f, h * 0.46f),
+                        style = stroke,
+                    )
+                    drawLine(color, Offset(w * 0.16f, h * 0.68f), Offset(w * 0.84f, h * 0.68f), stroke.width, StrokeCap.Round)
+                }
+            }
         }
     }
 
@@ -444,33 +717,62 @@ internal object FeedComponent : ScaffoldComponent() {
     @Composable
     private fun QuickNoteCard(
         value: String,
+        isFocused: Boolean,
         minHeightDp: Int,
+        maxHeightDp: Int,
         eyebrowColor: Color,
         inkColor: Color,
         metaColor: Color,
         paperAlpha: Float,
         paperColor: Color,
+        onFocusChanged: (Boolean) -> Unit,
+        onDone: () -> Unit,
         onValueChange: (String) -> Unit,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "NOTE",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = OrbMonoFontFamily,
-                    fontWeight = FontWeight.Medium,
-                ),
-                letterSpacing = 1.sp,
-                color = eyebrowColor,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "NOTE",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = OrbMonoFontFamily,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    letterSpacing = 1.sp,
+                    color = eyebrowColor,
+                )
+                AnimatedVisibility(
+                    visible = isFocused,
+                    enter = fadeIn(tween(120)),
+                    exit = fadeOut(tween(100)),
+                ) {
+                    Text(
+                        text = "Done",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = eyebrowColor,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onDone)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
             LauncherCard(
                 modifier = Modifier.fillMaxWidth(),
-                backgroundOpacity = paperAlpha,
-                color = paperColor,
+                backgroundOpacity = if (isFocused) (paperAlpha + 0.14f).coerceAtMost(0.92f) else paperAlpha,
+                color = if (isFocused) paperColor.copy(alpha = (paperAlpha + 0.14f).coerceAtMost(0.92f)) else paperColor,
                 shape = RoundedCornerShape(18.dp),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = minHeightDp.dp, max = maxHeightDp.dp)
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 18.dp, vertical = 16.dp),
                 ) {
                     if (value.isEmpty()) {
@@ -496,7 +798,8 @@ internal object FeedComponent : ScaffoldComponent() {
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(minHeightDp.dp),
+                            .heightIn(min = (minHeightDp - 32).coerceAtLeast(64).dp)
+                            .onFocusChanged { onFocusChanged(it.isFocused) },
                     )
                 }
             }
