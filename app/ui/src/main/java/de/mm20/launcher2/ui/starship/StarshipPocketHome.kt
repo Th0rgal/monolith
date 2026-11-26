@@ -3,9 +3,11 @@ package de.mm20.launcher2.ui.starship
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.BitmapFactory
 import android.os.BatteryManager
 import android.provider.CalendarContract
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,7 +41,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +52,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import de.mm20.launcher2.notifications.Notification
 import de.mm20.launcher2.ui.component.LauncherCard
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
 import java.io.File
@@ -68,22 +73,12 @@ import kotlinx.coroutines.delay
 fun StarshipPocketHome(
     cameraSafeEndPadding: Dp,
     onOpenSearch: () -> Unit,
+    notifications: List<Notification> = emptyList(),
+    onOpenNotifications: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val isDark = LocalDarkTheme.current
     val media by StarshipLiveState.media.collectAsState()
-
-    val wallpaperBmp = remember(isDark) {
-        val name = if (isDark) "omarchnix-dark.jpg" else "omarchnix-light.jpg"
-        val file = File("/sdcard/Pictures/OmarchnixWallpapers/$name")
-        if (file.exists()) {
-            try {
-                BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
-            } catch (_: Throwable) {
-                null
-            }
-        } else null
-    }
 
     val scribeIcon = remember(context, isDark) { loadAppIconBitmap(context, "com.th0rgal.orbvoice") }
     val cameraIcon = remember(context, isDark) { loadAppIconBitmap(context, "com.motorola.camera5") }
@@ -91,10 +86,12 @@ fun StarshipPocketHome(
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var batteryPct by remember { mutableIntStateOf(readBatteryPct(context)) }
+    var isCharging by remember { mutableStateOf(readIsCharging(context)) }
     LaunchedEffect(Unit) {
         while (true) {
             nowMs = System.currentTimeMillis()
             batteryPct = readBatteryPct(context)
+            isCharging = readIsCharging(context)
             delay(15_000L)
         }
     }
@@ -106,6 +103,7 @@ fun StarshipPocketHome(
     val clockColor = if (isDark) Color(0xFFF4F4F5) else Color(0xFF111318)
     val subColor = if (isDark) Color(0xFFD4D4D8) else Color(0xFF2B2F38)
     val green = if (isDark) Color(0xFF199E70) else Color(0xFF10855B)
+    val amber = if (isDark) Color(0xFFE5A04B) else Color(0xFFC27803)
     val blue = if (isDark) Color(0xFF86AEE4) else Color(0xFF2D6FD1)
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -113,7 +111,7 @@ fun StarshipPocketHome(
 
         if (isLandscape) {
             // Two-column horizontal / tent-mode layout:
-            // Left: Big centered Michelangelus clock & date. Right: Live media + real-icon dock.
+            // Left: Big centered Michelangelus clock & date. Right: Live media + floating icon dock.
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -150,8 +148,27 @@ fun StarshipPocketHome(
                             )
                         },
                     )
-                    Spacer(Modifier.size(8.dp))
-                    BatteryChip(batteryPct = batteryPct, dotColor = green)
+                    Spacer(Modifier.size(10.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BatteryRingGauge(
+                            batteryPct = batteryPct,
+                            isCharging = isCharging,
+                            ringColor = when {
+                                isCharging -> blue
+                                batteryPct <= 20 -> amber
+                                else -> green
+                            },
+                            textColor = clockColor,
+                        )
+                        NotificationTrayTrigger(
+                            notifications = notifications,
+                            textColor = clockColor,
+                            onClick = onOpenNotifications,
+                        )
+                    }
                 }
 
                 Column(
@@ -173,8 +190,8 @@ fun StarshipPocketHome(
         } else {
             // Portrait Razr 60 Ultra cover layout:
             // Top-center: Big centered Michelangelus clock + date.
-            // Lower-center (above twin cameras): Centered real-icon frosted dock (Scribe · Camera · Paloma).
-            // Bottom-left (left of twin cameras): Compact frosted Battery pill.
+            // Lower-center (above twin cameras): Borderless floating real-icon dock (Scribe · Camera · Paloma).
+            // Bottom-left (left of twin cameras): Minimal Battery ring + Motorola-style Notifications trigger.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -213,7 +230,7 @@ fun StarshipPocketHome(
                 }
 
                 // Lower-center (cleanly above the bottom-right twin cameras):
-                // Optional live media card + centered frosted app icon dock.
+                // Optional live media card + borderless floating app icon dock.
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -230,13 +247,30 @@ fun StarshipPocketHome(
                     )
                 }
 
-                // Bottom-left (left of the twin cameras, camera-safe zone): Battery pill
-                Box(
+                // Bottom-left (left of the twin cameras, camera-safe zone):
+                // Minimal hairline battery ring + Motorola-style notifications pill.
+                Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(bottom = 26.dp, end = (cameraSafeEndPadding - 20.dp).coerceAtLeast(180.dp)),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BatteryChip(batteryPct = batteryPct, dotColor = green)
+                    BatteryRingGauge(
+                        batteryPct = batteryPct,
+                        isCharging = isCharging,
+                        ringColor = when {
+                            isCharging -> blue
+                            batteryPct <= 20 -> amber
+                            else -> green
+                        },
+                        textColor = clockColor,
+                    )
+                    NotificationTrayTrigger(
+                        notifications = notifications,
+                        textColor = clockColor,
+                        onClick = onOpenNotifications,
+                    )
                 }
             }
         }
@@ -244,28 +278,132 @@ fun StarshipPocketHome(
 }
 
 @Composable
-private fun BatteryChip(batteryPct: Int, dotColor: Color) {
-    LauncherCard(
-        backgroundOpacity = 0.44f,
-        shape = RoundedCornerShape(999.dp),
+private fun BatteryRingGauge(
+    batteryPct: Int,
+    isCharging: Boolean,
+    ringColor: Color,
+    textColor: Color,
+) {
+    val sweep = (batteryPct.coerceIn(0, 100) / 100f) * 360f
+    Box(
+        modifier = Modifier.size(34.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = 2.4.dp.toPx()
+            drawArc(
+                color = textColor.copy(alpha = 0.16f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = Stroke(width = strokePx),
             )
-            Text(
-                text = "$batteryPct%",
-                style = MaterialTheme.typography.labelSmall,
+            drawArc(
+                color = ringColor,
+                startAngle = -90f,
+                sweepAngle = sweep,
+                useCenter = false,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+        }
+        Text(
+            text = if (isCharging) "⚡$batteryPct" else "$batteryPct",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = if (isCharging) 9.sp else 10.sp,
                 fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+                fontFeatureSettings = "tnum",
+            ),
+            color = textColor,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun NotificationTrayTrigger(
+    notifications: List<Notification>,
+    textColor: Color,
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val distinctPkgs = remember(notifications) {
+        notifications.map { it.packageName }.distinct().take(3)
+    }
+    val icons = remember(distinctPkgs) {
+        distinctPkgs.mapNotNull { pkg -> loadAppIconBitmap(context, pkg) }
+    }
+    val count = notifications.size
+
+    if (count == 0) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(textColor.copy(alpha = 0.08f))
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.size(16.dp)) {
+                val stroke = 1.6.dp.toPx()
+                val tint = textColor.copy(alpha = 0.7f)
+                // Minimal bell silhouette: dome + base line + clapper dot
+                drawArc(
+                    color = tint,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.2f, size.height * 0.14f),
+                    size = androidx.compose.ui.geometry.Size(size.width * 0.6f, size.height * 0.62f),
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+                drawLine(
+                    color = tint,
+                    start = androidx.compose.ui.geometry.Offset(size.width * 0.16f, size.height * 0.72f),
+                    end = androidx.compose.ui.geometry.Offset(size.width * 0.84f, size.height * 0.72f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(
+                    color = tint,
+                    radius = 1.3.dp.toPx(),
+                    center = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.88f),
+                )
+            }
+        }
+    } else {
+        LauncherCard(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .clickable(onClick = onClick),
+            backgroundOpacity = 0.36f,
+            shape = RoundedCornerShape(999.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                icons.forEach { bmp ->
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(RoundedCornerShape(5.dp)),
+                    )
+                }
+                if (count > icons.size || icons.isEmpty()) {
+                    Text(
+                        text = if (icons.isEmpty()) "$count" else "+${count - icons.size}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
         }
     }
 }
@@ -332,40 +470,34 @@ private fun CoverRealIconDock(
     assistantIcon: ImageBitmap?,
     context: Context,
 ) {
-    LauncherCard(
-        backgroundOpacity = 0.38f,
-        shape = RoundedCornerShape(24.dp),
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        CoverIconButton(
+            icon = scribeIcon,
+            fallbackLabel = "S",
+            contentDescription = "Scribe",
         ) {
-            CoverIconButton(
-                icon = scribeIcon,
-                fallbackLabel = "S",
-                contentDescription = "Scribe",
-            ) {
-                launchPkg(context, "com.th0rgal.orbvoice")
-            }
-            CoverIconButton(
-                icon = cameraIcon,
-                fallbackLabel = "C",
-                contentDescription = "Camera",
-            ) {
-                launchPkg(context, "com.motorola.camera5")
-            }
-            CoverIconButton(
-                icon = assistantIcon,
-                fallbackLabel = "P",
-                contentDescription = "Paloma",
-            ) {
-                context.startForegroundService(
-                    Intent(context, StarshipShellService::class.java).apply {
-                        action = StarshipShellService.ACTION_VOICE_AGENT
-                    }
-                )
-            }
+            launchPkg(context, "com.th0rgal.orbvoice")
+        }
+        CoverIconButton(
+            icon = cameraIcon,
+            fallbackLabel = "C",
+            contentDescription = "Camera",
+        ) {
+            launchPkg(context, "com.motorola.camera5")
+        }
+        CoverIconButton(
+            icon = assistantIcon,
+            fallbackLabel = "P",
+            contentDescription = "Paloma",
+        ) {
+            context.startForegroundService(
+                Intent(context, StarshipShellService::class.java).apply {
+                    action = StarshipShellService.ACTION_VOICE_AGENT
+                }
+            )
         }
     }
 }
@@ -379,7 +511,7 @@ private fun CoverIconButton(
 ) {
     Box(
         modifier = Modifier
-            .size(50.dp)
+            .size(52.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -388,7 +520,7 @@ private fun CoverIconButton(
             Image(
                 bitmap = icon,
                 contentDescription = contentDescription,
-                modifier = Modifier.size(50.dp),
+                modifier = Modifier.size(52.dp),
             )
         } else {
             Text(
@@ -513,4 +645,14 @@ private fun launchPkg(context: Context, pkg: String) {
 private fun readBatteryPct(context: Context): Int {
     val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
     return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+}
+
+private fun readIsCharging(context: Context): Boolean {
+    return try {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+    } catch (_: Throwable) {
+        false
+    }
 }

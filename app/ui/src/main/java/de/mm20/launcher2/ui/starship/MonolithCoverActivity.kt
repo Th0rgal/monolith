@@ -14,9 +14,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -52,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +91,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import de.mm20.launcher2.notifications.Notification
+import de.mm20.launcher2.notifications.NotificationRepository
 import de.mm20.launcher2.ui.component.LauncherCard
 import de.mm20.launcher2.ui.theme.LauncherTheme
 import java.io.File
@@ -92,9 +101,12 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.max as mathMax
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.koin.core.context.GlobalContext
 
 /**
  * Dedicated Back/Cover Screen ("Pocket Mode") launcher activity for Motorola Razr 60 Ultra.
@@ -194,17 +206,43 @@ class MonolithCoverActivity : ComponentActivity() {
                 // 0 = Calendar (left), 1 = Home (center), 2 = Apps (right)
                 val pagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
                 val scope = rememberCoroutineScope()
+                var showNotifications by remember { mutableStateOf(false) }
+
+                val notifRepo = remember {
+                    try {
+                        GlobalContext.getOrNull()?.get<NotificationRepository>()
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                val rawNotifications by remember(notifRepo) {
+                    notifRepo?.notifications ?: flowOf(emptyList())
+                }.collectAsState(initial = emptyList())
+                val notifications = remember(rawNotifications, packageName) {
+                    rawNotifications
+                        .filter { n ->
+                            !n.isGroupSummary &&
+                                n.packageName != packageName &&
+                                (!n.title.isNullOrBlank() || !n.text.isNullOrBlank())
+                        }
+                        .sortedByDescending { it.postTime }
+                }
+
                 val goHome: () -> Unit = {
+                    showNotifications = false
                     if (pagerState.currentPage != 1) {
                         scope.launch { pagerState.animateScrollToPage(1) }
                     }
                 }
                 LaunchedEffect(homeResetPulse) {
-                    if (homeResetPulse > 0 && pagerState.currentPage != 1) {
-                        pagerState.animateScrollToPage(1)
+                    if (homeResetPulse > 0) {
+                        showNotifications = false
+                        if (pagerState.currentPage != 1) {
+                            pagerState.animateScrollToPage(1)
+                        }
                     }
                 }
-                // Slide down when at the top of Calendar/Apps returns smoothly to center Home
+                // Slide down when at the top of Calendar/Apps/Notifications returns smoothly to center Home
                 val pullDownHomeConnection = remember(pagerState) {
                     var dragDownAccum = 0f
                     object : NestedScrollConnection {
@@ -239,11 +277,17 @@ class MonolithCoverActivity : ComponentActivity() {
                     } else null
                 }
 
-                // 0f on Home (sharp wallpaper), smoothly approaches 1f on Calendar/Apps (frosted blur)
+                // 0f on Home (sharp wallpaper), smoothly approaches 1f on Calendar/Apps/Notifications (frosted blur)
                 val sideProgress = abs(
                     (pagerState.currentPage - 1) + pagerState.currentPageOffsetFraction
                 ).coerceIn(0f, 1f)
-                val blurRadius = (26f * sideProgress).dp
+                val notifBlurProgress by animateFloatAsState(
+                    targetValue = if (showNotifications) 1f else 0f,
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    label = "notifBlur",
+                )
+                val blurProgress = mathMax(sideProgress, notifBlurProgress)
+                val blurRadius = (26f * blurProgress).dp
 
                 Box(
                     modifier = Modifier
@@ -265,13 +309,13 @@ class MonolithCoverActivity : ComponentActivity() {
                                     .fillMaxSize()
                                     .then(if (blurRadius > 0.5.dp) Modifier.blur(blurRadius) else Modifier),
                             )
-                            if (sideProgress > 0.01f) {
+                            if (blurProgress > 0.01f) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .background(
                                             MaterialTheme.colorScheme.background.copy(
-                                                alpha = 0.24f * sideProgress,
+                                                alpha = 0.24f * blurProgress,
                                             )
                                         ),
                                 )
@@ -286,7 +330,10 @@ class MonolithCoverActivity : ComponentActivity() {
 
                         HorizontalPager(
                             state = pagerState,
-                            modifier = Modifier.fillMaxSize(),
+                            userScrollEnabled = !showNotifications,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(1f - notifBlurProgress),
                         ) { page ->
                             when (page) {
                                 0 -> Box(
@@ -313,12 +360,36 @@ class MonolithCoverActivity : ComponentActivity() {
                                 ) {
                                     CoverCalendarPage()
                                 }
-                                1 -> StarshipPocketHome(
-                                    cameraSafeEndPadding = cameraSafeEndPadding,
-                                    onOpenSearch = {
-                                        scope.launch { pagerState.animateScrollToPage(2) }
-                                    },
-                                )
+                                1 -> Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(Unit) {
+                                            var upAccum = 0f
+                                            detectVerticalDragGestures(
+                                                onDragEnd = { upAccum = 0f },
+                                                onDragCancel = { upAccum = 0f },
+                                            ) { _, dragAmount ->
+                                                if (dragAmount < 0f) {
+                                                    upAccum += -dragAmount
+                                                    if (upAccum > 120f) {
+                                                        upAccum = 0f
+                                                        showNotifications = true
+                                                    }
+                                                } else {
+                                                    upAccum = 0f
+                                                }
+                                            }
+                                        },
+                                ) {
+                                    StarshipPocketHome(
+                                        cameraSafeEndPadding = cameraSafeEndPadding,
+                                        notifications = notifications,
+                                        onOpenNotifications = { showNotifications = true },
+                                        onOpenSearch = {
+                                            scope.launch { pagerState.animateScrollToPage(2) }
+                                        },
+                                    )
+                                }
                                 2 -> Box(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -326,6 +397,46 @@ class MonolithCoverActivity : ComponentActivity() {
                                 ) {
                                     CoverAppsPage()
                                 }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = showNotifications,
+                            enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 5 },
+                            exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { it / 5 },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .nestedScroll(pullDownHomeConnection)
+                                    .pointerInput(Unit) {
+                                        var downAccum = 0f
+                                        detectVerticalDragGestures(
+                                            onDragEnd = { downAccum = 0f },
+                                            onDragCancel = { downAccum = 0f },
+                                        ) { _, dragAmount ->
+                                            if (dragAmount > 0f) {
+                                                downAccum += dragAmount
+                                                if (downAccum > 130f) {
+                                                    downAccum = 0f
+                                                    showNotifications = false
+                                                }
+                                            } else {
+                                                downAccum = 0f
+                                            }
+                                        }
+                                    },
+                            ) {
+                                CoverNotificationsSheet(
+                                    notifications = notifications,
+                                    onDismissOne = { n -> notifRepo?.cancelNotification(n) },
+                                    onClearAll = {
+                                        notifications.filter { it.isClearable }.forEach { n ->
+                                            notifRepo?.cancelNotification(n)
+                                        }
+                                    },
+                                    onOpened = { showNotifications = false },
+                                )
                             }
                         }
                     }
@@ -655,5 +766,210 @@ private fun CoverAppsPage() {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CoverNotificationsSheet(
+    notifications: List<Notification>,
+    onDismissOne: (Notification) -> Unit,
+    onClearAll: () -> Unit,
+    onOpened: () -> Unit,
+) {
+    val context = LocalContext.current
+    val pm = context.packageManager
+    val hasClearable = remember(notifications) { notifications.any { it.isClearable } }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Column {
+                Text(
+                    text = if (notifications.isEmpty()) "ALL CAUGHT UP" else "${notifications.size} UNREAD",
+                    style = MaterialTheme.typography.labelSmall,
+                    letterSpacing = 1.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Notifications",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            if (hasClearable) {
+                Text(
+                    text = "Clear all",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onClearAll)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+        }
+
+        if (notifications.isEmpty()) {
+            LauncherCard(
+                modifier = Modifier.fillMaxWidth(),
+                backgroundOpacity = 0.46f,
+                shape = RoundedCornerShape(18.dp),
+            ) {
+                Text(
+                    text = "No active notifications",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 155.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                itemsIndexed(notifications, key = { _, n -> n.key }) { _, n ->
+                    val appLabel = remember(n.packageName) {
+                        try {
+                            pm.getApplicationLabel(pm.getApplicationInfo(n.packageName, 0)).toString()
+                        } catch (_: Throwable) {
+                            n.packageName.substringAfterLast('.')
+                        }
+                    }
+                    val appIcon = remember(n.packageName) {
+                        try {
+                            pm.getApplicationIcon(n.packageName).toBitmap(96, 96).asImageBitmap()
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                    val relTime = remember(n.postTime) { formatRelativeTime(n.postTime) }
+
+                    LauncherCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable {
+                                try {
+                                    val pi = n.contentIntent
+                                    if (pi != null) {
+                                        pi.send()
+                                    } else {
+                                        pm.getLaunchIntentForPackage(n.packageName)?.let { launch ->
+                                            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            context.startActivity(launch)
+                                        }
+                                    }
+                                } catch (_: Throwable) {
+                                    pm.getLaunchIntentForPackage(n.packageName)?.let { launch ->
+                                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        context.startActivity(launch)
+                                    }
+                                }
+                                onOpened()
+                            },
+                        backgroundOpacity = 0.48f,
+                        shape = RoundedCornerShape(18.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            if (appIcon != null) {
+                                Image(
+                                    bitmap = appIcon,
+                                    contentDescription = appLabel,
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(9.dp)),
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = appLabel.uppercase(Locale.getDefault()),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        letterSpacing = 0.6.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = relTime,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                n.title?.let { title ->
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                n.text?.let { body ->
+                                    Text(
+                                        text = body,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (n.isClearable) {
+                                Text(
+                                    text = "×",
+                                    fontSize = 18.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onDismissOne(n) }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatRelativeTime(postTimeMs: Long): String {
+    val diffSec = ((System.currentTimeMillis() - postTimeMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "now"
+        diffSec < 3600L -> "${diffSec / 60L}m"
+        diffSec < 86400L -> "${diffSec / 3600L}h"
+        else -> "${diffSec / 86400L}d"
     }
 }
