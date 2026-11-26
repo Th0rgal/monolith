@@ -1,9 +1,11 @@
 package de.mm20.launcher2.ui.starship
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -55,8 +57,36 @@ import de.mm20.launcher2.ui.theme.LauncherTheme
  */
 class MonolithCoverActivity : ComponentActivity() {
 
+    private fun dismissIfOnMainDisplay(): Boolean {
+        val currentDisplayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.displayId ?: Display.DEFAULT_DISPLAY
+        } else {
+            Display.DEFAULT_DISPLAY
+        }
+        if (currentDisplayId == Display.DEFAULT_DISPLAY) {
+            // Unfolding migrated the cover task onto the main inner display —
+            // dismiss immediately so the main Monolith launcher is shown instead.
+            finishAndRemoveTask()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+            return true
+        }
+        return false
+    }
+
+    override fun onResume() {
+        super.onResume()
+        dismissIfOnMainDisplay()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        dismissIfOnMainDisplay()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (dismissIfOnMainDisplay()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
