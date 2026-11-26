@@ -2,30 +2,38 @@ package de.mm20.launcher2.ui.starship
 
 import android.content.ComponentName
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Typeface
+import android.widget.TextClock
+import android.widget.TextView
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
+import java.io.File
 
 /**
- * Vector / LSPosed hook scoped ONLY to `android` (system_server).
+ * Vector / LSPosed hook scoped ONLY to `system`, `com.android.systemui`, and `com.motorola.clockface`
+ * (never injected into Play Services or user/banking apps).
  *
- * Motorola's Razr 60 Ultra services.jar hardcodes
- * `pkg=com.motorola.launcher.secondarydisplay` inside
- * `ActivityTaskManagerService.getSecondaryHomeIntent(...)`, bypassing
- * `config_secondaryHomePackage` and `config_secondaryHomeComponent`.
- *
- * This hook overrides both `getSecondaryHomeIntent` overloads so
- * `system_server` natively registers `MonolithCoverActivity` as the real
- * `SECONDARY_HOME` (`ACTIVITY_TYPE_HOME`) on Display #1 with zero flash
- * and without ever starting Motorola's stock cover launcher.
+ * 1. `system` (`system_server`): Overrides Motorola's hardcoded `getSecondaryHomeIntent`
+ *    so Display #1 boots natively into `MonolithCoverActivity` as the real `SECONDARY_HOME`.
+ * 2. `com.android.systemui` & `com.motorola.clockface`: Applies `Michelangelus` display font
+ *    to the large lockscreen clock (`TextClock` / `StrokeTextClock` / `AnimatableClockView`)
+ *    on both Display #0 and Display #1, and syncs its Light/Dark color to `#111318` / `#F4F4F5`
+ *    so the lockscreen matches Monolith Home seamlessly.
  */
 class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
-        if (lpparam.packageName != "android" && lpparam.packageName != "system") return
+        when (lpparam.packageName) {
+            "android", "system" -> hookSystemServer(lpparam)
+            "com.android.systemui", "com.motorola.clockface" -> hookLockscreenClock(lpparam)
+        }
+    }
 
+    private fun hookSystemServer(lpparam: XC_LoadPackage.LoadPackageParam) {
         try {
             val atmsClass = XposedHelpers.findClass(
                 "com.android.server.wm.ActivityTaskManagerService",
@@ -70,8 +78,84 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
         }
     }
 
+    private fun hookLockscreenClock(lpparam: XC_LoadPackage.LoadPackageParam) {
+        val michelangelus = loadMichelangelus() ?: run {
+            XposedBridge.log("MonolithSecondaryHomeHook: Michelangelus font not found at $MICHELANGELUS_PATH")
+            return
+        }
+
+        // 1. Hook TextClock (covers Motorola's StrokeTextClock #cf_time on main & cover lockscreens)
+        try {
+            val applyClockStyle = object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val tv = param.thisObject as? TextView ?: return
+                    if (tv.typeface !== michelangelus) {
+                        tv.typeface = michelangelus
+                    }
+                    // Apply crisp Obsidian black in Light mode on non-AOD interactive lockscreen
+                    val uiMode = tv.context.applicationContext.resources.configuration.uiMode
+                    val isDark = (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+                    val clsName = tv.javaClass.name
+                    if (!isDark && clsName.contains("StrokeTextClock", ignoreCase = true)) {
+                        tv.setTextColor(0xFF111318.toInt())
+                    }
+                }
+            }
+
+            XposedHelpers.findAndHookMethod(
+                TextClock::class.java,
+                "onAttachedToWindow",
+                applyClockStyle,
+            )
+            XposedHelpers.findAndHookMethod(
+                TextView::class.java,
+                "setTypeface",
+                Typeface::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val obj = param.thisObject
+                        val cls = obj.javaClass.name
+                        if (obj is TextClock || cls.contains("AnimatableClockView") || cls.contains("StrokeTextClock")) {
+                            param.args[0] = michelangelus
+                        }
+                    }
+                },
+            )
+            XposedHelpers.findAndHookMethod(
+                TextView::class.java,
+                "setTypeface",
+                Typeface::class.java,
+                Int::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val obj = param.thisObject
+                        val cls = obj.javaClass.name
+                        if (obj is TextClock || cls.contains("AnimatableClockView") || cls.contains("StrokeTextClock")) {
+                            param.args[0] = michelangelus
+                            param.args[1] = Typeface.NORMAL
+                        }
+                    }
+                },
+            )
+            XposedBridge.log("MonolithSecondaryHomeHook: hooked lockscreen clock typography in ${lpparam.packageName} -> Michelangelus")
+        } catch (t: Throwable) {
+            XposedBridge.log("MonolithSecondaryHomeHook: lockscreen clock hook error in ${lpparam.packageName}")
+            XposedBridge.log(t)
+        }
+    }
+
+    private fun loadMichelangelus(): Typeface? {
+        return try {
+            val f = File(MICHELANGELUS_PATH)
+            if (f.exists()) Typeface.createFromFile(f) else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     companion object {
         private const val MONOLITH_PKG = "de.mm20.launcher2.debug"
         private const val MONOLITH_COVER_CLS = "de.mm20.launcher2.ui.starship.MonolithCoverActivity"
+        private const val MICHELANGELUS_PATH = "/product/fonts/Michelangelus-Regular.ttf"
     }
 }

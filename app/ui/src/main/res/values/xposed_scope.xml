@@ -2,5 +2,7 @@
 <resources>
     <string-array name="xposed_scope">
         <item>system</item>
+        <item>com.android.systemui</item>
+        <item>com.motorola.clockface</item>
     </string-array>
 </resources>
