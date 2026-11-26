@@ -124,12 +124,14 @@ abstract class SharedLauncherActivity(
             val snackbarHostState = remember { SnackbarHostState() }
             val wallpaperColors by wallpaperColorsAsState()
             val dimBackground by viewModel.dimBackground.collectAsState()
+            val preferDarkOverWallpaper = !dimBackground &&
+                (!androidx.compose.foundation.isSystemInDarkTheme() || wallpaperColors.supportsDarkText)
             CompositionLocalProvider(
                 LocalEnterHomeTransitionManager provides enterHomeTransitionManager,
                 LocalWindowSize provides windowSize,
                 LocalSnackbarHostState provides snackbarHostState,
                 LocalWallpaperColors provides wallpaperColors,
-                LocalPreferDarkContentOverWallpaper provides (!dimBackground && wallpaperColors.supportsDarkText),
+                LocalPreferDarkContentOverWallpaper provides preferDarkOverWallpaper,
                 LocalBottomSheetManager provides bottomSheetManager,
             ) {
                 LauncherTheme {
@@ -139,10 +141,12 @@ abstract class SharedLauncherActivity(
 
                         val chargingAnimation by viewModel.chargingAnimation.collectAsState()
 
+                        val darkTheme = LocalDarkTheme.current
+                        val preferDarkSystemIcons = !darkTheme || wallpaperColors.supportsDarkText
                         val lightStatus =
-                            !dimBackground && (statusBarColor == SystemBarColors.Dark || statusBarColor == SystemBarColors.Auto && wallpaperColors.supportsDarkText)
+                            !dimBackground && (statusBarColor == SystemBarColors.Dark || statusBarColor == SystemBarColors.Auto && preferDarkSystemIcons)
                         val lightNav =
-                            !dimBackground && (navBarColor == SystemBarColors.Dark || navBarColor == SystemBarColors.Auto && wallpaperColors.supportsDarkText)
+                            !dimBackground && (navBarColor == SystemBarColors.Dark || navBarColor == SystemBarColors.Auto && preferDarkSystemIcons)
 
                         val hideStatus by viewModel.hideStatusBar.collectAsState()
                         val hideNav by viewModel.hideNavBar.collectAsState()
@@ -183,7 +187,6 @@ abstract class SharedLauncherActivity(
                             }
                         }
 
-                        val darkTheme = LocalDarkTheme.current
                         val darkSearchBar = LocalPreferDarkContentOverWallpaper.current
                                 && searchBarColor == SearchBarColors.Auto || searchBarColor == SearchBarColors.Dark
 

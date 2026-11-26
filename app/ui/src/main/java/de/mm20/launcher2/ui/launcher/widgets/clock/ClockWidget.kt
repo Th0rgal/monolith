@@ -99,7 +99,7 @@ fun ClockWidget(
 
     val contentColor =
         if (darkColors) {
-            Color(0, 0, 0, 180)
+            Color(0xFF111318)
         } else {
             Color.White
         }
