@@ -12,10 +12,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -34,8 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
 import de.mm20.launcher2.ui.component.LauncherCard
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
 import java.io.File
@@ -53,9 +54,12 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 
 /**
- * Adaptive Razr 60 Ultra Back/Cover Screen ("Pocket Mode") home experience.
- * Uses the bottom crop of the active main-screen wallpaper (Dark/Light synced)
- * and strictly avoids the bottom-right twin camera rings (`cameraSafeEndPadding >= 230dp`).
+ * Elevated Razr 60 Ultra Back/Cover Screen ("Pocket Mode") home experience:
+ * - Raw, unfiltered bottom crop of the active Light/Dark wallpaper.
+ * - Large Michelangelus display clock + crisp date & battery pill.
+ * - Real app icons for Scribe, Camera, and Paloma Assistant in a compact
+ *   bottom-left frosted dock (avoiding the bottom-right twin camera rings).
+ * - Swipe right (page 1 in MonolithCoverActivity) reveals the full app list.
  */
 @Composable
 fun StarshipPocketHome(
@@ -78,6 +82,10 @@ fun StarshipPocketHome(
         } else null
     }
 
+    val scribeIcon = remember(context, isDark) { loadAppIconBitmap(context, "com.th0rgal.orbvoice") }
+    val cameraIcon = remember(context, isDark) { loadAppIconBitmap(context, "com.motorola.camera5") }
+    val assistantIcon = remember(context, isDark) { loadAppIconBitmap(context, context.packageName) }
+
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var batteryPct by remember { mutableIntStateOf(readBatteryPct(context)) }
     LaunchedEffect(Unit) {
@@ -92,14 +100,15 @@ fun StarshipPocketHome(
     val dateText = remember(nowMs) {
         SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(nowMs)).uppercase(Locale.getDefault())
     }
+    val clockColor = if (isDark) Color(0xFFF4F4F5) else Color(0xFF111318)
+    val subColor = if (isDark) Color(0xFFD4D4D8) else Color(0xFF2B2F38)
     val green = if (isDark) Color(0xFF199E70) else Color(0xFF10855B)
-    val heroFg = if (isDark) Color(0xFFF4F4F5) else Color(0xFF111318)
-    val heroSubtle = if (isDark) Color(0xFFD4D4D8) else Color(0xFF3A3F4B)
+    val blue = if (isDark) Color(0xFF86AEE4) else Color(0xFF2D6FD1)
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isLandscape = maxWidth > maxHeight
 
-        // Bottom half of the active main-screen wallpaper (raw, unfiltered continuous fold feel)
+        // Raw, unfiltered bottom crop of the active main-screen wallpaper
         if (wallpaperBmp != null) {
             Image(
                 bitmap = wallpaperBmp,
@@ -118,292 +127,123 @@ fun StarshipPocketHome(
 
         if (isLandscape) {
             // Two-column horizontal / tent-mode layout:
-            // Left: Date, Michelangelus clock & battery pill. Right: All interactive controls.
+            // Left: Big Michelangelus clock & date. Right: Live glance + real-icon dock.
             Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
                     modifier = Modifier
-                        .weight(0.45f)
+                        .weight(0.5f)
                         .fillMaxHeight(),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = dateText,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            letterSpacing = 0.9.sp,
-                            color = heroSubtle,
-                        )
-                        Text(
-                            text = timeText,
-                            style = MaterialTheme.typography.displayLarge,
-                            fontSize = 62.sp,
-                            lineHeight = 64.sp,
-                            color = heroFg,
-                        )
-                    }
-                    LauncherCard(
-                        backgroundOpacity = 0.50f,
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(green),
-                            )
-                            Text(
-                                text = "$batteryPct%",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .weight(0.55f)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
-                ) {
-                    LauncherCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable {
-                                if (media != null) launchPkg(context, "com.spotify.music")
-                                else launchPkg(context, "com.th0rgal.orbvoice")
-                            },
-                        backgroundOpacity = 0.52f,
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (media != null) media!!.title else "Scribe · Tap to record",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (media?.artist?.isNotEmpty() == true) {
-                                    Text(
-                                        text = media!!.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            if (media != null) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text(
-                                        text = "⏸",
-                                        fontSize = 16.sp,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.clickable {
-                                            media?.controller?.transportControls?.pause()
-                                        },
-                                    )
-                                    Text(
-                                        text = "⏭",
-                                        fontSize = 16.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.clickable {
-                                            media?.controller?.transportControls?.skipToNext()
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PocketDockBtn("Mic", Modifier.weight(1f)) { launchPkg(context, "com.th0rgal.orbvoice") }
-                        PocketDockBtn("AI", Modifier.weight(1f)) {
-                            context.startForegroundService(
-                                Intent(context, StarshipShellService::class.java).apply {
-                                    action = StarshipShellService.ACTION_VOICE_AGENT
-                                }
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PocketDockBtn("Cam", Modifier.weight(1f)) { launchPkg(context, "com.motorola.camera5") }
-                        PocketDockBtn("Find", Modifier.weight(1f), onClick = onOpenSearch)
-                    }
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
                         text = dateText,
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.9.sp,
-                        color = heroSubtle,
+                        letterSpacing = 1.sp,
+                        color = subColor,
                     )
-                    LauncherCard(
-                        backgroundOpacity = 0.50f,
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(green),
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.displayLarge.copy(
+                            fontSize = 68.sp,
+                            lineHeight = 72.sp,
+                        ),
+                        color = clockColor,
+                        modifier = Modifier.clickable {
+                            context.startActivity(
+                                Intent(context, MonolithClockActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
                             )
-                            Text(
-                                text = "$batteryPct%",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
+                        },
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    BatteryChip(batteryPct = batteryPct, dotColor = green)
                 }
 
-                // Editorial Michelangelus clock
-                Text(
-                    text = timeText,
-                    style = MaterialTheme.typography.displayLarge,
-                    fontSize = 64.sp,
-                    lineHeight = 66.sp,
-                    color = heroFg,
-                )
-
-                // Frosted live glance strip (Spotify Now Playing or Scribe quick capture)
-                LauncherCard(
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable {
-                            if (media != null) {
-                                launchPkg(context, "com.spotify.music")
-                            } else {
-                                launchPkg(context, "com.th0rgal.orbvoice")
-                            }
-                        },
-                    backgroundOpacity = 0.50f,
-                    shape = RoundedCornerShape(16.dp),
+                        .weight(0.5f)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (media != null) media!!.title else "Scribe · Tap to record",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (media?.artist?.isNotEmpty() == true) {
-                                Text(
-                                    text = media!!.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        if (media != null) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text(
-                                    text = "⏸",
-                                    fontSize = 16.sp,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.clickable {
-                                        media?.controller?.transportControls?.pause()
-                                    },
-                                )
-                                Text(
-                                    text = "⏭",
-                                    fontSize = 16.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.clickable {
-                                        media?.controller?.transportControls?.skipToNext()
-                                    },
-                                )
-                            }
-                        }
+                    media?.let { m ->
+                        CoverMediaCard(m = m, dotColor = blue, context = context)
                     }
+                    CoverRealIconDock(
+                        scribeIcon = scribeIcon,
+                        cameraIcon = cameraIcon,
+                        assistantIcon = assistantIcon,
+                        context = context,
+                    )
                 }
             }
-
-            // Left-aligned floating frosted dock (strictly avoids bottom-right twin camera rings)
-            LauncherCard(
+        } else {
+            // Portrait Razr 60 Ultra cover layout:
+            // Top: Big editorial Michelangelus clock + date + battery pill.
+            // Bottom-left (camera-safe): Real-icon frosted dock (Scribe · Camera · Paloma).
+            Column(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 14.dp, end = cameraSafeEndPadding, bottom = 22.dp),
-                backgroundOpacity = 0.52f,
-                shape = RoundedCornerShape(24.dp),
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PocketDockBtn("Mic") { launchPkg(context, "com.th0rgal.orbvoice") }
-                    PocketDockBtn("AI") {
-                        context.startForegroundService(
-                            Intent(context, StarshipShellService::class.java).apply {
-                                action = StarshipShellService.ACTION_VOICE_AGENT
-                            }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = dateText,
+                            style = MaterialTheme.typography.labelSmall,
+                            letterSpacing = 1.sp,
+                            color = subColor,
                         )
+                        BatteryChip(batteryPct = batteryPct, dotColor = green)
                     }
-                    PocketDockBtn("Cam") { launchPkg(context, "com.motorola.camera5") }
-                    PocketDockBtn("Find", onClick = onOpenSearch)
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.displayLarge.copy(
+                            fontSize = 78.sp,
+                            lineHeight = 82.sp,
+                        ),
+                        color = clockColor,
+                        modifier = Modifier.clickable {
+                            context.startActivity(
+                                Intent(context, MonolithClockActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            )
+                        },
+                    )
+                }
+
+                media?.let { m ->
+                    CoverMediaCard(m = m, dotColor = blue, context = context)
+                }
+
+                // Bottom-left camera-safe zone: 3 real app icons + swipe-right hint
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = (cameraSafeEndPadding - 20.dp).coerceAtLeast(180.dp)),
+                ) {
+                    CoverRealIconDock(
+                        scribeIcon = scribeIcon,
+                        cameraIcon = cameraIcon,
+                        assistantIcon = assistantIcon,
+                        context = context,
+                    )
                 }
             }
         }
@@ -411,28 +251,167 @@ fun StarshipPocketHome(
 }
 
 @Composable
-private fun PocketDockBtn(
-    label: String,
-    modifier: Modifier = Modifier,
+private fun BatteryChip(batteryPct: Int, dotColor: Color) {
+    LauncherCard(
+        backgroundOpacity = 0.44f,
+        shape = RoundedCornerShape(999.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Text(
+                text = "$batteryPct%",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CoverMediaCard(
+    m: StarshipMedia,
+    dotColor: Color,
+    context: Context,
+) {
+    LauncherCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable { launchPkg(context, "com.spotify.music") },
+        backgroundOpacity = 0.48f,
+        shape = RoundedCornerShape(18.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = m.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (m.artist.isNotEmpty()) {
+                    Text(
+                        text = m.artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Text(
+                text = "⏸",
+                fontSize = 16.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.clickable { m.controller?.transportControls?.pause() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CoverRealIconDock(
+    scribeIcon: ImageBitmap?,
+    cameraIcon: ImageBitmap?,
+    assistantIcon: ImageBitmap?,
+    context: Context,
+) {
+    LauncherCard(
+        backgroundOpacity = 0.38f,
+        shape = RoundedCornerShape(24.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CoverIconButton(
+                icon = scribeIcon,
+                fallbackLabel = "S",
+                contentDescription = "Scribe",
+            ) {
+                launchPkg(context, "com.th0rgal.orbvoice")
+            }
+            CoverIconButton(
+                icon = cameraIcon,
+                fallbackLabel = "C",
+                contentDescription = "Camera",
+            ) {
+                launchPkg(context, "com.motorola.camera5")
+            }
+            CoverIconButton(
+                icon = assistantIcon,
+                fallbackLabel = "P",
+                contentDescription = "Paloma",
+            ) {
+                context.startForegroundService(
+                    Intent(context, StarshipShellService::class.java).apply {
+                        action = StarshipShellService.ACTION_VOICE_AGENT
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoverIconButton(
+    icon: ImageBitmap?,
+    fallbackLabel: String,
+    contentDescription: String,
     onClick: () -> Unit,
 ) {
     Box(
-        modifier = modifier
-            .height(34.dp)
+        modifier = Modifier
+            .size(50.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp),
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            softWrap = false,
-        )
+        if (icon != null) {
+            Image(
+                bitmap = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(50.dp),
+            )
+        } else {
+            Text(
+                text = fallbackLabel,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
+
+private fun loadAppIconBitmap(context: Context, pkg: String): ImageBitmap? {
+    return try {
+        context.packageManager.getApplicationIcon(pkg).toBitmap(144, 144).asImageBitmap()
+    } catch (_: Throwable) {
+        null
     }
 }
 
