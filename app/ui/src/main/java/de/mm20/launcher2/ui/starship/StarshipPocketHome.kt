@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -111,98 +112,103 @@ fun StarshipPocketHome(
 
         if (isLandscape) {
             // Two-column horizontal / tent-mode layout:
-            // Left: Big centered Michelangelus clock & date. Right: Live media + floating icon dock.
-            Row(
+            // Top-right: minimal battery text. Left: clock, date & monochrome notifications. Right: media + floating icon dock.
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .padding(horizontal = 24.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(
-                    modifier = Modifier
-                        .weight(0.5f)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                BatteryTextLabel(
+                    batteryPct = batteryPct,
+                    isCharging = isCharging,
+                    color = subColor,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                )
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = dateText,
-                        style = MaterialTheme.typography.labelMedium,
-                        letterSpacing = 1.2.sp,
-                        color = subColor,
-                    )
-                    Text(
-                        text = timeText,
-                        style = MaterialTheme.typography.displayLarge.copy(
-                            fontSize = 76.sp,
-                            lineHeight = 80.sp,
-                        ),
-                        color = clockColor,
-                        modifier = Modifier.clickable {
-                            context.startActivity(
-                                Intent(context, MonolithClockActivity::class.java).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                            )
-                        },
-                    )
-                    Spacer(Modifier.size(10.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        modifier = Modifier
+                            .weight(0.5f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        BatteryRingGauge(
-                            batteryPct = batteryPct,
-                            isCharging = isCharging,
-                            ringColor = when {
-                                isCharging -> blue
-                                batteryPct <= 20 -> amber
-                                else -> green
-                            },
-                            textColor = clockColor,
+                        Text(
+                            text = dateText,
+                            style = MaterialTheme.typography.labelMedium,
+                            letterSpacing = 1.2.sp,
+                            color = subColor,
                         )
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.displayLarge.copy(
+                                fontSize = 76.sp,
+                                lineHeight = 80.sp,
+                            ),
+                            color = clockColor,
+                            modifier = Modifier.clickable {
+                                context.startActivity(
+                                    Intent(context, MonolithClockActivity::class.java).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                )
+                            },
+                        )
+                        Spacer(Modifier.size(10.dp))
                         NotificationTrayTrigger(
                             notifications = notifications,
                             textColor = clockColor,
                             onClick = onOpenNotifications,
                         )
                     }
-                }
 
-                Column(
-                    modifier = Modifier
-                        .weight(0.5f)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    media?.let { m -> CoverMediaCard(m = m, dotColor = blue, context = context) }
-                    CoverRealIconDock(
-                        scribeIcon = scribeIcon,
-                        cameraIcon = cameraIcon,
-                        assistantIcon = assistantIcon,
-                        context = context,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(0.5f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        media?.let { m -> CoverMediaCard(m = m, dotColor = blue, context = context) }
+                        CoverRealIconDock(
+                            scribeIcon = scribeIcon,
+                            cameraIcon = cameraIcon,
+                            assistantIcon = assistantIcon,
+                            context = context,
+                        )
+                    }
                 }
             }
         } else {
             // Portrait Razr 60 Ultra cover layout:
+            // Top-right: minimal tabular battery text.
             // Top-center: Big centered Michelangelus clock + date.
             // Lower-center (above twin cameras): Borderless floating real-icon dock (Scribe · Camera · Paloma).
-            // Bottom-left (left of twin cameras): Minimal Battery ring + Motorola-style Notifications trigger.
+            // Bottom-left (left of twin cameras): Monochrome notification icons (+ …), tap to open notifications.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .padding(horizontal = 20.dp),
             ) {
+                BatteryTextLabel(
+                    batteryPct = batteryPct,
+                    isCharging = isCharging,
+                    color = subColor,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 8.dp),
+                )
+
                 // Upper-center: Date + Big Michelangelus Clock
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 26.dp),
+                        .padding(top = 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -247,25 +253,13 @@ fun StarshipPocketHome(
                     )
                 }
 
-                // Bottom-left (left of the twin cameras, camera-safe zone):
-                // Minimal hairline battery ring + Motorola-style notifications pill.
-                Row(
+                // Bottom-left (left of the twin cameras, full camera-safe zone):
+                // Clean monochrome notification icons (no heavy pill or color clutter).
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(bottom = 26.dp, end = (cameraSafeEndPadding - 20.dp).coerceAtLeast(180.dp)),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(bottom = 30.dp, end = (cameraSafeEndPadding - 20.dp).coerceAtLeast(180.dp)),
                 ) {
-                    BatteryRingGauge(
-                        batteryPct = batteryPct,
-                        isCharging = isCharging,
-                        ringColor = when {
-                            isCharging -> blue
-                            batteryPct <= 20 -> amber
-                            else -> green
-                        },
-                        textColor = clockColor,
-                    )
                     NotificationTrayTrigger(
                         notifications = notifications,
                         textColor = clockColor,
@@ -278,45 +272,21 @@ fun StarshipPocketHome(
 }
 
 @Composable
-private fun BatteryRingGauge(
+private fun BatteryTextLabel(
     batteryPct: Int,
     isCharging: Boolean,
-    ringColor: Color,
-    textColor: Color,
+    color: Color,
+    modifier: Modifier = Modifier,
 ) {
-    val sweep = (batteryPct.coerceIn(0, 100) / 100f) * 360f
-    Box(
-        modifier = Modifier.size(34.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 2.4.dp.toPx()
-            drawArc(
-                color = textColor.copy(alpha = 0.16f),
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                style = Stroke(width = strokePx),
-            )
-            drawArc(
-                color = ringColor,
-                startAngle = -90f,
-                sweepAngle = sweep,
-                useCenter = false,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-            )
-        }
-        Text(
-            text = if (isCharging) "⚡$batteryPct" else "$batteryPct",
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = if (isCharging) 9.sp else 10.sp,
-                fontWeight = FontWeight.Medium,
-                fontFeatureSettings = "tnum",
-            ),
-            color = textColor,
-            maxLines = 1,
-        )
-    }
+    Text(
+        text = if (isCharging) "⚡ $batteryPct%" else "$batteryPct%",
+        style = MaterialTheme.typography.labelMedium.copy(
+            fontWeight = FontWeight.Medium,
+            fontFeatureSettings = "tnum",
+        ),
+        color = color.copy(alpha = 0.85f),
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -326,29 +296,30 @@ private fun NotificationTrayTrigger(
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
-    val distinctPkgs = remember(notifications) {
-        notifications.map { it.packageName }.distinct().take(3)
+    val distinctNotifs = remember(notifications) {
+        notifications.distinctBy { it.packageName }
     }
-    val icons = remember(distinctPkgs) {
-        distinctPkgs.mapNotNull { pkg -> loadAppIconBitmap(context, pkg) }
+    val visibleIcons = remember(distinctNotifs) {
+        distinctNotifs.take(4).mapNotNull { n ->
+            loadSmallNotifIconBitmap(context, n)
+        }
     }
-    val count = notifications.size
+    val hasOverflow = distinctNotifs.size > 4
+    val tint = textColor.copy(alpha = 0.88f)
 
-    if (count == 0) {
+    if (notifications.isEmpty()) {
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(textColor.copy(alpha = 0.08f))
-                .clickable(onClick = onClick),
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(modifier = Modifier.size(16.dp)) {
+            Canvas(modifier = Modifier.size(18.dp)) {
                 val stroke = 1.6.dp.toPx()
-                val tint = textColor.copy(alpha = 0.7f)
-                // Minimal bell silhouette: dome + base line + clapper dot
+                val muted = textColor.copy(alpha = 0.45f)
                 drawArc(
-                    color = tint,
+                    color = muted,
                     startAngle = 180f,
                     sweepAngle = 180f,
                     useCenter = false,
@@ -357,54 +328,56 @@ private fun NotificationTrayTrigger(
                     style = Stroke(width = stroke, cap = StrokeCap.Round),
                 )
                 drawLine(
-                    color = tint,
+                    color = muted,
                     start = androidx.compose.ui.geometry.Offset(size.width * 0.16f, size.height * 0.72f),
                     end = androidx.compose.ui.geometry.Offset(size.width * 0.84f, size.height * 0.72f),
                     strokeWidth = stroke,
                     cap = StrokeCap.Round,
                 )
                 drawCircle(
-                    color = tint,
+                    color = muted,
                     radius = 1.3.dp.toPx(),
                     center = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.88f),
                 )
             }
         }
     } else {
-        LauncherCard(
+        Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .clickable(onClick = onClick),
-            backgroundOpacity = 0.36f,
-            shape = RoundedCornerShape(999.dp),
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                icons.forEach { bmp ->
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clip(RoundedCornerShape(5.dp)),
-                    )
-                }
-                if (count > icons.size || icons.isEmpty()) {
-                    Text(
-                        text = if (icons.isEmpty()) "$count" else "+${count - icons.size}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
+            visibleIcons.forEach { bmp ->
+                Image(
+                    bitmap = bmp,
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(tint),
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            if (hasOverflow || visibleIcons.isEmpty()) {
+                Text(
+                    text = if (visibleIcons.isEmpty()) "${notifications.size}" else "…",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = tint,
+                )
             }
         }
+    }
+}
+
+private fun loadSmallNotifIconBitmap(context: Context, n: Notification): ImageBitmap? {
+    return try {
+        val drawable = n.smallIcon?.loadDrawable(context)
+        drawable?.toBitmap(72, 72)?.asImageBitmap()
+    } catch (_: Throwable) {
+        null
     }
 }
 
