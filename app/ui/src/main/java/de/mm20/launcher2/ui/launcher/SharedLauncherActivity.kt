@@ -459,32 +459,6 @@ abstract class SharedLauncherActivity(
                                         onOpenSearch = { coverSearchOpen = true },
                                     )
                                 } else {
-                                    // Fluid cross-fade between Light and Dark wallpapers + live progressive blur
-                                    val homeBlurProgress by de.mm20.launcher2.ui.starship.MonolithDesign.homeBlurProgress.collectAsState()
-                                    val homeBlurRadius = (26f * homeBlurProgress.coerceIn(0f, 1f)).dp
-                                    androidx.compose.animation.Crossfade(
-                                        targetState = LocalDarkTheme.current,
-                                        animationSpec = androidx.compose.animation.core.tween(
-                                            durationMillis = 380,
-                                            easing = androidx.compose.animation.core.FastOutSlowInEasing,
-                                        ),
-                                        label = "homeWallpaperCrossfade",
-                                        modifier = Modifier.fillMaxSize(),
-                                    ) { dark ->
-                                        val bmp = remember(dark) {
-                                            de.mm20.launcher2.ui.starship.MonolithDesign.loadWallpaperBitmap(dark)
-                                        }
-                                        if (bmp != null) {
-                                            androidx.compose.foundation.Image(
-                                                bitmap = bmp,
-                                                contentDescription = null,
-                                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .then(if (homeBlurRadius > 0.5.dp) Modifier.blur(homeBlurRadius) else Modifier),
-                                            )
-                                        }
-                                    }
                                     LauncherScaffold(
                                         config = config,
                                         modifier = Modifier
