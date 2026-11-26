@@ -142,6 +142,7 @@ internal object FeedComponent : ScaffoldComponent() {
         BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
+                .background(MonolithDesign.pageFrostVeil(isDark))
                 .padding(insets)
                 .pointerInput(focusManager, keyboardController) {
                     var lastTapMs = 0L

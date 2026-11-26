@@ -135,6 +135,7 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
         BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
+                .background(MonolithDesign.pageFrostVeil(isDark))
                 .padding(insets),
         ) {
             val columns = if (maxWidth > maxHeight || maxWidth >= 600.dp) 6 else 4

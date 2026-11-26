@@ -482,12 +482,12 @@ abstract class SharedLauncherActivity(
                                     modifier = Modifier
                                         .align(androidx.compose.ui.Alignment.TopCenter)
                                         .fillMaxWidth()
-                                        .height(74.dp)
+                                        .height(80.dp)
                                         .background(
                                             androidx.compose.ui.graphics.Brush.verticalGradient(
                                                 colorStops = arrayOf(
-                                                    0.0f to scrimBase.copy(alpha = if (LocalDarkTheme.current) 0.56f else 0.62f),
-                                                    0.55f to scrimBase.copy(alpha = if (LocalDarkTheme.current) 0.22f else 0.26f),
+                                                    0.0f to scrimBase.copy(alpha = if (LocalDarkTheme.current) 0.58f else 0.80f),
+                                                    0.52f to scrimBase.copy(alpha = if (LocalDarkTheme.current) 0.24f else 0.38f),
                                                     1.0f to androidx.compose.ui.graphics.Color.Transparent,
                                                 )
                                             )

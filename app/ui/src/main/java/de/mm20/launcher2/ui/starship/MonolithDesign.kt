@@ -50,6 +50,12 @@ object MonolithDesign {
         return base.copy(alpha = alpha)
     }
 
+    // Frosted page veil behind secondary screens (Today, Curated Apps) so dark/bright
+    // wallpaper regions never swallow floating eyebrows or lower-row app labels.
+    fun pageFrostVeil(isDark: Boolean): Color {
+        return if (isDark) Color(0xFF09090B).copy(alpha = 0.44f) else Color(0xFFF7F7F5).copy(alpha = 0.52f)
+    }
+
     // High-contrast primary ink directly over blurred wallpaper
     fun wallpaperInk(isDark: Boolean): Color {
         return if (isDark) Color(0xFFF7F7F5) else Color(0xFF0E1014)
@@ -57,7 +63,7 @@ object MonolithDesign {
 
     // Crisp uppercase eyebrow/label directly over blurred wallpaper (no washed-out mid-gray)
     fun wallpaperEyebrow(isDark: Boolean): Color {
-        return if (isDark) Color(0xFFEAE5DC).copy(alpha = 0.88f) else Color(0xFF1C1A17).copy(alpha = 0.86f)
+        return if (isDark) Color(0xFFF0ECE4).copy(alpha = 0.90f) else Color(0xFF141311).copy(alpha = 0.90f)
     }
 
     // Primary ink inside Warm Paper / Warm Charcoal frosted cards
