@@ -240,7 +240,7 @@ fun ItemPopup(origin: IntRect, searchable: Searchable, onDismissRequest: () -> U
             modifier = Modifier
                 .background(
                     MaterialTheme.colorScheme.scrim.copy(
-                        alpha = 0.32f * p.coerceIn(
+                        alpha = 0.44f * p.coerceIn(
                             0f,
                             1f
                         )
@@ -264,7 +264,7 @@ fun ItemPopup(origin: IntRect, searchable: Searchable, onDismissRequest: () -> U
         ) {
             LauncherCard(
                 elevation = 8.dp * p,
-                backgroundOpacity = MaterialTheme.transparency.elevatedSurface,
+                backgroundOpacity = 0.94f,
                 modifier = Modifier
                     .placeOverlay(
                         origin.translate(
