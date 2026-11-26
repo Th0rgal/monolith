@@ -131,10 +131,11 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
                 }
             }
         } else {
-            // Default curated 5-app iOS/Orb frosted dock with theme-adaptive icon tiles
-            val iconTileBg = MaterialTheme.colorScheme.surfaceContainerHigh
+            // Default curated 5-app iOS/Orb frosted dock keeping full brand colors over
+            // dark (#0E0E10) or light (#FFFFFF) theme-adaptive tiles.
+            val isDark = de.mm20.launcher2.ui.locals.LocalDarkTheme.current
+            val iconTileBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF0E0E10) else androidx.compose.ui.graphics.Color(0xFFFFFFFF)
             val iconTileBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
-            val iconFgTint = MaterialTheme.colorScheme.onSurface
             val defaultApps = remember(context) {
                 val pm = context.packageManager
                 DEFAULT_STARSHIP_DOCK_PACKAGES.mapNotNull { pkg ->
@@ -145,19 +146,17 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
                         null
                     } ?: return@mapNotNull null
                     val adaptive = raw as? AdaptiveIconDrawable
-                    val mono = adaptive?.monochrome
-                    val (bmp, isMono) = when {
-                        mono != null -> mono.toBitmap(144, 144).asImageBitmap() to true
-                        adaptive?.foreground != null -> adaptive.foreground.toBitmap(144, 144).asImageBitmap() to false
-                        else -> raw.toBitmap(144, 144).asImageBitmap() to false
+                    val bmp = when {
+                        adaptive?.foreground != null -> adaptive.foreground.toBitmap(144, 144).asImageBitmap()
+                        else -> raw.toBitmap(144, 144).asImageBitmap()
                     }
-                    Triple(pkg, intent, bmp to isMono)
+                    Triple(pkg, intent, bmp)
                 }
             }
             if (defaultApps.isEmpty()) return
 
             @Composable
-            fun ThemedDockIcon(pkg: String, intent: Intent, bmp: androidx.compose.ui.graphics.ImageBitmap, isMono: Boolean, tileDp: Int) {
+            fun ThemedDockIcon(pkg: String, intent: Intent, bmp: androidx.compose.ui.graphics.ImageBitmap, tileDp: Int) {
                 Box(
                     modifier = Modifier
                         .size(tileDp.dp)
@@ -173,8 +172,7 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
                     Image(
                         bitmap = bmp,
                         contentDescription = pkg,
-                        colorFilter = if (isMono) ColorFilter.tint(iconFgTint) else null,
-                        modifier = Modifier.size((tileDp - 8).dp),
+                        modifier = Modifier.size((tileDp - 6).dp),
                     )
                 }
             }
@@ -197,8 +195,8 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                rowApps.forEach { (pkg, intent, pair) ->
-                                    ThemedDockIcon(pkg, intent, pair.first, pair.second, 52)
+                                rowApps.forEach { (pkg, intent, bmp) ->
+                                    ThemedDockIcon(pkg, intent, bmp, 52)
                                 }
                             }
                         }
@@ -219,8 +217,8 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        defaultApps.forEach { (pkg, intent, pair) ->
-                            ThemedDockIcon(pkg, intent, pair.first, pair.second, 50)
+                        defaultApps.forEach { (pkg, intent, bmp) ->
+                            ThemedDockIcon(pkg, intent, bmp, 50)
                         }
                     }
                 }
