@@ -76,6 +76,19 @@
                 android:value="Active-only Dynamic Island and Dark/Light wallpaper sync" />
         </service>
 
+        <service
+            android:name=".starship.MonolithCoverRedirectService"
+            android:exported="false"
+            android:label="Monolith Cover Home"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/monolith_cover_redirect_service" />
+        </service>
+
         <activity
             android:name=".assistant.AssistantActivity"
             android:excludeFromRecents="true"
