@@ -95,7 +95,11 @@ class MonolithCoverActivity : ComponentActivity() {
         }
 
         setContent {
-            val useDark = isSystemInDarkTheme()
+            // Motorola forces uiMode=night on Display #1 (mot-cli) even when the phone is
+            // in Light mode. Read the global applicationContext configuration instead so
+            // Monolith Cover matches the main screen's real Light/Dark theme.
+            val useDark = (applicationContext.resources.configuration.uiMode and
+                Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             SideEffect {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
@@ -115,7 +119,7 @@ class MonolithCoverActivity : ComponentActivity() {
                 )
             }
 
-            LauncherTheme {
+            LauncherTheme(darkThemeOverride = useDark) {
                 val cutoutPad = WindowInsets.displayCutout.asPaddingValues()
                 val cutoutEnd = cutoutPad.calculateEndPadding(LocalLayoutDirection.current)
                 val cameraSafeEndPadding = max(230.dp, cutoutEnd + 14.dp)

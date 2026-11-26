@@ -23,6 +23,7 @@ import de.mm20.launcher2.preferences.ColorScheme as ColorSchemePref
 
 @Composable
 fun LauncherTheme(
+    darkThemeOverride: Boolean? = null,
     content: @Composable () -> Unit
 ) {
     val uiSettings: UiSettings = koinInject()
@@ -55,8 +56,8 @@ fun LauncherTheme(
     val colorSchemePref by remember { uiSettings.colorScheme }.collectAsState(
         ColorSchemePref.System
     )
-    val darkTheme =
-        colorSchemePref == ColorSchemePref.Dark || colorSchemePref == ColorSchemePref.System && isSystemInDarkTheme()
+    val darkTheme = darkThemeOverride
+        ?: (colorSchemePref == ColorSchemePref.Dark || colorSchemePref == ColorSchemePref.System && isSystemInDarkTheme())
 
     if (themeColors == null || themeShapes == null || themeTransparencies == null || themeTypography == null) {
         return

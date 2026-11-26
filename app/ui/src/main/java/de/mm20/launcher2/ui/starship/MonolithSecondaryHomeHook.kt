@@ -24,7 +24,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage
 class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
-        if (lpparam.packageName != "android") return
+        if (lpparam.packageName != "android" && lpparam.packageName != "system") return
 
         try {
             val atmsClass = XposedHelpers.findClass(
