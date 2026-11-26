@@ -68,6 +68,13 @@
                 android:value="fullscreen" />
         </activity>
 
+        <activity
+            android:name=".starship.MonolithClockActivity"
+            android:exported="true"
+            android:label="Clock"
+            android:launchMode="singleTop"
+            android:theme="@style/LauncherTheme" />
+
         <service
             android:name=".starship.StarshipShellService"
             android:exported="true"
