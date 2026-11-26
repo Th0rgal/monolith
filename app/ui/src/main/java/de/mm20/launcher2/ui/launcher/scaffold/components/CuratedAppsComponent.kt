@@ -61,6 +61,7 @@ import de.mm20.launcher2.ui.ktx.toIntOffset
 import de.mm20.launcher2.ui.launcher.scaffold.LauncherScaffoldState
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
 import de.mm20.launcher2.ui.starship.MonolithDesign
+import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbMonoFontFamily
 
 private data class CuratedAppInfo(
     val pkg: String,
@@ -128,7 +129,8 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
         }
 
         val hairline = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
-        val stone = MonolithDesign.editorialStone(isDark)
+        val wallInk = MonolithDesign.wallpaperInk(isDark)
+        val wallEyebrow = MonolithDesign.wallpaperEyebrow(isDark)
 
         BoxWithConstraints(
             modifier = modifier
@@ -152,14 +154,17 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                     Column {
                         Text(
                             text = if (editMode) "TAP × TO REMOVE · + TO ADD" else "WORKSPACE",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = OrbMonoFontFamily,
+                                fontWeight = FontWeight.Medium,
+                            ),
                             letterSpacing = 1.sp,
-                            color = stone,
+                            color = wallEyebrow,
                         )
                         Text(
                             text = "Apps",
                             style = MaterialTheme.typography.displaySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = wallInk,
                         )
                     }
                     Row(
@@ -286,8 +291,10 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                                 }
                                 Text(
                                     text = app.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = wallInk,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center,

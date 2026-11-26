@@ -45,17 +45,35 @@ object MonolithDesign {
     )
 
     // Editorial thomas.md warm paper / warm charcoal registers
-    fun editorialSurface(isDark: Boolean, alpha: Float = 0.56f): Color {
+    fun editorialSurface(isDark: Boolean, alpha: Float = if (isDark) 0.62f else 0.70f): Color {
         val base = if (isDark) Color(0xFF131110) else Color(0xFFFBFAF6)
         return base.copy(alpha = alpha)
     }
 
-    fun editorialStone(isDark: Boolean): Color {
-        return if (isDark) Color(0xFFB5AEA1) else Color(0xFF6B6559)
+    // High-contrast primary ink directly over blurred wallpaper
+    fun wallpaperInk(isDark: Boolean): Color {
+        return if (isDark) Color(0xFFF7F7F5) else Color(0xFF0E1014)
     }
 
+    // Crisp uppercase eyebrow/label directly over blurred wallpaper (no washed-out mid-gray)
+    fun wallpaperEyebrow(isDark: Boolean): Color {
+        return if (isDark) Color(0xFFEAE5DC).copy(alpha = 0.88f) else Color(0xFF1C1A17).copy(alpha = 0.86f)
+    }
+
+    // Primary ink inside Warm Paper / Warm Charcoal frosted cards
+    fun cardInk(isDark: Boolean): Color {
+        return if (isDark) Color(0xFFF4F4F5) else Color(0xFF111318)
+    }
+
+    // Secondary metadata ink inside Warm Paper / Warm Charcoal frosted cards (>= 7:1 contrast)
+    fun cardSecondary(isDark: Boolean): Color {
+        return if (isDark) Color(0xFFD2CBC0) else Color(0xFF3A352E)
+    }
+
+    fun editorialStone(isDark: Boolean): Color = cardSecondary(isDark)
+
     fun editorialRule(isDark: Boolean): Color {
-        return if (isDark) Color(0xFFB5AEA1).copy(alpha = 0.18f) else Color(0xFF6B6559).copy(alpha = 0.20f)
+        return if (isDark) Color(0xFFEAE5DC).copy(alpha = 0.22f) else Color(0xFF1C1A17).copy(alpha = 0.20f)
     }
 
     fun readCuratedPackages(context: Context): List<String> {

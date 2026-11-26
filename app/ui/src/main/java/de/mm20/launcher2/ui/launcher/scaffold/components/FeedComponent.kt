@@ -131,9 +131,13 @@ internal object FeedComponent : ScaffoldComponent() {
         }
 
         val blue = if (isDark) Color(0xFF86AEE4) else Color(0xFF2D6FD1)
-        val stone = MonolithDesign.editorialStone(isDark)
+        val wallInk = MonolithDesign.wallpaperInk(isDark)
+        val wallEyebrow = MonolithDesign.wallpaperEyebrow(isDark)
+        val cardInk = MonolithDesign.cardInk(isDark)
+        val cardMeta = MonolithDesign.cardSecondary(isDark)
         val ruleColor = MonolithDesign.editorialRule(isDark)
-        val paperSurface = MonolithDesign.editorialSurface(isDark, alpha = 0.56f)
+        val paperAlpha = if (isDark) 0.62f else 0.70f
+        val paperSurface = MonolithDesign.editorialSurface(isDark, alpha = paperAlpha)
 
         BoxWithConstraints(
             modifier = modifier
@@ -176,11 +180,14 @@ internal object FeedComponent : ScaffoldComponent() {
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        EditorialHeader(dateHeader, weatherBrief, stone, ruleColor, compactBelow = true)
+                        EditorialHeader(dateHeader, weatherBrief, wallInk, wallEyebrow, ruleColor, compactBelow = true)
                         QuickNoteCard(
                             value = scratchNote,
                             minHeightDp = 104,
-                            stoneColor = stone,
+                            eyebrowColor = wallEyebrow,
+                            inkColor = cardInk,
+                            metaColor = cardMeta,
+                            paperAlpha = paperAlpha,
                             paperColor = paperSurface,
                             onValueChange = {
                                 scratchNote = it
@@ -194,8 +201,8 @@ internal object FeedComponent : ScaffoldComponent() {
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        WeatherCard()
-                        TodayCalendarCard(todayEvents, blue, stone, paperSurface, context)
+                        WeatherCard(paperAlpha, paperSurface)
+                        TodayCalendarCard(todayEvents, blue, wallEyebrow, cardInk, cardMeta, paperAlpha, paperSurface, context)
                     }
                 }
             } else {
@@ -206,13 +213,16 @@ internal object FeedComponent : ScaffoldComponent() {
                         .padding(horizontal = 24.dp, vertical = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    EditorialHeader(dateHeader, weatherBrief, stone, ruleColor, compactBelow = false)
-                    WeatherCard()
-                    TodayCalendarCard(todayEvents, blue, stone, paperSurface, context)
+                    EditorialHeader(dateHeader, weatherBrief, wallInk, wallEyebrow, ruleColor, compactBelow = false)
+                    WeatherCard(paperAlpha, paperSurface)
+                    TodayCalendarCard(todayEvents, blue, wallEyebrow, cardInk, cardMeta, paperAlpha, paperSurface, context)
                     QuickNoteCard(
                         value = scratchNote,
                         minHeightDp = 96,
-                        stoneColor = stone,
+                        eyebrowColor = wallEyebrow,
+                        inkColor = cardInk,
+                        metaColor = cardMeta,
+                        paperAlpha = paperAlpha,
                         paperColor = paperSurface,
                         onValueChange = {
                             scratchNote = it
@@ -226,13 +236,14 @@ internal object FeedComponent : ScaffoldComponent() {
     }
 
     @Composable
-    private fun WeatherCard() {
+    private fun WeatherCard(paperAlpha: Float, paperColor: Color) {
         val weatherWidget = remember {
             WeatherWidget(id = UUID.fromString("00000000-0000-0000-0000-000000000001"))
         }
         LauncherCard(
             modifier = Modifier.fillMaxWidth(),
-            backgroundOpacity = 0.50f,
+            backgroundOpacity = paperAlpha,
+            color = paperColor,
             shape = RoundedCornerShape(18.dp),
         ) {
             WeatherWidgetView(widget = weatherWidget)
@@ -243,7 +254,8 @@ internal object FeedComponent : ScaffoldComponent() {
     private fun EditorialHeader(
         dateHeader: String,
         weather: WeatherBrief?,
-        stoneColor: Color,
+        inkColor: Color,
+        eyebrowColor: Color,
         ruleColor: Color,
         compactBelow: Boolean,
     ) {
@@ -254,25 +266,27 @@ internal object FeedComponent : ScaffoldComponent() {
                         text = dateHeader,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = OrbMonoFontFamily,
+                            fontWeight = FontWeight.Medium,
                             fontFeatureSettings = "tnum",
                         ),
                         letterSpacing = 1.sp,
-                        color = stoneColor,
+                        color = eyebrowColor,
                     )
                     Text(
                         text = "Today",
                         style = MaterialTheme.typography.displayMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = inkColor,
                     )
                     if (weather != null) {
                         Text(
                             text = weather.cityTemp,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = OrbMonoFontFamily,
+                                fontWeight = FontWeight.Medium,
                                 fontFeatureSettings = "tnum",
                             ),
                             letterSpacing = 0.8.sp,
-                            color = stoneColor,
+                            color = eyebrowColor,
                         )
                     }
                 }
@@ -287,15 +301,16 @@ internal object FeedComponent : ScaffoldComponent() {
                             text = dateHeader,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = OrbMonoFontFamily,
+                                fontWeight = FontWeight.Medium,
                                 fontFeatureSettings = "tnum",
                             ),
                             letterSpacing = 1.sp,
-                            color = stoneColor,
+                            color = eyebrowColor,
                         )
                         Text(
                             text = "Today",
                             style = MaterialTheme.typography.displayMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = inkColor,
                         )
                     }
                     if (weather != null) {
@@ -303,10 +318,11 @@ internal object FeedComponent : ScaffoldComponent() {
                             text = weather.cityTemp,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = OrbMonoFontFamily,
+                                fontWeight = FontWeight.Medium,
                                 fontFeatureSettings = "tnum",
                             ),
                             letterSpacing = 0.8.sp,
-                            color = stoneColor,
+                            color = eyebrowColor,
                             modifier = Modifier.padding(bottom = 6.dp),
                         )
                     }
@@ -428,7 +444,10 @@ internal object FeedComponent : ScaffoldComponent() {
     private fun QuickNoteCard(
         value: String,
         minHeightDp: Int,
-        stoneColor: Color,
+        eyebrowColor: Color,
+        inkColor: Color,
+        metaColor: Color,
+        paperAlpha: Float,
         paperColor: Color,
         onValueChange: (String) -> Unit,
     ) {
@@ -437,13 +456,14 @@ internal object FeedComponent : ScaffoldComponent() {
                 text = "NOTE",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = OrbMonoFontFamily,
+                    fontWeight = FontWeight.Medium,
                 ),
                 letterSpacing = 1.sp,
-                color = stoneColor,
+                color = eyebrowColor,
             )
             LauncherCard(
                 modifier = Modifier.fillMaxWidth(),
-                backgroundOpacity = 0.56f,
+                backgroundOpacity = paperAlpha,
                 color = paperColor,
                 shape = RoundedCornerShape(18.dp),
             ) {
@@ -460,7 +480,7 @@ internal object FeedComponent : ScaffoldComponent() {
                                 fontSize = 17.sp,
                                 lineHeight = 25.sp,
                             ),
-                            color = stoneColor.copy(alpha = 0.65f),
+                            color = metaColor.copy(alpha = 0.78f),
                         )
                     }
                     BasicTextField(
@@ -470,7 +490,7 @@ internal object FeedComponent : ScaffoldComponent() {
                             fontFamily = OrbDisplaySerifFontFamily,
                             fontSize = 17.sp,
                             lineHeight = 25.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = inkColor,
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         modifier = Modifier
@@ -486,7 +506,10 @@ internal object FeedComponent : ScaffoldComponent() {
     private fun TodayCalendarCard(
         events: List<TodayEvent>,
         fallbackAccent: Color,
-        stoneColor: Color,
+        eyebrowColor: Color,
+        inkColor: Color,
+        metaColor: Color,
+        paperAlpha: Float,
         paperColor: Color,
         context: Context,
     ) {
@@ -507,13 +530,14 @@ internal object FeedComponent : ScaffoldComponent() {
                 text = headerLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = OrbMonoFontFamily,
+                    fontWeight = FontWeight.Medium,
                 ),
                 letterSpacing = 1.sp,
-                color = stoneColor,
+                color = eyebrowColor,
             )
             LauncherCard(
                 modifier = Modifier.fillMaxWidth(),
-                backgroundOpacity = 0.56f,
+                backgroundOpacity = paperAlpha,
                 color = paperColor,
                 shape = RoundedCornerShape(18.dp),
             ) {
@@ -527,7 +551,7 @@ internal object FeedComponent : ScaffoldComponent() {
                         Text(
                             text = "No upcoming events",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = stoneColor,
+                            color = metaColor,
                         )
                     }
                 } else {
@@ -579,7 +603,7 @@ internal object FeedComponent : ScaffoldComponent() {
                                         text = ev.title,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        color = inkColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -589,7 +613,7 @@ internal object FeedComponent : ScaffoldComponent() {
                                             fontFamily = OrbMonoFontFamily,
                                             fontFeatureSettings = "tnum",
                                         ),
-                                        color = stoneColor,
+                                        color = metaColor,
                                     )
                                 }
                             }

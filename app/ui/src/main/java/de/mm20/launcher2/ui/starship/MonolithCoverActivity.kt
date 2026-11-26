@@ -317,7 +317,7 @@ class MonolithCoverActivity : ComponentActivity() {
                                         .fillMaxSize()
                                         .background(
                                             MaterialTheme.colorScheme.background.copy(
-                                                alpha = 0.24f * blurProgress,
+                                                alpha = (if (useDark) 0.30f else 0.34f) * blurProgress,
                                             )
                                         ),
                                 )
@@ -479,8 +479,12 @@ private data class CoverCalendarEvent(
 private fun CoverCalendarPage() {
     val context = LocalContext.current
     val isDark = LocalDarkTheme.current
-    val stone = MonolithDesign.editorialStone(isDark)
-    val paperSurface = MonolithDesign.editorialSurface(isDark, alpha = 0.56f)
+    val wallInk = MonolithDesign.wallpaperInk(isDark)
+    val wallEyebrow = MonolithDesign.wallpaperEyebrow(isDark)
+    val cardInk = MonolithDesign.cardInk(isDark)
+    val cardMeta = MonolithDesign.cardSecondary(isDark)
+    val paperAlpha = if (isDark) 0.62f else 0.70f
+    val paperSurface = MonolithDesign.editorialSurface(isDark, alpha = paperAlpha)
     var events by remember { mutableStateOf<List<CoverCalendarEvent>>(emptyList()) }
     LaunchedEffect(Unit) {
         events = withContext(Dispatchers.IO) { queryCoverCalendarEvents(context) }
@@ -515,15 +519,16 @@ private fun CoverCalendarPage() {
                 text = dateHeader,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = OrbMonoFontFamily,
+                    fontWeight = FontWeight.Medium,
                     fontFeatureSettings = "tnum",
                 ),
                 letterSpacing = 1.sp,
-                color = stone,
+                color = wallEyebrow,
             )
             Text(
                 text = if (events.any { it.beginMs <= todayEndMs }) "Today" else "Upcoming",
                 style = MaterialTheme.typography.displaySmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = wallInk,
             )
         }
 
@@ -541,14 +546,14 @@ private fun CoverCalendarPage() {
                         } catch (_: Throwable) {
                         }
                     },
-                backgroundOpacity = 0.56f,
+                backgroundOpacity = paperAlpha,
                 color = paperSurface,
                 shape = RoundedCornerShape(18.dp),
             ) {
                 Text(
                     text = "Clear schedule",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = stone,
+                    color = cardMeta,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
                 )
             }
@@ -557,7 +562,7 @@ private fun CoverCalendarPage() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                backgroundOpacity = 0.56f,
+                backgroundOpacity = paperAlpha,
                 color = paperSurface,
                 shape = RoundedCornerShape(18.dp),
             ) {
@@ -605,7 +610,7 @@ private fun CoverCalendarPage() {
                                     text = ev.title,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = cardInk,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -615,7 +620,7 @@ private fun CoverCalendarPage() {
                                         fontFamily = OrbMonoFontFamily,
                                         fontFeatureSettings = "tnum",
                                     ),
-                                    color = stone,
+                                    color = cardMeta,
                                 )
                             }
                         }
@@ -695,7 +700,8 @@ private data class CoverAppEntry(
 private fun CoverAppsPage() {
     val context = LocalContext.current
     val isDark = LocalDarkTheme.current
-    val stone = MonolithDesign.editorialStone(isDark)
+    val wallInk = MonolithDesign.wallpaperInk(isDark)
+    val wallEyebrow = MonolithDesign.wallpaperEyebrow(isDark)
     val rule = MonolithDesign.editorialRule(isDark)
     var query by remember { mutableStateOf("") }
 
@@ -739,7 +745,7 @@ private fun CoverAppsPage() {
     ) {
         LauncherCard(
             modifier = Modifier.fillMaxWidth(),
-            backgroundOpacity = 0.46f,
+            backgroundOpacity = if (isDark) 0.56f else 0.68f,
             shape = RoundedCornerShape(20.dp),
         ) {
             Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
@@ -747,7 +753,7 @@ private fun CoverAppsPage() {
                     Text(
                         text = "Search apps…",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MonolithDesign.cardSecondary(isDark),
                     )
                 }
                 BasicTextField(
@@ -755,7 +761,7 @@ private fun CoverAppsPage() {
                     onValueChange = { query = it },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = MonolithDesign.cardInk(isDark),
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     modifier = Modifier.fillMaxWidth(),
@@ -774,14 +780,17 @@ private fun CoverAppsPage() {
                 item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(4) }) {
                     Text(
                         text = "WORKSPACE",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = OrbMonoFontFamily),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = OrbMonoFontFamily,
+                            fontWeight = FontWeight.Medium,
+                        ),
                         letterSpacing = 1.sp,
-                        color = stone,
+                        color = wallEyebrow,
                         modifier = Modifier.padding(start = 4.dp, top = 2.dp),
                     )
                 }
                 items(curatedApps, key = { "cur_${it.pkg}" }) { app ->
-                    CoverAppTile(app = app, context = context)
+                    CoverAppTile(app = app, labelColor = wallInk, context = context)
                 }
                 if (otherApps.isNotEmpty()) {
                     item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(4) }) {
@@ -792,20 +801,23 @@ private fun CoverAppsPage() {
                             HorizontalDivider(thickness = 1.dp, color = rule)
                             Text(
                                 text = "ALL APPS",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = OrbMonoFontFamily),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = OrbMonoFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                ),
                                 letterSpacing = 1.sp,
-                                color = stone,
+                                color = wallEyebrow,
                                 modifier = Modifier.padding(start = 4.dp),
                             )
                         }
                     }
                     items(otherApps, key = { it.pkg }) { app ->
-                        CoverAppTile(app = app, context = context)
+                        CoverAppTile(app = app, labelColor = wallInk, context = context)
                     }
                 }
             } else {
                 items(filtered, key = { it.pkg }) { app ->
-                    CoverAppTile(app = app, context = context)
+                    CoverAppTile(app = app, labelColor = wallInk, context = context)
                 }
             }
         }
@@ -813,7 +825,7 @@ private fun CoverAppsPage() {
 }
 
 @Composable
-private fun CoverAppTile(app: CoverAppEntry, context: android.content.Context) {
+private fun CoverAppTile(app: CoverAppEntry, labelColor: Color, context: android.content.Context) {
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(14.dp))
@@ -837,8 +849,10 @@ private fun CoverAppTile(app: CoverAppEntry, context: android.content.Context) {
         )
         Text(
             text = app.label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.Medium,
+            ),
+            color = labelColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -855,8 +869,12 @@ private fun CoverNotificationsSheet(
 ) {
     val context = LocalContext.current
     val isDark = LocalDarkTheme.current
-    val stone = MonolithDesign.editorialStone(isDark)
-    val paperSurface = MonolithDesign.editorialSurface(isDark, alpha = 0.58f)
+    val wallInk = MonolithDesign.wallpaperInk(isDark)
+    val wallEyebrow = MonolithDesign.wallpaperEyebrow(isDark)
+    val cardInk = MonolithDesign.cardInk(isDark)
+    val cardMeta = MonolithDesign.cardSecondary(isDark)
+    val paperAlpha = if (isDark) 0.64f else 0.72f
+    val paperSurface = MonolithDesign.editorialSurface(isDark, alpha = paperAlpha)
     val pm = context.packageManager
     val hasClearable = remember(notifications) { notifications.any { it.isClearable } }
 
@@ -877,22 +895,23 @@ private fun CoverNotificationsSheet(
                     text = if (notifications.isEmpty()) "ALL CAUGHT UP" else "${notifications.size} UNREAD",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = OrbMonoFontFamily,
+                        fontWeight = FontWeight.Medium,
                         fontFeatureSettings = "tnum",
                     ),
                     letterSpacing = 1.sp,
-                    color = stone,
+                    color = wallEyebrow,
                 )
                 Text(
                     text = "Notifications",
                     style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = wallInk,
                 )
             }
             if (hasClearable) {
                 Text(
                     text = "Clear all",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = stone,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = wallEyebrow,
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onClearAll)
@@ -904,14 +923,14 @@ private fun CoverNotificationsSheet(
         if (notifications.isEmpty()) {
             LauncherCard(
                 modifier = Modifier.fillMaxWidth(),
-                backgroundOpacity = 0.56f,
+                backgroundOpacity = paperAlpha,
                 color = paperSurface,
                 shape = RoundedCornerShape(18.dp),
             ) {
                 Text(
                     text = "No active notifications",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = stone,
+                    color = cardMeta,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
                 )
             }
@@ -959,7 +978,7 @@ private fun CoverNotificationsSheet(
                                 }
                                 onOpened()
                             },
-                        backgroundOpacity = 0.58f,
+                        backgroundOpacity = paperAlpha,
                         color = paperSurface,
                         shape = RoundedCornerShape(18.dp),
                     ) {
@@ -992,9 +1011,10 @@ private fun CoverNotificationsSheet(
                                         text = appLabel.uppercase(Locale.getDefault()),
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontFamily = OrbMonoFontFamily,
+                                            fontWeight = FontWeight.Medium,
                                         ),
                                         letterSpacing = 0.6.sp,
-                                        color = stone,
+                                        color = cardMeta,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
@@ -1005,7 +1025,7 @@ private fun CoverNotificationsSheet(
                                             fontFamily = OrbMonoFontFamily,
                                             fontFeatureSettings = "tnum",
                                         ),
-                                        color = stone,
+                                        color = cardMeta,
                                     )
                                 }
                                 n.title?.let { title ->
@@ -1013,7 +1033,7 @@ private fun CoverNotificationsSheet(
                                         text = title,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        color = cardInk,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1022,7 +1042,7 @@ private fun CoverNotificationsSheet(
                                     Text(
                                         text = body,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = cardMeta,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1032,7 +1052,7 @@ private fun CoverNotificationsSheet(
                                 Text(
                                     text = "×",
                                     fontSize = 18.sp,
-                                    color = stone.copy(alpha = 0.75f),
+                                    color = cardMeta.copy(alpha = 0.85f),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable { onDismissOne(n) }
