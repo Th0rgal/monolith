@@ -9,6 +9,9 @@ import android.os.BatteryManager
 import android.provider.CalendarContract
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,9 +46,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +99,8 @@ internal object FeedComponent : ScaffoldComponent() {
     ) {
         val context = LocalContext.current
         val isDark = LocalDarkTheme.current
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
 
         val prefs = remember { context.getSharedPreferences("starship_today", Context.MODE_PRIVATE) }
         var scratchNote by remember { mutableStateOf(prefs.getString("scratch_note", "").orEmpty()) }
@@ -124,6 +134,27 @@ internal object FeedComponent : ScaffoldComponent() {
             modifier = modifier
                 .fillMaxSize()
                 .padding(insets)
+                .pointerInput(focusManager, keyboardController) {
+                    var lastTapMs = 0L
+                    var lastTapPos = Offset.Zero
+                    val maxDistPx = 56.dp.toPx()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val up = waitForUpOrCancellation(pass = PointerEventPass.Initial)
+                        if (up != null) {
+                            val now = System.currentTimeMillis()
+                            val dist = (up.position - lastTapPos).getDistance()
+                            if (now - lastTapMs <= 340L && dist <= maxDistPx) {
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                lastTapMs = 0L
+                            } else {
+                                lastTapMs = now
+                                lastTapPos = up.position
+                            }
+                        }
+                    }
+                }
         ) {
             val isWide = maxWidth > maxHeight || maxWidth >= 600.dp
             if (isWide) {
