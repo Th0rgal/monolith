@@ -161,26 +161,26 @@ fun ClockWidget(
 
             if (isLandscapeTwoCol) {
                 // Landscape / foldable horizontal layout:
-                // Left: clock + date/battery aligned left. Right: compact square app grid.
+                // Left half: clock + date/battery centered in the left half.
+                // Right half: compact square app grid centered in the right half.
                 Row(
                     modifier = modifier
                         .fillMaxSize()
-                        .padding(horizontal = 28.dp, vertical = 12.dp),
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .padding(end = 24.dp),
-                        contentAlignment = Alignment.CenterStart,
+                            .weight(0.5f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.Center,
                     ) {
                         CompositionLocalProvider(
                             LocalContentColor provides contentColor
                         ) {
                             Column(
-                                horizontalAlignment = Alignment.Start,
+                                horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Box(
                                     modifier = Modifier.clickable(
@@ -206,8 +206,10 @@ fun ClockWidget(
                     }
 
                     Box(
-                        modifier = Modifier.fillMaxHeight(),
-                        contentAlignment = Alignment.CenterEnd,
+                        modifier = Modifier
+                            .weight(0.5f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.Center,
                     ) {
                         dockProvider?.Component(true)
                     }

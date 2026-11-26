@@ -2,7 +2,10 @@ package de.mm20.launcher2.ui.launcher.widgets.clock.parts
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.AdaptiveIconDrawable
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import kotlin.math.ceil
 import kotlin.math.sqrt
 import androidx.compose.runtime.Composable
@@ -24,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -126,20 +131,53 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
                 }
             }
         } else {
-            // Default curated 5-app iOS/Orb frosted dock before custom favorites are pinned
+            // Default curated 5-app iOS/Orb frosted dock with theme-adaptive icon tiles
+            val iconTileBg = MaterialTheme.colorScheme.surfaceContainerHigh
+            val iconTileBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+            val iconFgTint = MaterialTheme.colorScheme.onSurface
             val defaultApps = remember(context) {
                 val pm = context.packageManager
                 DEFAULT_STARSHIP_DOCK_PACKAGES.mapNotNull { pkg ->
                     val intent = pm.getLaunchIntentForPackage(pkg) ?: return@mapNotNull null
-                    val iconBmp = try {
-                        pm.getApplicationIcon(pkg).toBitmap(144, 144).asImageBitmap()
+                    val raw = try {
+                        pm.getApplicationIcon(pkg)
                     } catch (_: Throwable) {
                         null
                     } ?: return@mapNotNull null
-                    Triple(pkg, intent, iconBmp)
+                    val adaptive = raw as? AdaptiveIconDrawable
+                    val mono = adaptive?.monochrome
+                    val (bmp, isMono) = when {
+                        mono != null -> mono.toBitmap(144, 144).asImageBitmap() to true
+                        adaptive?.foreground != null -> adaptive.foreground.toBitmap(144, 144).asImageBitmap() to false
+                        else -> raw.toBitmap(144, 144).asImageBitmap() to false
+                    }
+                    Triple(pkg, intent, bmp to isMono)
                 }
             }
             if (defaultApps.isEmpty()) return
+
+            @Composable
+            fun ThemedDockIcon(pkg: String, intent: Intent, bmp: androidx.compose.ui.graphics.ImageBitmap, isMono: Boolean, tileDp: Int) {
+                Box(
+                    modifier = Modifier
+                        .size(tileDp.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(iconTileBg)
+                        .border(1.dp, iconTileBorder, RoundedCornerShape(14.dp))
+                        .clickable {
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = pkg,
+                        colorFilter = if (isMono) ColorFilter.tint(iconFgTint) else null,
+                        modifier = Modifier.size((tileDp - 8).dp),
+                    )
+                }
+            }
 
             if (compactLayout) {
                 // Landscape right-side square frosted app pad (3x2 / 2x3 balanced grid)
@@ -159,23 +197,8 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                rowApps.forEach { (pkg, intent, iconBmp) ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(52.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                context.startActivity(intent)
-                                            },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Image(
-                                            bitmap = iconBmp,
-                                            contentDescription = pkg,
-                                            modifier = Modifier.size(48.dp),
-                                        )
-                                    }
+                                rowApps.forEach { (pkg, intent, pair) ->
+                                    ThemedDockIcon(pkg, intent, pair.first, pair.second, 52)
                                 }
                             }
                         }
@@ -196,23 +219,8 @@ class FavoritesPartProvider : PartProvider, KoinComponent {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        defaultApps.forEach { (pkg, intent, iconBmp) ->
-                            Box(
-                                modifier = Modifier
-                                    .size(50.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        context.startActivity(intent)
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Image(
-                                    bitmap = iconBmp,
-                                    contentDescription = pkg,
-                                    modifier = Modifier.size(46.dp),
-                                )
-                            }
+                        defaultApps.forEach { (pkg, intent, pair) ->
+                            ThemedDockIcon(pkg, intent, pair.first, pair.second, 50)
                         }
                     }
                 }
