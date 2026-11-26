@@ -4,7 +4,20 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.res.Configuration
 import android.content.res.Resources
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextClock
 import android.widget.TextView
 import de.robv.android.xposed.IXposedHookLoadPackage
@@ -24,13 +37,22 @@ import java.io.File
  *    to the large lockscreen clock (`TextClock` / `StrokeTextClock` / `AnimatableClockView`)
  *    on both Display #0 and Display #1, and syncs its Light/Dark color to `#111318` / `#F4F4F5`
  *    so the lockscreen matches Monolith Home seamlessly.
+ * 3. `com.android.systemui`: Simplifies status bar icons:
+ *    - Compact horizontal pill battery with percentage (`100` / `84`) knocked out inside the icon
+ *      (hides separate `%` text view to save space).
+ *    - Nests `4G+`/`5G` mobile type crisply inside the top-left of the signal triangle instead of
+ *      gray to the left of it.
  */
 class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         when (lpparam.packageName) {
             "android", "system" -> hookSystemServer(lpparam)
-            "com.android.systemui", "com.motorola.clockface" -> hookLockscreenClock(lpparam)
+            "com.android.systemui" -> {
+                hookLockscreenClock(lpparam)
+                hookStatusBarIcons(lpparam)
+            }
+            "com.motorola.clockface" -> hookLockscreenClock(lpparam)
         }
     }
 
@@ -160,6 +182,277 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
             XposedBridge.log("MonolithSecondaryHomeHook: lockscreen clock hook error in ${lpparam.packageName}")
             XposedBridge.log(t)
         }
+    }
+
+    private fun hookStatusBarIcons(lpparam: XC_LoadPackage.LoadPackageParam) {
+        // A. Compact horizontal pill battery with percentage inside (no separate % TextView)
+        try {
+            val batteryCls = XposedHelpers.findClass(
+                "com.android.systemui.battery.BatteryMeterView",
+                lpparam.classLoader,
+            )
+            val batteryHook = object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val view = param.thisObject as? ViewGroup ?: return
+                    applyPillBattery(view)
+                }
+            }
+            for (method in listOf(
+                "onAttachedToWindow",
+                "onBatteryLevelChanged",
+                "updatePercentView",
+                "updateShowPercent",
+                "updateColors",
+                "onDarkChanged",
+            )) {
+                try {
+                    XposedBridge.hookAllMethods(batteryCls, method, batteryHook)
+                } catch (_: Throwable) {
+                }
+            }
+            XposedBridge.log("MonolithSecondaryHomeHook: hooked BatteryMeterView -> PillBatteryDrawable")
+        } catch (t: Throwable) {
+            XposedBridge.log("MonolithSecondaryHomeHook: BatteryMeterView hook error")
+            XposedBridge.log(t)
+        }
+
+        // B. Nest 4G+/5G mobile_type crisply inside the top-left of mobile_signal (not gray to its left)
+        try {
+            val mobileCls = XposedHelpers.findClass(
+                "com.android.systemui.statusbar.pipeline.mobile.ui.view.ModernStatusBarMobileView",
+                lpparam.classLoader,
+            )
+            val mobileHook = object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val view = param.thisObject as? ViewGroup ?: return
+                    applyCompactMobileView(view)
+                }
+            }
+            for (method in listOf("onLayout", "onAttachedToWindow", "onDarkChanged")) {
+                try {
+                    XposedBridge.hookAllMethods(mobileCls, method, mobileHook)
+                } catch (_: Throwable) {
+                }
+            }
+            XposedBridge.log("MonolithSecondaryHomeHook: hooked ModernStatusBarMobileView -> compact nested type")
+        } catch (t: Throwable) {
+            XposedBridge.log("MonolithSecondaryHomeHook: ModernStatusBarMobileView hook error")
+            XposedBridge.log(t)
+        }
+    }
+
+    private fun applyPillBattery(view: ViewGroup) {
+        try {
+            // Hide separate percentage TextView (100% now lives inside the pill icon)
+            for (i in 0 until view.childCount) {
+                val child = view.getChildAt(i)
+                if (child is TextView) {
+                    if (child.visibility != View.GONE) {
+                        child.visibility = View.GONE
+                    }
+                }
+            }
+
+            var iconView: ImageView? = null
+            try {
+                iconView = XposedHelpers.getObjectField(view, "mBatteryIconView") as? ImageView
+            } catch (_: Throwable) {
+            }
+            if (iconView == null) {
+                for (i in 0 until view.childCount) {
+                    val child = view.getChildAt(i)
+                    if (child is ImageView) {
+                        iconView = child
+                        break
+                    }
+                }
+            }
+            val iv = iconView ?: return
+
+            val level = try {
+                XposedHelpers.getIntField(view, "mLevel").coerceIn(0, 100)
+            } catch (_: Throwable) {
+                100
+            }
+            val pluggedIn = try {
+                XposedHelpers.getBooleanField(view, "mPluggedIn")
+            } catch (_: Throwable) {
+                false
+            }
+            var fgColor = try {
+                XposedHelpers.getIntField(view, "mTextColor")
+            } catch (_: Throwable) {
+                Color.WHITE
+            }
+            if (fgColor == 0) fgColor = Color.WHITE
+
+            val density = view.resources.displayMetrics.density
+            val targetW = (27f * density + 0.5f).toInt()
+            val targetH = (13.5f * density + 0.5f).toInt()
+            val lp = iv.layoutParams
+            if (lp != null && (lp.width != targetW || lp.height != targetH)) {
+                lp.width = targetW
+                lp.height = targetH
+                iv.layoutParams = lp
+            }
+            iv.scaleType = ImageView.ScaleType.FIT_CENTER
+
+            val existing = iv.drawable as? PillBatteryDrawable
+            if (existing != null) {
+                existing.update(level, pluggedIn, fgColor)
+            } else {
+                val pill = PillBatteryDrawable(density).apply {
+                    update(level, pluggedIn, fgColor)
+                }
+                iv.setImageDrawable(pill)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun applyCompactMobileView(root: ViewGroup) {
+        try {
+            val res = root.resources
+            val pkg = root.context.packageName
+            val typeId = res.getIdentifier("mobile_type", "id", pkg)
+            val signalId = res.getIdentifier("mobile_signal", "id", pkg)
+            if (typeId == 0 || signalId == 0) return
+
+            val typeView = root.findViewById<ImageView>(typeId) ?: return
+            val signalView = root.findViewById<ImageView>(signalId) ?: return
+            val density = res.displayMetrics.density
+
+            // Match full crisp tint of the signal icon (remove gray/dimmed look)
+            typeView.alpha = 1.0f
+            val signalTint = signalView.imageTintList
+            if (signalTint != null && typeView.imageTintList != signalTint) {
+                typeView.imageTintList = signalTint
+            }
+
+            if (typeView.visibility == View.VISIBLE) {
+                root.clipChildren = false
+                root.clipToPadding = false
+                (typeView.parent as? ViewGroup)?.let { p ->
+                    p.clipChildren = false
+                    p.clipToPadding = false
+                }
+                typeView.pivotX = 0f
+                typeView.pivotY = 0f
+                typeView.scaleX = 0.62f
+                typeView.scaleY = 0.62f
+                typeView.translationY = -1.5f * density
+                typeView.translationX = 2f * density
+
+                val lp = typeView.layoutParams as? ViewGroup.MarginLayoutParams
+                val overlap = (-14f * density).toInt()
+                if (lp != null && lp.marginEnd != overlap) {
+                    lp.marginEnd = overlap
+                    typeView.layoutParams = lp
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private class PillBatteryDrawable(private val density: Float) : Drawable() {
+        private var level: Int = 100
+        private var pluggedIn: Boolean = false
+        private var fgColor: Int = Color.WHITE
+
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+        }
+        private val knockoutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+        }
+        private val bodyRect = RectF()
+        private val capRect = RectF()
+
+        fun update(level: Int, pluggedIn: Boolean, fgColor: Int) {
+            if (this.level == level && this.pluggedIn == pluggedIn && this.fgColor == fgColor) return
+            this.level = level
+            this.pluggedIn = pluggedIn
+            this.fgColor = fgColor
+            invalidateSelf()
+        }
+
+        override fun getIntrinsicWidth(): Int = (27f * density + 0.5f).toInt()
+        override fun getIntrinsicHeight(): Int = (13.5f * density + 0.5f).toInt()
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            if (b.width() <= 0 || b.height() <= 0) return
+
+            val capW = 1.6f * density
+            val capGap = 1.0f * density
+            val bodyRight = b.right - capW - capGap
+            bodyRect.set(b.left.toFloat(), b.top.toFloat(), bodyRight, b.bottom.toFloat())
+            val radius = 3.5f * density
+
+            val baseRgb = fgColor and 0x00FFFFFF
+            val isLow = !pluggedIn && level <= 15
+            val solidColor = if (isLow) 0xFFEF4444.toInt() else (0xFF000000.toInt() or baseRgb)
+
+            // 1. Translucent rounded capsule background + positive terminal cap
+            trackPaint.color = (0x55000000) or baseRgb
+            canvas.drawRoundRect(bodyRect, radius, radius, trackPaint)
+
+            val capH = bodyRect.height() * 0.36f
+            val capTop = bodyRect.centerY() - capH / 2f
+            capRect.set(bodyRight + capGap, capTop, b.right.toFloat(), capTop + capH)
+            canvas.drawRoundRect(capRect, capW, capW, trackPaint)
+
+            // 2. Centered bold tabular percentage text (base layer for unfilled area)
+            val label = level.toString()
+            val textSize = bodyRect.height() * (if (level >= 100) 0.66f else 0.72f)
+            textPaint.textSize = textSize
+            textPaint.color = solidColor
+            knockoutPaint.textSize = textSize
+
+            val fm = textPaint.fontMetrics
+            val textX = bodyRect.centerX()
+            val textY = bodyRect.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(label, textX, textY, textPaint)
+
+            // 3. Solid fill bar clipped to charge level with crisp knockout digits inside
+            val fillWidth = bodyRect.width() * (level / 100f)
+            if (fillWidth > 0.5f) {
+                val saved = canvas.saveLayer(bodyRect, null)
+                val clipSaved = canvas.save()
+                canvas.clipRect(bodyRect.left, bodyRect.top, bodyRect.left + fillWidth, bodyRect.bottom)
+                fillPaint.color = solidColor
+                canvas.drawRoundRect(bodyRect, radius, radius, fillPaint)
+                canvas.restoreToCount(clipSaved)
+                canvas.drawText(label, textX, textY, knockoutPaint)
+                canvas.restoreToCount(saved)
+            }
+        }
+
+        override fun setAlpha(alpha: Int) {
+            trackPaint.alpha = alpha
+            fillPaint.alpha = alpha
+            textPaint.alpha = alpha
+            invalidateSelf()
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            fillPaint.colorFilter = colorFilter
+            invalidateSelf()
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
     private fun loadMichelangelus(): Typeface? {

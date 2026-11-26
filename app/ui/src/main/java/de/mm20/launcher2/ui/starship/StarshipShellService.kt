@@ -381,7 +381,7 @@ class StarshipShellService : Service() {
         try {
             val caps = cm.getNetworkCapabilities(cm.activeNetwork)
             val onWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-            val base = "nfc,ims,alarm_clock,bluetooth,volume,mute,headset,rotate,data_saver,managed_profile"
+            val base = "nfc,ims,alarm_clock,bluetooth,volume,mute,headset,rotate,data_saver,managed_profile,zen"
             val value = if (onWifi) "$base,mobile" else base
             Settings.Secure.putString(contentResolver, "icon_blacklist", value)
         } catch (_: Throwable) {
