@@ -28,7 +28,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -50,7 +49,6 @@ import de.mm20.launcher2.ui.component.LauncherCard
 import de.mm20.launcher2.ui.ktx.toIntOffset
 import de.mm20.launcher2.ui.launcher.scaffold.LauncherScaffoldState
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
-import de.mm20.launcher2.ui.starship.StarshipLiveState
 import de.mm20.launcher2.ui.starship.StarshipShellService
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -59,7 +57,7 @@ import kotlinx.coroutines.delay
 
 /**
  * Replaces the stock Google Discover / News left-swipe feed with a calm,
- * frosted-glass "Orb Today" operational panel tailored to Thomas's daily workflow.
+ * frosted-glass Paloma operational panel tailored to Thomas's daily workflow.
  */
 internal object FeedComponent : ScaffoldComponent() {
 
@@ -74,7 +72,6 @@ internal object FeedComponent : ScaffoldComponent() {
     ) {
         val context = LocalContext.current
         val isDark = LocalDarkTheme.current
-        val media by StarshipLiveState.media.collectAsState()
 
         val prefs = remember { context.getSharedPreferences("starship_today", Context.MODE_PRIVATE) }
         var scratchNote by remember { mutableStateOf(prefs.getString("scratch_note", "").orEmpty()) }
@@ -110,156 +107,49 @@ internal object FeedComponent : ScaffoldComponent() {
             val isWide = maxWidth > maxHeight || maxWidth >= 600.dp
             if (isWide) {
                 // Two-column horizontal / foldable layout:
-                // Left: Date, Paloma title, battery, media & Quick Note. Right: All clickable controls.
+                // Left: Date, Paloma title, status pill & Quick Note.
+                // Right: Clickable actions & assistants.
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 24.dp, vertical = 18.dp),
+                        .padding(horizontal = 24.dp, vertical = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
                     Column(
                         modifier = Modifier
                             .weight(0.44f)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Column {
-                            Text(
-                                text = dateHeader,
-                                style = MaterialTheme.typography.labelSmall,
-                                letterSpacing = 0.8.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = "Paloma",
-                                style = MaterialTheme.typography.displaySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                        LauncherCard(
-                            backgroundOpacity = 0.42f,
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(green),
-                                )
-                                Text(
-                                    text = "$timeText · $batteryPct%",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
-                        Text(
-                            text = "QUICK NOTE",
-                            style = MaterialTheme.typography.labelSmall,
-                            letterSpacing = 0.8.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        PalomaHeader(
+                            dateHeader = dateHeader,
+                            timeText = timeText,
+                            batteryPct = batteryPct,
+                            dotColor = green,
+                            compactStatusBelow = true,
                         )
-                        LauncherCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            backgroundOpacity = 0.48f,
-                            shape = RoundedCornerShape(16.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                            ) {
-                                if (scratchNote.isEmpty()) {
-                                    Text(
-                                        text = "Jot a quick thought or agent prompt…",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                    )
-                                }
-                                BasicTextField(
-                                    value = scratchNote,
-                                    onValueChange = {
-                                        scratchNote = it
-                                        prefs.edit().putString("scratch_note", it).apply()
-                                    },
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    ),
-                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(84.dp),
-                                )
-                            }
-                        }
+                        QuickNoteCard(
+                            value = scratchNote,
+                            minHeightDp = 96,
+                            onValueChange = {
+                                scratchNote = it
+                                prefs.edit().putString("scratch_note", it).apply()
+                            },
+                        )
                     }
 
                     Column(
                         modifier = Modifier
                             .weight(0.56f)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        OrbTodayCard(
-                            title = "Ask Paloma",
-                            subtitle = "Voice assistant & phone control inside Dynamic Island",
-                            dotColor = blue,
-                            onClick = {
-                                context.startForegroundService(
-                                    Intent(context, StarshipShellService::class.java).apply {
-                                        action = StarshipShellService.ACTION_VOICE_AGENT
-                                    }
-                                )
-                            },
+                        PalomaActionsSection(
+                            context = context,
+                            blue = blue,
+                            red = red,
+                            green = green,
                         )
-                        OrbTodayCard(
-                            title = "Scribe",
-                            subtitle = "Voice capture, transcription & live translation",
-                            dotColor = red,
-                            onClick = { launchPackage(context, "com.th0rgal.orbvoice") },
-                        )
-                        OrbTodayCard(
-                            title = "SideSystem",
-                            subtitle = "NixOS + Hyprland pocket workstation",
-                            dotColor = green,
-                            onClick = { launchPackage(context, "com.th0rgal.sidesystem") },
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            QuickPill("ChatGPT", Modifier.weight(1f)) { launchPackage(context, "com.openai.chatgpt") }
-                            QuickPill("Gemini", Modifier.weight(1f)) { launchPackage(context, "com.google.android.apps.bard") }
-                            QuickPill("Google", Modifier.weight(1f)) { launchPackage(context, "com.android.chrome") }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            QuickPill("Spotify", Modifier.weight(1f)) { launchPackage(context, "com.spotify.music") }
-                            QuickPill("YouTube", Modifier.weight(1f)) { launchPackage(context, "com.google.android.youtube") }
-                            QuickPill("X", Modifier.weight(1f)) { launchPackage(context, "com.twitter.android") }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            QuickPill("Fonts & Theme", Modifier.weight(1f)) {
-                                launchPackage(context, "com.motorola.personalize")
-                            }
-                            QuickPill("Sync Wallpaper", Modifier.weight(1f)) {
-                                context.startForegroundService(
-                                    Intent(context, StarshipShellService::class.java).apply {
-                                        action = StarshipShellService.ACTION_SYNC_WALLPAPER
-                                    }
-                                )
-                            }
-                        }
                     }
                 }
             } else {
@@ -267,230 +157,239 @@ internal object FeedComponent : ScaffoldComponent() {
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(horizontal = 20.dp, vertical = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text(
-                        text = dateHeader,
-                        style = MaterialTheme.typography.labelSmall,
-                        letterSpacing = 0.8.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    PalomaHeader(
+                        dateHeader = dateHeader,
+                        timeText = timeText,
+                        batteryPct = batteryPct,
+                        dotColor = green,
+                        compactStatusBelow = false,
                     )
-                    Text(
-                        text = "Paloma",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
+
+                    PalomaActionsSection(
+                        context = context,
+                        blue = blue,
+                        red = red,
+                        green = green,
                     )
-                }
-                LauncherCard(
-                    backgroundOpacity = 0.42f,
-                    shape = RoundedCornerShape(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(green),
-                        )
-                        Text(
-                            text = "$timeText · $batteryPct%",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
 
-            // Live Spotify / Media card when active
-            media?.let { m ->
-                LauncherCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { launchPackage(context, "com.spotify.music") },
-                    backgroundOpacity = 0.50f,
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(blue),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = m.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (m.artist.isNotEmpty()) {
-                                Text(
-                                    text = m.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        Text(
-                            text = "⏸",
-                            fontSize = 18.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.clickable { m.controller?.transportControls?.pause() },
-                        )
-                        Text(
-                            text = "⏭",
-                            fontSize = 18.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.clickable { m.controller?.transportControls?.skipToNext() },
-                        )
-                    }
-                }
-            }
-
-            // Core personal apps
-            OrbTodayCard(
-                title = "Ask Paloma",
-                subtitle = "Voice assistant & phone control inside Dynamic Island",
-                dotColor = blue,
-                onClick = {
-                    context.startForegroundService(
-                        Intent(context, StarshipShellService::class.java).apply {
-                            action = StarshipShellService.ACTION_VOICE_AGENT
-                        }
-                    )
-                },
-            )
-
-            OrbTodayCard(
-                title = "Scribe",
-                subtitle = "Voice capture, transcription & live translation",
-                dotColor = red,
-                onClick = { launchPackage(context, "com.th0rgal.orbvoice") },
-            )
-
-            OrbTodayCard(
-                title = "SideSystem",
-                subtitle = "NixOS + Hyprland pocket workstation",
-                dotColor = green,
-                onClick = { launchPackage(context, "com.th0rgal.sidesystem") },
-            )
-
-            // AI & Media quick strip
-            Text(
-                text = "ASSISTANTS & MEDIA",
-                style = MaterialTheme.typography.labelSmall,
-                letterSpacing = 0.8.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                QuickPill("ChatGPT", Modifier.weight(1f)) { launchPackage(context, "com.openai.chatgpt") }
-                QuickPill("Gemini", Modifier.weight(1f)) { launchPackage(context, "com.google.android.apps.bard") }
-                QuickPill("Google", Modifier.weight(1f)) { launchPackage(context, "com.android.chrome") }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                QuickPill("Spotify", Modifier.weight(1f)) { launchPackage(context, "com.spotify.music") }
-                QuickPill("YouTube", Modifier.weight(1f)) { launchPackage(context, "com.google.android.youtube") }
-                QuickPill("X", Modifier.weight(1f)) { launchPackage(context, "com.twitter.android") }
-            }
-
-            // Inline Quick Scratchpad Note
-            Text(
-                text = "QUICK NOTE",
-                style = MaterialTheme.typography.labelSmall,
-                letterSpacing = 0.8.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-            LauncherCard(
-                modifier = Modifier.fillMaxWidth(),
-                backgroundOpacity = 0.48f,
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                ) {
-                    if (scratchNote.isEmpty()) {
-                        Text(
-                            text = "Jot a quick thought or agent prompt…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        )
-                    }
-                    BasicTextField(
+                    QuickNoteCard(
                         value = scratchNote,
+                        minHeightDp = 76,
                         onValueChange = {
                             scratchNote = it
                             prefs.edit().putString("scratch_note", it).apply()
                         },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(72.dp),
                     )
-                }
-            }
 
-            // System shortcuts
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                QuickPill("Fonts & Theme", Modifier.weight(1f)) {
-                    launchPackage(context, "com.motorola.personalize")
-                }
-                QuickPill("Sync Wallpaper", Modifier.weight(1f)) {
-                    context.startForegroundService(
-                        Intent(context, StarshipShellService::class.java).apply {
-                            action = StarshipShellService.ACTION_SYNC_WALLPAPER
-                        }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
             }
         }
     }
 
     @Composable
-    private fun OrbTodayCard(
+    private fun PalomaHeader(
+        dateHeader: String,
+        timeText: String,
+        batteryPct: Int,
+        dotColor: Color,
+        compactStatusBelow: Boolean,
+    ) {
+        if (compactStatusBelow) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = dateHeader,
+                        style = MaterialTheme.typography.labelSmall,
+                        letterSpacing = 0.9.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Paloma",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                StatusChip(timeText = timeText, batteryPct = batteryPct, dotColor = dotColor)
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = dateHeader,
+                        style = MaterialTheme.typography.labelSmall,
+                        letterSpacing = 0.9.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Paloma",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                StatusChip(timeText = timeText, batteryPct = batteryPct, dotColor = dotColor)
+            }
+        }
+    }
+
+    @Composable
+    private fun StatusChip(timeText: String, batteryPct: Int, dotColor: Color) {
+        LauncherCard(
+            backgroundOpacity = 0.42f,
+            shape = RoundedCornerShape(999.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+                Text(
+                    text = "$timeText · $batteryPct%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun PalomaActionsSection(
+        context: Context,
+        blue: Color,
+        red: Color,
+        green: Color,
+    ) {
+        // Primary assistant action
+        PalomaActionCard(
+            title = "Ask Paloma",
+            subtitle = "Voice assistant & phone control",
+            dotColor = blue,
+            onClick = {
+                context.startForegroundService(
+                    Intent(context, StarshipShellService::class.java).apply {
+                        action = StarshipShellService.ACTION_VOICE_AGENT
+                    }
+                )
+            },
+        )
+
+        // Compact 2-column core workstation tools
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CompactToolCard(
+                title = "Scribe",
+                subtitle = "Voice & notes",
+                dotColor = red,
+                modifier = Modifier.weight(1f),
+                onClick = { launchPackage(context, "com.th0rgal.orbvoice") },
+            )
+            CompactToolCard(
+                title = "SideSystem",
+                subtitle = "NixOS desktop",
+                dotColor = green,
+                modifier = Modifier.weight(1f),
+                onClick = { launchPackage(context, "com.th0rgal.sidesystem") },
+            )
+        }
+
+        // Assistants quick strip
+        Text(
+            text = "ASSISTANTS",
+            style = MaterialTheme.typography.labelSmall,
+            letterSpacing = 0.9.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            QuickPill("ChatGPT", Modifier.weight(1f)) { launchPackage(context, "com.openai.chatgpt") }
+            QuickPill("Gemini", Modifier.weight(1f)) { launchPackage(context, "com.google.android.apps.bard") }
+            QuickPill("Browser", Modifier.weight(1f)) { launchPackage(context, "com.android.chrome") }
+        }
+
+        // Subtle system utilities
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            QuickPill("Theme", Modifier.weight(1f)) {
+                launchPackage(context, "com.motorola.personalize")
+            }
+            QuickPill("Sync Wallpaper", Modifier.weight(1f)) {
+                context.startForegroundService(
+                    Intent(context, StarshipShellService::class.java).apply {
+                        action = StarshipShellService.ACTION_SYNC_WALLPAPER
+                    }
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun QuickNoteCard(
+        value: String,
+        minHeightDp: Int,
+        onValueChange: (String) -> Unit,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "QUICK NOTE",
+                style = MaterialTheme.typography.labelSmall,
+                letterSpacing = 0.9.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LauncherCard(
+                modifier = Modifier.fillMaxWidth(),
+                backgroundOpacity = 0.44f,
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    if (value.isEmpty()) {
+                        Text(
+                            text = "Jot a quick thought or prompt…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        )
+                    }
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(minHeightDp.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun PalomaActionCard(
         title: String,
         subtitle: String,
         dotColor: Color,
@@ -523,13 +422,68 @@ internal object FeedComponent : ScaffoldComponent() {
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun CompactToolCard(
+        title: String,
+        subtitle: String,
+        dotColor: Color,
+        modifier: Modifier = Modifier,
+        onClick: () -> Unit,
+    ) {
+        LauncherCard(
+            modifier = modifier
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onClick),
+            backgroundOpacity = 0.44f,
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -538,10 +492,10 @@ internal object FeedComponent : ScaffoldComponent() {
     private fun QuickPill(label: String, modifier: Modifier, onClick: () -> Unit) {
         LauncherCard(
             modifier = modifier
-                .height(40.dp)
+                .height(38.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .clickable(onClick = onClick),
-            backgroundOpacity = 0.44f,
+            backgroundOpacity = 0.40f,
             shape = RoundedCornerShape(12.dp),
         ) {
             Box(
@@ -554,6 +508,7 @@ internal object FeedComponent : ScaffoldComponent() {
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
+                    softWrap = false,
                 )
             }
         }

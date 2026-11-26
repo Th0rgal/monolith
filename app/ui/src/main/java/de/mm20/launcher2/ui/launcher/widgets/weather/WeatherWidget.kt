@@ -43,6 +43,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -197,44 +198,43 @@ fun WeatherWidget(widget: WeatherWidget) {
             val selectedDayForecast by viewModel.currentDailyForecast
             val currentDayForecasts by viewModel.currentDayForecasts
 
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = MaterialTheme.transparency.surface),
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+            )
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 8.dp, bottom = 8.dp, end = 8.dp),
-                shape = MaterialTheme.shapes.small,
+                    .padding(horizontal = 4.dp, vertical = 10.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
-                ) {
-                    AnimatedContent(
-                        currentDayForecasts to forecast,
-                        contentKey = { it.first },
-                        transitionSpec = {
-                            fadeIn() togetherWith fadeOut()
-                        }
-                    ) { (fcs, fc) ->
-                        WeatherTimeSelector(
-                            forecasts = fcs,
-                            selectedForecast = fc,
-                            measurementSystem = measurementSystem,
-                            timeFormat = timeFormat,
-                            onTimeSelected = {
-                                viewModel.selectForecast(it)
-                            },
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
+                AnimatedContent(
+                    currentDayForecasts to forecast,
+                    contentKey = { it.first },
+                    transitionSpec = {
+                        fadeIn() togetherWith fadeOut()
                     }
-                    selectedDayForecast?.let {
-                        WeatherDaySelector(
-                            days = dailyForecasts,
-                            selectedDay = it,
-                            onDaySelected = {
-                                viewModel.selectDay(it)
-                            },
-                            measurementSystem = measurementSystem,
-                        )
-                    }
+                ) { (fcs, fc) ->
+                    WeatherTimeSelector(
+                        forecasts = fcs,
+                        selectedForecast = fc,
+                        measurementSystem = measurementSystem,
+                        timeFormat = timeFormat,
+                        onTimeSelected = {
+                            viewModel.selectForecast(it)
+                        },
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
+                selectedDayForecast?.let {
+                    WeatherDaySelector(
+                        days = dailyForecasts,
+                        selectedDay = it,
+                        onDaySelected = {
+                            viewModel.selectDay(it)
+                        },
+                        measurementSystem = measurementSystem,
+                    )
                 }
             }
         }
