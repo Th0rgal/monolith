@@ -99,7 +99,7 @@ fun StarshipPocketHome(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isLandscape = maxWidth > maxHeight
 
-        // Bottom half of the active main-screen wallpaper (continuous physical fold feel)
+        // Bottom half of the active main-screen wallpaper (raw, unfiltered continuous fold feel)
         if (wallpaperBmp != null) {
             Image(
                 bitmap = wallpaperBmp,
@@ -107,28 +107,6 @@ fun StarshipPocketHome(
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.BottomCenter,
                 modifier = Modifier.fillMaxSize(),
-            )
-            // Subtle contrast scrim so the Michelangelus clock & date stay razor-sharp
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = if (isDark) {
-                                listOf(
-                                    Color.Black.copy(alpha = 0.42f),
-                                    Color.Black.copy(alpha = 0.14f),
-                                    Color.Black.copy(alpha = 0.36f),
-                                )
-                            } else {
-                                listOf(
-                                    Color.White.copy(alpha = 0.45f),
-                                    Color.White.copy(alpha = 0.12f),
-                                    Color.White.copy(alpha = 0.30f),
-                                )
-                            }
-                        )
-                    )
             )
         } else {
             Box(
