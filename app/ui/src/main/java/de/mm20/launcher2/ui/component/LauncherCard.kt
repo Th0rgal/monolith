@@ -5,13 +5,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
+import de.mm20.launcher2.ui.starship.LocalWallpaperHazeState
 import de.mm20.launcher2.ui.theme.transparency.transparency
+import dev.chrisbanes.haze.hazeEffect
 
 @Composable
 fun LauncherCard(
@@ -53,8 +56,19 @@ fun LauncherCard(
     } else {
         null
     }
+    val wallpaperHazeState = LocalWallpaperHazeState.current
+    val frostedModifier = if (wallpaperHazeState != null && backgroundOpacity in 0.05f..0.95f) {
+        modifier
+            .clip(shape)
+            .hazeEffect(state = wallpaperHazeState) {
+                blurRadius = 22.dp
+                noiseFactor = 0.02f
+            }
+    } else {
+        modifier
+    }
     Surface(
-        modifier = modifier,
+        modifier = frostedModifier,
         shape = shape,
         content = content,
         contentColor = MaterialTheme.colorScheme.onSurface,

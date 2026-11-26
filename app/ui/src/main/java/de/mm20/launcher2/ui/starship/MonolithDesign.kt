@@ -13,8 +13,10 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import dev.chrisbanes.haze.HazeState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -25,6 +27,8 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.flowOf
 import org.koin.core.context.GlobalContext
+
+val LocalWallpaperHazeState = compositionLocalOf<HazeState?> { null }
 
 /**
  * Shared Monolith / thomas.md design tokens, live weather whisper helper,

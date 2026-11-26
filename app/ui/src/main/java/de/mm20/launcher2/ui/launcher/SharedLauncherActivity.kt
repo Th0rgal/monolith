@@ -11,9 +11,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.blur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.blur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -459,18 +463,60 @@ abstract class SharedLauncherActivity(
                                         onOpenSearch = { coverSearchOpen = true },
                                     )
                                 } else {
-                                    LauncherScaffold(
-                                        config = config,
+                                    // Live wallpaper backdrop registered as Haze source so frosted
+                                    // glass cards on Home (bottom dock bar, search bar) blur the
+                                    // exact wallpaper pixels behind them, AND full-screen blur
+                                    // engages smoothly on Search, Apps, and Today.
+                                    val wallpaperHazeState = rememberHazeState(
+                                        blurEnabled = isAtLeastApiLevel(33)
+                                    )
+                                    val homeBlurProgress by de.mm20.launcher2.ui.starship.MonolithDesign.homeBlurProgress.collectAsState()
+                                    val homeBlurRadius = (28f * homeBlurProgress.coerceIn(0f, 1f)).dp
+                                    androidx.compose.foundation.layout.Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .graphicsLayer {
-                                                scaleX =
-                                                    0.5f + enterTransitionProgress.value * 0.005f
-                                                scaleY =
-                                                    0.5f + enterTransitionProgress.value * 0.005f
-                                                alpha = enterTransitionProgress.value * 0.01f
+                                            .hazeSource(wallpaperHazeState)
+                                    ) {
+                                        androidx.compose.animation.Crossfade(
+                                            targetState = LocalDarkTheme.current,
+                                            animationSpec = androidx.compose.animation.core.tween(
+                                                durationMillis = 380,
+                                                easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                                            ),
+                                            label = "homeWallpaperCrossfade",
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) { dark ->
+                                            val bmp = remember(dark) {
+                                                de.mm20.launcher2.ui.starship.MonolithDesign.loadWallpaperBitmap(dark)
                                             }
-                                    )
+                                            if (bmp != null) {
+                                                androidx.compose.foundation.Image(
+                                                    bitmap = bmp,
+                                                    contentDescription = null,
+                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .then(if (homeBlurRadius > 0.5.dp) Modifier.blur(homeBlurRadius) else Modifier),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    CompositionLocalProvider(
+                                        de.mm20.launcher2.ui.starship.LocalWallpaperHazeState provides wallpaperHazeState
+                                    ) {
+                                        LauncherScaffold(
+                                            config = config,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer {
+                                                    scaleX =
+                                                        0.5f + enterTransitionProgress.value * 0.005f
+                                                    scaleY =
+                                                        0.5f + enterTransitionProgress.value * 0.005f
+                                                    alpha = enterTransitionProgress.value * 0.01f
+                                                }
+                                        )
+                                    }
                                 }
 
                                 // Subtle top status-bar gradient scrim so status bar time & icons
