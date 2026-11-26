@@ -42,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -201,7 +202,7 @@ fun StarshipPocketHome(
                     color = subColor,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 8.dp),
+                        .padding(top = 28.dp),
                 )
 
                 // Upper-center: Date + Big Michelangelus Clock
@@ -278,15 +279,35 @@ private fun BatteryTextLabel(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
-    Text(
-        text = if (isCharging) "⚡ $batteryPct%" else "$batteryPct%",
-        style = MaterialTheme.typography.labelMedium.copy(
-            fontWeight = FontWeight.Medium,
-            fontFeatureSettings = "tnum",
-        ),
-        color = color.copy(alpha = 0.85f),
+    val tint = color.copy(alpha = 0.85f)
+    Row(
         modifier = modifier,
-    )
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        if (isCharging) {
+            Canvas(modifier = Modifier.size(width = 8.dp, height = 11.dp)) {
+                val p = Path().apply {
+                    moveTo(size.width * 0.62f, 0f)
+                    lineTo(size.width * 0.08f, size.height * 0.56f)
+                    lineTo(size.width * 0.48f, size.height * 0.56f)
+                    lineTo(size.width * 0.36f, size.height)
+                    lineTo(size.width * 0.92f, size.height * 0.44f)
+                    lineTo(size.width * 0.52f, size.height * 0.44f)
+                    close()
+                }
+                drawPath(path = p, color = tint)
+            }
+        }
+        Text(
+            text = "$batteryPct%",
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum",
+            ),
+            color = tint,
+        )
+    }
 }
 
 @Composable
