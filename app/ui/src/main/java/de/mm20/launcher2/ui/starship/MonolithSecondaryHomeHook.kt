@@ -131,7 +131,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                                     f13DownTimeMs = System.currentTimeMillis()
                                     try {
                                         val prewarm = Intent("de.mm20.launcher2.PALOMA_PREWARM").apply {
-                                            component = ComponentName(MONOLITH_PKG, "$MONOLITH_PKG.ui.starship.StarshipShellService")
+                                            component = ComponentName(MONOLITH_PKG, STARSHIP_SERVICE_CLS)
                                         }
                                         ctx.startService(prewarm)
                                     } catch (_: Throwable) {
@@ -153,7 +153,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                                 } else {
                                     try {
                                         val voiceIntent = Intent("de.mm20.launcher2.MONOLITH_VOICE_AGENT").apply {
-                                            component = ComponentName(MONOLITH_PKG, "$MONOLITH_PKG.ui.starship.StarshipShellService")
+                                            component = ComponentName(MONOLITH_PKG, STARSHIP_SERVICE_CLS)
                                         }
                                         ctx.startForegroundService(voiceIntent)
                                     } catch (_: Throwable) {
@@ -544,6 +544,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
     companion object {
         private const val MONOLITH_PKG = "de.mm20.launcher2.debug"
         private const val MONOLITH_COVER_CLS = "de.mm20.launcher2.ui.starship.MonolithCoverActivity"
+        private const val STARSHIP_SERVICE_CLS = "de.mm20.launcher2.ui.starship.StarshipShellService"
         private const val PALOMA_CHAT_CLS = "de.mm20.launcher2.ui.starship.paloma.PalomaChatActivity"
         private const val MICHELANGELUS_PATH = "/product/fonts/Michelangelus-Regular.ttf"
     }

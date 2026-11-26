@@ -87,6 +87,8 @@ object MonolithDesign {
     private var cachedDarkWallpaper: ImageBitmap? = null
     private var cachedLightWallpaper: ImageBitmap? = null
 
+    val homeBlurProgress = kotlinx.coroutines.flow.MutableStateFlow(0f)
+
     /**
      * In-memory cached Light/Dark wallpaper bitmap so Dark <-> Light theme cross-fades
      * happen immediately with zero disk-decode stutter.

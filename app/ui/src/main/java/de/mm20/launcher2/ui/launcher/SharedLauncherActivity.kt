@@ -10,8 +10,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -457,7 +459,9 @@ abstract class SharedLauncherActivity(
                                         onOpenSearch = { coverSearchOpen = true },
                                     )
                                 } else {
-                                    // Fluid cross-fade between Light and Dark wallpapers in lockstep with UI theme
+                                    // Fluid cross-fade between Light and Dark wallpapers + live progressive blur
+                                    val homeBlurProgress by de.mm20.launcher2.ui.starship.MonolithDesign.homeBlurProgress.collectAsState()
+                                    val homeBlurRadius = (26f * homeBlurProgress.coerceIn(0f, 1f)).dp
                                     androidx.compose.animation.Crossfade(
                                         targetState = LocalDarkTheme.current,
                                         animationSpec = androidx.compose.animation.core.tween(
@@ -475,7 +479,9 @@ abstract class SharedLauncherActivity(
                                                 bitmap = bmp,
                                                 contentDescription = null,
                                                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize(),
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .then(if (homeBlurRadius > 0.5.dp) Modifier.blur(homeBlurRadius) else Modifier),
                                             )
                                         }
                                     }

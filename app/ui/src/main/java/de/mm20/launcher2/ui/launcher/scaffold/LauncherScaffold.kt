@@ -1145,7 +1145,10 @@ internal fun LauncherScaffold(
 
         if (config.wallpaperBlurRadius > 0.dp) {
             val maxRadius = config.wallpaperBlurRadius.toPixels()
-            WallpaperBlur { (maxRadius * state.currentProgress).toInt() }
+            WallpaperBlur {
+                de.mm20.launcher2.ui.starship.MonolithDesign.homeBlurProgress.value = state.currentProgress
+                (maxRadius * state.currentProgress).toInt()
+            }
         }
 
         if (!config.finishOnBack || state.currentProgress > 0) {
