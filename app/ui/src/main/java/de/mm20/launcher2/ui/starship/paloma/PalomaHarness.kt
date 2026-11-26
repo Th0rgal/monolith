@@ -1,0 +1,357 @@
+package de.mm20.launcher2.ui.starship.paloma
+
+import android.content.Context
+import de.mm20.launcher2.ui.starship.StarshipLiveState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class PalomaPhase {
+    Idle,
+    Listening,
+    Thinking,
+    Streaming,
+    ControllingPhone,
+}
+
+data class PalomaToolTrace(
+    val name: String,
+    val summary: String,
+)
+
+data class PalomaMessage(
+    val id: Long = System.nanoTime(),
+    val role: String, // "user" | "assistant"
+    val text: String,
+    val tools: List<PalomaToolTrace> = emptyList(),
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
+data class PalomaUiState(
+    val phase: PalomaPhase = PalomaPhase.Idle,
+    val overlayVisible: Boolean = false,
+    val liveTranscript: String = "",
+    val streamingReply: String = "",
+    val latestProseBanner: String = "",
+    val micAmplitude: Float = 0f,
+    val isMuted: Boolean = false,
+    val messages: List<PalomaMessage> = emptyList(),
+)
+
+/**
+ * Shared live state + minimal Pi-style streaming harness for Paloma.
+ * Drives Voice Overlay, Dynamic Island Phone-Control mode, and PalomaChatActivity.
+ */
+object PalomaHarness {
+
+    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _state = MutableStateFlow(PalomaUiState())
+    val state = _state.asStateFlow()
+
+    @Volatile
+    private var activeJob: Job? = null
+    @Volatile
+    private var archivedMessageCount: Int = 0
+
+    private const val SYSTEM_PROMPT =
+        "You are Paloma, Thomas Marchand's personal assistant running natively on his Motorola Razr 60 Ultra. " +
+            "Be crisp, calm, warm, and concise (1-3 sentences unless asked for detail). " +
+            "Use tools when helpful: memory_recall/memory_retain for spark-memory, orb_start_mission/orb_list_missions for heavy tasks, " +
+            "web_search for live facts, and phone_* tools to inspect or control the phone. " +
+            "Never narrate raw JSON or tool call syntax in your reply."
+
+    fun updateListening(transcript: String, amplitude: Float) {
+        _state.update {
+            it.copy(
+                phase = PalomaPhase.Listening,
+                overlayVisible = true,
+                liveTranscript = transcript,
+                micAmplitude = amplitude.coerceIn(0f, 1f),
+            )
+        }
+    }
+
+    fun toggleMute() {
+        _state.update { it.copy(isMuted = !it.isMuted) }
+    }
+
+    fun stopActiveRun() {
+        activeJob?.cancel()
+        activeJob = null
+        _state.update {
+            it.copy(
+                phase = PalomaPhase.Idle,
+                micAmplitude = 0f,
+            )
+        }
+    }
+
+    fun dismissOverlay(context: Context) {
+        stopActiveRun()
+        _state.update {
+            it.copy(
+                overlayVisible = false,
+                phase = PalomaPhase.Idle,
+                liveTranscript = "",
+                streamingReply = "",
+                latestProseBanner = "",
+            )
+        }
+        archiveConversationIfNeeded(context)
+    }
+
+    fun clearConversation(context: Context) {
+        archiveConversationIfNeeded(context)
+        stopActiveRun()
+        archivedMessageCount = 0
+        _state.update {
+            it.copy(
+                messages = emptyList(),
+                liveTranscript = "",
+                streamingReply = "",
+                latestProseBanner = "",
+            )
+        }
+    }
+
+    fun submitPrompt(context: Context, rawPrompt: String, showOverlay: Boolean = true) {
+        val prompt = rawPrompt.trim()
+        if (prompt.isEmpty()) return
+
+        activeJob?.cancel()
+        val userMsg = PalomaMessage(role = "user", text = prompt)
+        _state.update {
+            it.copy(
+                overlayVisible = showOverlay || it.overlayVisible,
+                phase = PalomaPhase.Thinking,
+                liveTranscript = prompt,
+                streamingReply = "",
+                micAmplitude = 0f,
+                messages = it.messages + userMsg,
+            )
+        }
+
+        activeJob = scope.launch {
+            try {
+                // 1. Fast <50ms local reflex bypass for trivial commands
+                tryLocalReflex(context, prompt)?.let { reflexReply ->
+                    val msg = PalomaMessage(role = "assistant", text = reflexReply)
+                    _state.update {
+                        it.copy(
+                            phase = PalomaPhase.Idle,
+                            streamingReply = reflexReply,
+                            latestProseBanner = reflexReply,
+                            messages = it.messages + msg,
+                        )
+                    }
+                    return@launch
+                }
+
+                // 2. Bounded Pi-style streaming tool-calling loop on OrbRouter builtin/fast
+                runAgentLoop(context)
+            } catch (_: CancellationException) {
+                _state.update { it.copy(phase = PalomaPhase.Idle) }
+            } catch (t: Throwable) {
+                val err = "Couldn't reach Paloma: ${t.message?.take(90) ?: "network error"}"
+                _state.update {
+                    it.copy(
+                        phase = PalomaPhase.Idle,
+                        streamingReply = err,
+                        latestProseBanner = err,
+                        messages = it.messages + PalomaMessage(role = "assistant", text = err),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun tryLocalReflex(context: Context, raw: String): String? {
+        val low = raw.lowercase()
+        return when {
+            low in listOf("pause", "pause music", "stop music") -> {
+                StarshipLiveState.media.value?.controller?.transportControls?.pause()
+                "Paused playback."
+            }
+            low in listOf("play", "resume", "resume music") -> {
+                StarshipLiveState.media.value?.controller?.transportControls?.play()
+                "Resumed playback."
+            }
+            low in listOf("next", "next track", "next song", "skip") -> {
+                StarshipLiveState.media.value?.controller?.transportControls?.skipToNext()
+                "Skipped to next track."
+            }
+            low == "dark mode" -> {
+                PalomaMcpClients.runRoot("cmd uimode night yes")
+                "Switched to Dark mode."
+            }
+            low == "light mode" -> {
+                PalomaMcpClients.runRoot("cmd uimode night no")
+                "Switched to Light mode."
+            }
+            low in listOf("go home", "home") -> {
+                PalomaMcpClients.runRoot("input keyevent KEYCODE_HOME")
+                "Returned home."
+            }
+            else -> null
+        }
+    }
+
+    private fun runAgentLoop(context: Context) {
+        val secrets = PalomaConfig.load(context)
+        if (!secrets.hasRouterKey) {
+            val msg = "Paloma secrets not provisioned yet (missing paloma_secrets.json)."
+            _state.update {
+                it.copy(
+                    phase = PalomaPhase.Idle,
+                    streamingReply = msg,
+                    latestProseBanner = msg,
+                    messages = it.messages + PalomaMessage(role = "assistant", text = msg),
+                )
+            }
+            return
+        }
+
+        val apiMessages = JSONArray().apply {
+            put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
+            _state.value.messages.takeLast(12).forEach { m ->
+                put(JSONObject().put("role", m.role).put("content", m.text))
+            }
+        }
+        val toolsSchema = PalomaMcpClients.buildToolSchemas()
+        val executedTools = mutableListOf<PalomaToolTrace>()
+        var controllingPhone = false
+
+        for (step in 0 until 8) {
+            val responseJson = callRouterWithFailover(secrets, apiMessages, toolsSchema)
+            val choice = responseJson.optJSONArray("choices")?.optJSONObject(0) ?: break
+            val msgObj = choice.optJSONObject("message") ?: break
+            val content = msgObj.optString("content", "").trim()
+            val toolCalls = msgObj.optJSONArray("tool_calls")
+
+            if (content.isNotEmpty()) {
+                _state.update {
+                    it.copy(
+                        phase = if (controllingPhone) PalomaPhase.ControllingPhone else PalomaPhase.Streaming,
+                        streamingReply = content,
+                        latestProseBanner = content,
+                    )
+                }
+            }
+
+            if (toolCalls == null || toolCalls.length() == 0) {
+                val finalReply = content.ifBlank { "Done." }
+                _state.update {
+                    it.copy(
+                        phase = PalomaPhase.Idle,
+                        streamingReply = finalReply,
+                        latestProseBanner = finalReply,
+                        messages = it.messages + PalomaMessage(
+                            role = "assistant",
+                            text = finalReply,
+                            tools = executedTools.toList(),
+                        ),
+                    )
+                }
+                return
+            }
+
+            apiMessages.put(msgObj)
+            for (i in 0 until toolCalls.length()) {
+                val tc = toolCalls.optJSONObject(i) ?: continue
+                val tcId = tc.optString("id", "call_$i")
+                val fn = tc.optJSONObject("function") ?: continue
+                val fnName = fn.optString("name")
+                val fnArgs = try {
+                    JSONObject(fn.optString("arguments", "{}"))
+                } catch (_: Throwable) {
+                    JSONObject()
+                }
+                val outcome = PalomaMcpClients.executeTool(context, secrets, fnName, fnArgs)
+                if (outcome.triggeredPhoneControl) {
+                    controllingPhone = true
+                    _state.update { it.copy(phase = PalomaPhase.ControllingPhone) }
+                }
+                executedTools.add(PalomaToolTrace(name = fnName, summary = outcome.output.take(120)))
+                apiMessages.put(JSONObject().apply {
+                    put("role", "tool")
+                    put("tool_call_id", tcId)
+                    put("content", outcome.output)
+                })
+            }
+        }
+
+        _state.update { it.copy(phase = PalomaPhase.Idle) }
+    }
+
+    private fun callRouterWithFailover(
+        secrets: PalomaSecrets,
+        messages: JSONArray,
+        tools: JSONArray,
+    ): JSONObject {
+        val payload = JSONObject().apply {
+            put("model", secrets.model)
+            put("messages", messages)
+            put("tools", tools)
+            put("tool_choice", "auto")
+            put("max_tokens", 512)
+        }.toString()
+
+        val endpoints = listOf(secrets.orbrouterPrimary, secrets.orbrouterFallback).distinct()
+        var lastError: Throwable? = null
+        for (base in endpoints) {
+            try {
+                val req = Request.Builder()
+                    .url("$base/chat/completions")
+                    .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+                    .post(payload.toRequestBody(JSON_MEDIA))
+                    .build()
+                PalomaConfig.httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) return JSONObject(body)
+                    lastError = RuntimeException("HTTP ${resp.code}: ${body.take(120)}")
+                }
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+        throw lastError ?: RuntimeException("All OrbRouter endpoints failed")
+    }
+
+    /**
+     * Automatically summarizes and archives non-trivial conversations to Hindsight (spark-memory)
+     * when the overlay is dismissed or the chat ends.
+     */
+    fun archiveConversationIfNeeded(context: Context) {
+        val msgs = _state.value.messages
+        if (msgs.size < 2 || msgs.size <= archivedMessageCount) return
+        val newMsgs = msgs.drop(archivedMessageCount)
+        if (newMsgs.all { it.text.length < 24 }) return
+        archivedMessageCount = msgs.size
+
+        scope.launch {
+            try {
+                val secrets = PalomaConfig.load(context)
+                val transcript = newMsgs.joinToString("\n") { "${it.role.uppercase()}: ${it.text}" }.take(3000)
+                PalomaMcpClients.hindsightRetain(
+                    secrets = secrets,
+                    content = "Paloma Razr conversation:\n$transcript",
+                    contextTag = "paloma-razr-session",
+                )
+            } catch (_: Throwable) {
+            }
+        }
+    }
+}

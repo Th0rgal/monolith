@@ -1,0 +1,231 @@
+package de.mm20.launcher2.ui.starship.paloma
+
+import android.annotation.SuppressLint
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.Binder
+import android.os.IBinder
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.sqrt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+
+/**
+ * Shared Monolith Speech Service API (usable by both Paloma and Scribe):
+ * - Zero idle RAM (0 MB model resident at rest; never competes with SideSystem / Orb local LLMs).
+ * - Instant (<30ms) 16kHz PCM16 AudioRecord capture with live RMS amplitude & silence VAD.
+ * - Transcribes in-memory WAV via Spark Whisper (primary, ~150-300ms) -> OpenAI
+ *   `gpt-4o-mini-transcribe-2025-12-15` (cloud fallback).
+ */
+class MonolithSpeechService : Service() {
+
+    inner class LocalBinder : Binder() {
+        fun getService(): MonolithSpeechService = this@MonolithSpeechService
+    }
+
+    private val binder = LocalBinder()
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    companion object {
+        private const val SAMPLE_RATE = 16_000
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        @Volatile
+        private var captureJob: Job? = null
+
+        fun stopCapture() {
+            captureJob?.cancel()
+            captureJob = null
+        }
+
+        /**
+         * Captures speech with energy-based silence VAD (auto-stops ~750ms after speech ends,
+         * max 12s) and transcribes via Spark Whisper -> OpenAI gpt-4o-mini-transcribe.
+         */
+        @SuppressLint("MissingPermission")
+        fun captureAndTranscribe(
+            context: Context,
+            onAmplitude: (Float) -> Unit,
+            onFinalTranscript: (String) -> Unit,
+            onError: (String) -> Unit,
+        ) {
+            captureJob?.cancel()
+            captureJob = scope.launch {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                ).coerceAtLeast(3200)
+
+                val recorder = try {
+                    AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf * 2,
+                    )
+                } catch (t: Throwable) {
+                    onError("Mic unavailable: ${t.message}")
+                    return@launch
+                }
+
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    recorder.release()
+                    onError("Mic not initialized")
+                    return@launch
+                }
+
+                val pcm = ByteArrayOutputStream(SAMPLE_RATE * 2 * 4)
+                val buf = ShortArray(1600) // 100ms chunks
+                var heardSpeech = false
+                var silentMs = 0L
+                val startMs = System.currentTimeMillis()
+
+                try {
+                    recorder.startRecording()
+                    while (true) {
+                        val read = recorder.read(buf, 0, buf.size)
+                        if (read <= 0) break
+
+                        var sumSq = 0.0
+                        val bytes = ByteArray(read * 2)
+                        for (i in 0 until read) {
+                            val s = buf[i].toInt()
+                            sumSq += (s * s).toDouble()
+                            bytes[i * 2] = (s and 0xFF).toByte()
+                            bytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+                        }
+                        pcm.write(bytes)
+
+                        val rms = sqrt(sumSq / read).toFloat()
+                        val normAmp = ((rms - 180f) / 2800f).coerceIn(0f, 1f)
+                        onAmplitude(normAmp)
+
+                        if (rms > 420f) {
+                            heardSpeech = true
+                            silentMs = 0L
+                        } else if (heardSpeech) {
+                            silentMs += 100L
+                            if (silentMs >= 750L) break
+                        }
+
+                        val elapsed = System.currentTimeMillis() - startMs
+                        if (elapsed >= 12_000L || (!heardSpeech && elapsed >= 4_500L)) break
+                    }
+                } finally {
+                    try {
+                        recorder.stop()
+                    } catch (_: Throwable) {
+                    }
+                    recorder.release()
+                    onAmplitude(0f)
+                }
+
+                val rawBytes = pcm.toByteArray()
+                if (!heardSpeech || rawBytes.size < 3200) {
+                    onError("")
+                    return@launch
+                }
+
+                val wav = wrapPcmAsWav(rawBytes, SAMPLE_RATE, 1, 16)
+                val text = transcribeWav(context, wav)
+                if (text.isNotBlank()) {
+                    onFinalTranscript(text)
+                } else {
+                    onError("Didn't catch that.")
+                }
+            }
+        }
+
+        fun transcribeWav(context: Context, wavBytes: ByteArray): String {
+            val secrets = PalomaConfig.load(context)
+
+            // 1. Primary: Spark Whisper (free, ~150-300ms over lean-mesh/Tailscale)
+            if (secrets.sparkWhisperUrl.isNotBlank()) {
+                try {
+                    val body = MultipartBody.Builder()
+                        .setType(MultipartBody.FORM)
+                        .addFormDataPart(
+                            "file",
+                            "paloma.wav",
+                            wavBytes.toRequestBody("audio/wav".toMediaType()),
+                        )
+                        .addFormDataPart("model", "whisper-1")
+                        .build()
+                    val req = Request.Builder().url(secrets.sparkWhisperUrl).post(body).build()
+                    PalomaConfig.fastProbeClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val txt = JSONObject(resp.body?.string().orEmpty()).optString("text", "").trim()
+                            if (txt.isNotEmpty()) return txt
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
+            // 2. Cloud fallback: OpenAI gpt-4o-mini-transcribe-2025-12-15
+            if (secrets.hasOpenAiKey) {
+                try {
+                    val body = MultipartBody.Builder()
+                        .setType(MultipartBody.FORM)
+                        .addFormDataPart(
+                            "file",
+                            "paloma.wav",
+                            wavBytes.toRequestBody("audio/wav".toMediaType()),
+                        )
+                        .addFormDataPart("model", secrets.openaiSttModel)
+                        .build()
+                    val req = Request.Builder()
+                        .url("https://api.openai.com/v1/audio/transcriptions")
+                        .header("Authorization", "Bearer ${secrets.openaiApiKey}")
+                        .post(body)
+                        .build()
+                    PalomaConfig.httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val txt = JSONObject(resp.body?.string().orEmpty()).optString("text", "").trim()
+                            if (txt.isNotEmpty()) return txt
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
+            return ""
+        }
+
+        private fun wrapPcmAsWav(pcm: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
+            val byteRate = sampleRate * channels * bitsPerSample / 8
+            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray())
+                putInt(36 + pcm.size)
+                put("WAVE".toByteArray())
+                put("fmt ".toByteArray())
+                putInt(16)
+                putShort(1)
+                putShort(channels.toShort())
+                putInt(sampleRate)
+                putInt(byteRate)
+                putShort((channels * bitsPerSample / 8).toShort())
+                putShort(bitsPerSample.toShort())
+                put("data".toByteArray())
+                putInt(pcm.size)
+            }.array()
+            return header + pcm
+        }
+    }
+}

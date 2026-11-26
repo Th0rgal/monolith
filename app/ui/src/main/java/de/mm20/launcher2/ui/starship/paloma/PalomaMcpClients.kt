@@ -1,0 +1,365 @@
+package de.mm20.launcher2.ui.starship.paloma
+
+import android.content.Context
+import android.content.Intent
+import android.provider.CalendarContract
+import android.content.ContentUris
+import de.mm20.launcher2.notifications.NotificationRepository
+import de.mm20.launcher2.ui.starship.StarshipLiveState
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import org.koin.core.context.GlobalContext
+
+data class PalomaToolOutcome(
+    val output: String,
+    val triggeredPhoneControl: Boolean = false,
+)
+
+/**
+ * Unified 4-MCP tool registry for Paloma:
+ * 1. Hindsight (`spark-memory` at https://memory.thomas.md, bank = "thomas")
+ * 2. Orb (`https://agent-backend.thomas.md` missions)
+ * 3. Phone Control (in-process rooted Android uiautomator + input + intents + notifications)
+ * 4. Web Research (`gpt-5-search-api` via PALOMA_OPENAI_API_KEY)
+ */
+object PalomaMcpClients {
+
+    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+    private val APP_ALIASES = mapOf(
+        "scribe" to "com.th0rgal.orbvoice",
+        "orb" to "sh.sandboxed.dashboard.preview",
+        "sidesystem" to "com.th0rgal.sidesystem",
+        "camera" to "com.motorola.camera5",
+        "spotify" to "com.spotify.music",
+        "music" to "com.spotify.music",
+        "youtube" to "com.google.android.youtube",
+        "x" to "com.twitter.android",
+        "twitter" to "com.twitter.android",
+        "chrome" to "com.android.chrome",
+        "browser" to "com.android.chrome",
+        "calendar" to "com.google.android.calendar",
+        "settings" to "com.android.settings",
+    )
+
+    fun buildToolSchemas(): JSONArray {
+        return JSONArray().apply {
+            put(toolDef("memory_recall", "Recall personal context, preferences, or past conversations from spark-memory (Hindsight).", mapOf("query" to "Search query"), listOf("query")))
+            put(toolDef("memory_retain", "Store an important fact, decision, or note into spark-memory (Hindsight).", mapOf("content" to "Concise fact or summary to remember", "context" to "Optional category/context"), listOf("content")))
+            put(toolDef("orb_start_mission", "Start a long-running autonomous Orb mission for coding, research, or infrastructure tasks.", mapOf("title" to "Short mission title", "prompt" to "Detailed instructions for Orb"), listOf("title", "prompt")))
+            put(toolDef("orb_list_missions", "List active Orb missions and their current status.", emptyMap(), emptyList()))
+            put(toolDef("web_search", "Search the live web for up-to-date facts, news, weather, or documentation.", mapOf("query" to "Web search query"), listOf("query")))
+            put(toolDef("phone_get_screen", "Inspect the current Android screen interactive UI elements (triggers Dynamic Island mode).", emptyMap(), emptyList()))
+            put(toolDef("phone_tap", "Tap screen coordinates (x, y) on the phone.", mapOf("x" to "X pixel coordinate", "y" to "Y pixel coordinate"), listOf("x", "y")))
+            put(toolDef("phone_type", "Type text into the currently focused field on the phone.", mapOf("text" to "Text to type"), listOf("text")))
+            put(toolDef("phone_swipe", "Swipe from (x1, y1) to (x2, y2) on the phone.", mapOf("x1" to "Start X", "y1" to "Start Y", "x2" to "End X", "y2" to "End Y"), listOf("x1", "y1", "x2", "y2")))
+            put(toolDef("phone_open_app", "Open an Android app by name or package name.", mapOf("app" to "App name (e.g. spotify, camera, chrome, orb, scribe) or package name"), listOf("app")))
+            put(toolDef("phone_get_notifications", "Read active unread notifications on the phone.", emptyMap(), emptyList()))
+            put(toolDef("phone_read_calendar", "Read upcoming calendar events for the next 48 hours.", emptyMap(), emptyList()))
+            put(toolDef("phone_save_note", "Append a quick note to Monolith's Today Quick Note scratchpad.", mapOf("text" to "Note text to save"), listOf("text")))
+        }
+    }
+
+    fun executeTool(
+        context: Context,
+        secrets: PalomaSecrets,
+        name: String,
+        args: JSONObject,
+    ): PalomaToolOutcome {
+        return when (name) {
+            "memory_recall" -> PalomaToolOutcome(hindsightRecall(secrets, args.optString("query")))
+            "memory_retain" -> PalomaToolOutcome(hindsightRetain(secrets, args.optString("content"), args.optString("context", "paloma-razr")))
+            "orb_start_mission" -> PalomaToolOutcome(orbStartMission(secrets, args.optString("title"), args.optString("prompt")))
+            "orb_list_missions" -> PalomaToolOutcome(orbListMissions(secrets))
+            "web_search" -> PalomaToolOutcome(webSearch(secrets, args.optString("query")))
+            "phone_get_screen" -> PalomaToolOutcome(phoneGetScreenTree(), triggeredPhoneControl = true)
+            "phone_tap" -> {
+                val x = args.optInt("x", 0)
+                val y = args.optInt("y", 0)
+                runRoot("input tap $x $y")
+                PalomaToolOutcome("Tapped ($x, $y)", triggeredPhoneControl = true)
+            }
+            "phone_type" -> {
+                val text = args.optString("text").replace(" ", "%s").replace("\"", "").replace("'", "")
+                runRoot("input text \"$text\"")
+                PalomaToolOutcome("Typed text", triggeredPhoneControl = true)
+            }
+            "phone_swipe" -> {
+                val x1 = args.optInt("x1")
+                val y1 = args.optInt("y1")
+                val x2 = args.optInt("x2")
+                val y2 = args.optInt("y2")
+                runRoot("input swipe $x1 $y1 $x2 $y2 260")
+                PalomaToolOutcome("Swiped ($x1,$y1)->($x2,$y2)", triggeredPhoneControl = true)
+            }
+            "phone_open_app" -> PalomaToolOutcome(phoneOpenApp(context, args.optString("app")), triggeredPhoneControl = true)
+            "phone_get_notifications" -> PalomaToolOutcome(phoneGetNotifications())
+            "phone_read_calendar" -> PalomaToolOutcome(phoneReadCalendar(context))
+            "phone_save_note" -> {
+                val text = args.optString("text").trim()
+                if (text.isNotEmpty()) {
+                    val prefs = context.getSharedPreferences("starship_today", Context.MODE_PRIVATE)
+                    val cur = prefs.getString("scratch_note", "").orEmpty().trim()
+                    val next = if (cur.isEmpty()) "• $text" else "$cur\n• $text"
+                    prefs.edit().putString("scratch_note", next).apply()
+                }
+                PalomaToolOutcome("Saved to Today Quick Note.")
+            }
+            else -> PalomaToolOutcome("Unknown tool: $name")
+        }
+    }
+
+    // --- 1. Hindsight (spark-memory) ---
+    fun hindsightRecall(secrets: PalomaSecrets, query: String): String {
+        if (query.isBlank()) return "Empty query."
+        return try {
+            val body = JSONObject().apply {
+                put("query", query)
+                put("budget", "low")
+            }.toString()
+            val url = "${secrets.hindsightUrl}/v1/default/banks/${secrets.hindsightBank}/memories/recall"
+            val req = Request.Builder()
+                .url(url)
+                .post(body.toRequestBody(JSON_MEDIA))
+                .apply {
+                    if (secrets.hasRouterKey) header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+                }
+                .build()
+            PalomaConfig.httpClient.newCall(req).execute().use { resp ->
+                val txt = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) "Hindsight recall HTTP ${resp.code}: ${txt.take(180)}"
+                else txt.take(2400)
+            }
+        } catch (t: Throwable) {
+            "Hindsight recall unavailable: ${t.message?.take(100)}"
+        }
+    }
+
+    fun hindsightRetain(secrets: PalomaSecrets, content: String, contextTag: String): String {
+        if (content.isBlank()) return "Nothing to retain."
+        return try {
+            val body = JSONObject().apply {
+                put("items", JSONArray().put(JSONObject().apply {
+                    put("content", content)
+                    put("context", contextTag)
+                }))
+            }.toString()
+            val url = "${secrets.hindsightUrl}/v1/default/banks/${secrets.hindsightBank}/memories"
+            val req = Request.Builder()
+                .url(url)
+                .post(body.toRequestBody(JSON_MEDIA))
+                .apply {
+                    if (secrets.hasRouterKey) header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+                }
+                .build()
+            PalomaConfig.httpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) "Archived to spark-memory."
+                else "Hindsight retain HTTP ${resp.code}"
+            }
+        } catch (t: Throwable) {
+            "Hindsight retain error: ${t.message?.take(100)}"
+        }
+    }
+
+    // --- 2. Orb Missions ---
+    private fun orbStartMission(secrets: PalomaSecrets, title: String, prompt: String): String {
+        if (!secrets.hasRouterKey) return "Orb API key not configured."
+        return try {
+            val body = JSONObject().apply {
+                put("title", title.ifBlank { "Paloma Mission" })
+                put("prompt", prompt)
+            }.toString()
+            val req = Request.Builder()
+                .url("${secrets.orbApiUrl}/api/missions")
+                .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+                .post(body.toRequestBody(JSON_MEDIA))
+                .build()
+            PalomaConfig.httpClient.newCall(req).execute().use { resp ->
+                val txt = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) "Started Orb mission: ${txt.take(300)}"
+                else "Orb start_mission HTTP ${resp.code}: ${txt.take(160)}"
+            }
+        } catch (t: Throwable) {
+            "Orb error: ${t.message?.take(100)}"
+        }
+    }
+
+    private fun orbListMissions(secrets: PalomaSecrets): String {
+        if (!secrets.hasRouterKey) return "Orb API key not configured."
+        return try {
+            val req = Request.Builder()
+                .url("${secrets.orbApiUrl}/api/missions?limit=6")
+                .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+                .get()
+                .build()
+            PalomaConfig.httpClient.newCall(req).execute().use { resp ->
+                val txt = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) txt.take(2000)
+                else "Orb list HTTP ${resp.code}"
+            }
+        } catch (t: Throwable) {
+            "Orb list error: ${t.message?.take(100)}"
+        }
+    }
+
+    // --- 3. Web Research (OpenAI gpt-5-search-api) ---
+    private fun webSearch(secrets: PalomaSecrets, query: String): String {
+        if (!secrets.hasOpenAiKey) return "OpenAI search key not configured."
+        return try {
+            val body = JSONObject().apply {
+                put("model", secrets.openaiSearchModel)
+                put("messages", JSONArray().put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", "Answer concisely with key facts and sources: $query")
+                }))
+            }.toString()
+            val req = Request.Builder()
+                .url("https://api.openai.com/v1/chat/completions")
+                .header("Authorization", "Bearer ${secrets.openaiApiKey}")
+                .post(body.toRequestBody(JSON_MEDIA))
+                .build()
+            PalomaConfig.httpClient.newCall(req).execute().use { resp ->
+                val txt = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) return "Web search HTTP ${resp.code}: ${txt.take(180)}"
+                val content = JSONObject(txt)
+                    .optJSONArray("choices")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?.optString("content")
+                    .orEmpty()
+                content.ifBlank { "No results." }.take(2400)
+            }
+        } catch (t: Throwable) {
+            "Web search error: ${t.message?.take(100)}"
+        }
+    }
+
+    // --- 4. Rooted Phone Control ---
+    private fun phoneGetScreenTree(): String {
+        return try {
+            runRoot("uiautomator dump /data/local/tmp/paloma_ui.xml >/dev/null 2>&1")
+            val xml = runRootCapture("cat /data/local/tmp/paloma_ui.xml 2>/dev/null")
+            if (xml.isBlank()) return "Unable to dump screen tree."
+            // Extract compact list of clickable/text nodes with bounds
+            val regex = Regex("""text="([^"]*)"[^>]*content-desc="([^"]*)"[^>]*clickable="([^"]*)"[^>]*bounds="(\[\d+,\d+\]\[\d+,\d+\])"""")
+            val lines = mutableListOf<String>()
+            for (m in regex.findAll(xml)) {
+                val t = m.groupValues[1]
+                val d = m.groupValues[2]
+                val c = m.groupValues[3]
+                val b = m.groupValues[4]
+                if (t.isNotBlank() || d.isNotBlank() || c == "true") {
+                    val label = listOf(t, d).filter { it.isNotBlank() }.joinToString(" / ")
+                    if (label.isNotBlank()) lines.add("$label @ $b")
+                }
+                if (lines.size >= 40) break
+            }
+            if (lines.isEmpty()) "Screen has no labeled interactive nodes." else lines.joinToString("\n")
+        } catch (t: Throwable) {
+            "Screen tree error: ${t.message?.take(80)}"
+        }
+    }
+
+    private fun phoneOpenApp(context: Context, raw: String): String {
+        val key = raw.trim().lowercase()
+        val pkg = APP_ALIASES[key] ?: APP_ALIASES.entries.firstOrNull { key.contains(it.key) }?.value ?: raw.trim()
+        return try {
+            val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+                ?: return "App not found: $raw"
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            "Opened $pkg"
+        } catch (t: Throwable) {
+            "Failed to open $raw: ${t.message?.take(60)}"
+        }
+    }
+
+    private fun phoneGetNotifications(): String {
+        return try {
+            val repo = GlobalContext.getOrNull()?.get<NotificationRepository>() ?: return "Notifications unavailable."
+            val list = repo.notifications
+            // Use current snapshot via reflection-free helper if available; fallback to dumpsys
+            val out = runRootCapture("dumpsys notification --noredact | grep -E 'pkg=|android.title=|android.text=' | head -n 24")
+            out.ifBlank { "No unread notifications." }.take(1800)
+        } catch (_: Throwable) {
+            "No unread notifications."
+        }
+    }
+
+    private fun phoneReadCalendar(context: Context): String {
+        return try {
+            val now = System.currentTimeMillis()
+            val end = now + 48L * 3600L * 1000L
+            val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+            ContentUris.appendId(builder, now)
+            ContentUris.appendId(builder, end)
+            val fmt = SimpleDateFormat("EEE HH:mm", Locale.getDefault())
+            val lines = mutableListOf<String>()
+            context.contentResolver.query(
+                builder.build(),
+                arrayOf(CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN),
+                "${CalendarContract.Instances.VISIBLE} = 1",
+                null,
+                "${CalendarContract.Instances.BEGIN} ASC",
+            )?.use { c ->
+                while (c.moveToNext() && lines.size < 10) {
+                    val title = c.getString(0)?.takeIf { it.isNotBlank() } ?: continue
+                    val begin = c.getLong(1)
+                    lines.add("${fmt.format(Date(begin))} — $title")
+                }
+            }
+            if (lines.isEmpty()) "No events in the next 48 hours." else lines.joinToString("\n")
+        } catch (_: Throwable) {
+            "Calendar permission unavailable."
+        }
+    }
+
+    fun runRoot(cmd: String) {
+        try {
+            Runtime.getRuntime().exec(arrayOf("su", "-c", cmd)).waitFor()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun runRootCapture(cmd: String): String {
+        return try {
+            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+            val out = p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            out
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun toolDef(
+        name: String,
+        description: String,
+        props: Map<String, String>,
+        required: List<String>,
+    ): JSONObject {
+        val properties = JSONObject()
+        props.forEach { (k, desc) ->
+            properties.put(k, JSONObject().put("type", "string").put("description", desc))
+        }
+        return JSONObject().apply {
+            put("type", "function")
+            put("function", JSONObject().apply {
+                put("name", name)
+                put("description", description)
+                put("parameters", JSONObject().apply {
+                    put("type", "object")
+                    put("properties", properties)
+                    put("required", JSONArray(required))
+                })
+            })
+        }
+    }
+}

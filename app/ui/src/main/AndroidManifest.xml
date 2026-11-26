@@ -75,6 +75,18 @@
             android:launchMode="singleTop"
             android:theme="@style/LauncherTheme" />
 
+        <activity
+            android:name=".starship.paloma.PalomaChatActivity"
+            android:exported="true"
+            android:label="Paloma"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/LauncherTheme" />
+
+        <service
+            android:name=".starship.paloma.MonolithSpeechService"
+            android:exported="true" />
+
         <service
             android:name=".starship.StarshipShellService"
             android:exported="true"

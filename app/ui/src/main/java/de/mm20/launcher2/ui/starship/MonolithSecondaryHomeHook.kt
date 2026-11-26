@@ -1,6 +1,7 @@
 package de.mm20.launcher2.ui.starship
 
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.content.res.Resources
@@ -14,6 +15,7 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -97,6 +99,75 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
             XposedBridge.log("MonolithSecondaryHomeHook: hooked ActivityTaskManagerService.getSecondaryHomeIntent -> $MONOLITH_PKG/$MONOLITH_COVER_CLS")
         } catch (t: Throwable) {
             XposedBridge.log("MonolithSecondaryHomeHook: failed to hook getSecondaryHomeIntent")
+            XposedBridge.log(t)
+        }
+
+        // Hook hardware AI key (scancode 217 -> KEYCODE_F13) in PhoneWindowManager:
+        // - ACTION_DOWN: pre-warm Cloudflare Anycast OrbRouter & Hindsight TLS connections.
+        // - Short press (< 400ms): spawn Paloma Voice Overlay (or stop if active).
+        // - Long press (>= 400ms): launch full-screen PalomaChatActivity.
+        try {
+            val pwmClass = XposedHelpers.findClass(
+                "com.android.server.policy.PhoneWindowManager",
+                lpparam.classLoader,
+            )
+            var f13DownTimeMs = 0L
+            XposedBridge.hookAllMethods(
+                pwmClass,
+                "interceptKeyBeforeQueueing",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val event = param.args.firstOrNull() as? KeyEvent ?: return
+                        if (event.keyCode != KeyEvent.KEYCODE_F13) return
+                        val ctx = try {
+                            XposedHelpers.getObjectField(param.thisObject, "mContext") as? Context
+                        } catch (_: Throwable) {
+                            null
+                        } ?: return
+
+                        when (event.action) {
+                            KeyEvent.ACTION_DOWN -> {
+                                if (event.repeatCount == 0) {
+                                    f13DownTimeMs = System.currentTimeMillis()
+                                    try {
+                                        val prewarm = Intent("de.mm20.launcher2.PALOMA_PREWARM").apply {
+                                            component = ComponentName(MONOLITH_PKG, "$MONOLITH_PKG.ui.starship.StarshipShellService")
+                                        }
+                                        ctx.startService(prewarm)
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+                            }
+                            KeyEvent.ACTION_UP -> {
+                                val heldMs = System.currentTimeMillis() - f13DownTimeMs
+                                f13DownTimeMs = 0L
+                                if (heldMs >= 400L) {
+                                    try {
+                                        val chatIntent = Intent().apply {
+                                            component = ComponentName(MONOLITH_PKG, PALOMA_CHAT_CLS)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        ctx.startActivity(chatIntent)
+                                    } catch (_: Throwable) {
+                                    }
+                                } else {
+                                    try {
+                                        val voiceIntent = Intent("de.mm20.launcher2.MONOLITH_VOICE_AGENT").apply {
+                                            component = ComponentName(MONOLITH_PKG, "$MONOLITH_PKG.ui.starship.StarshipShellService")
+                                        }
+                                        ctx.startForegroundService(voiceIntent)
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+                            }
+                        }
+                        param.result = 0
+                    }
+                },
+            )
+            XposedBridge.log("MonolithSecondaryHomeHook: hooked PhoneWindowManager.interceptKeyBeforeQueueing for KEYCODE_F13 -> Paloma")
+        } catch (t: Throwable) {
+            XposedBridge.log("MonolithSecondaryHomeHook: F13 key hook error")
             XposedBridge.log(t)
         }
     }
@@ -473,6 +544,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
     companion object {
         private const val MONOLITH_PKG = "de.mm20.launcher2.debug"
         private const val MONOLITH_COVER_CLS = "de.mm20.launcher2.ui.starship.MonolithCoverActivity"
+        private const val PALOMA_CHAT_CLS = "de.mm20.launcher2.ui.starship.paloma.PalomaChatActivity"
         private const val MICHELANGELUS_PATH = "/product/fonts/Michelangelus-Regular.ttf"
     }
 }

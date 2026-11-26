@@ -88,6 +88,7 @@ dependencies {
     implementation(libs.androidx.compose.material3adaptive.navigation3)
 
     implementation(libs.markdown)
+    implementation(libs.ktor.client.okhttp)
 
     implementation(libs.haze)
 

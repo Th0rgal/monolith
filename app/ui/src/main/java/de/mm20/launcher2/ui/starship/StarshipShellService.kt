@@ -53,6 +53,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -196,16 +197,53 @@ class StarshipShellService : Service() {
                 lastAppliedDark = null
                 syncWallpaperForMode(isNightMode(resources.configuration))
             }
+            ACTION_PALOMA_PREWARM -> {
+                de.mm20.launcher2.ui.starship.paloma.PalomaConfig.prewarmConnections(this)
+            }
             ACTION_VOICE_AGENT -> {
                 val injected = intent.getStringExtra("prompt")?.trim().orEmpty()
                 if (injected.isNotEmpty()) {
-                    executeAgentPrompt(injected)
+                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(this, injected, showOverlay = true)
                 } else {
-                    startVoiceCapture()
+                    val curPhase = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value.phase
+                    if (curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening ||
+                        curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Thinking ||
+                        curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Streaming ||
+                        curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
+                    ) {
+                        de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
+                        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopActiveRun()
+                    } else {
+                        startPalomaVoiceCapture()
+                    }
                 }
             }
         }
         return START_STICKY
+    }
+
+    private fun startPalomaVoiceCapture() {
+        de.mm20.launcher2.ui.starship.paloma.PalomaConfig.prewarmConnections(this)
+        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening("Listening…", 0.08f)
+        de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.captureAndTranscribe(
+            context = this,
+            onAmplitude = { amp ->
+                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening(
+                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value.liveTranscript.ifBlank { "Listening…" },
+                    amp,
+                )
+            },
+            onFinalTranscript = { text ->
+                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(this, text, showOverlay = true)
+            },
+            onError = { err ->
+                if (err.isBlank()) {
+                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this)
+                } else {
+                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopActiveRun()
+                }
+            },
+        )
     }
 
     private fun startVoiceCapture() {
@@ -512,6 +550,94 @@ class StarshipShellService : Service() {
         view.visibility = View.GONE
         wm.addView(view, params)
         composeView = view
+
+        // Paloma fullscreen non-touchable perimeter aura overlay
+        val auraView = ComposeView(this).apply {
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeViewModelStoreOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setContent {
+                val pUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
+                val dark = isNightMode(resources.configuration)
+                val show = pUi.overlayVisible &&
+                    (pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening ||
+                        pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Thinking ||
+                        pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Streaming)
+                SideEffect {
+                    val target = if (show) View.VISIBLE else View.GONE
+                    if (this.visibility != target) this.visibility = target
+                }
+                de.mm20.launcher2.ui.starship.paloma.PalomaPerimeterAura(
+                    phase = pUi.phase,
+                    amplitude = pUi.micAmplitude,
+                    isDark = dark,
+                )
+            }
+        }
+        val auraParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            fitInsetsTypes = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        }
+        auraView.visibility = View.GONE
+        wm.addView(auraView, auraParams)
+
+        // Paloma bottom frosted reply card overlay
+        val bottomView = ComposeView(this).apply {
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeViewModelStoreOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setContent {
+                val pUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
+                val dark = isNightMode(resources.configuration)
+                val show = pUi.overlayVisible
+                SideEffect {
+                    val target = if (show) View.VISIBLE else View.GONE
+                    if (this.visibility != target) this.visibility = target
+                }
+                de.mm20.launcher2.ui.starship.paloma.PalomaBottomOverlayCard(
+                    ui = pUi,
+                    isDark = dark,
+                    onOpenFullApp = {
+                        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this@StarshipShellService)
+                        startActivity(
+                            Intent(
+                                this@StarshipShellService,
+                                de.mm20.launcher2.ui.starship.paloma.PalomaChatActivity::class.java,
+                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        )
+                    },
+                    onDismiss = {
+                        de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
+                        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this@StarshipShellService)
+                    },
+                )
+            }
+        }
+        val bottomParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        }
+        bottomView.visibility = View.GONE
+        wm.addView(bottomView, bottomParams)
     }
 
     private fun launchPackage(pkg: String) {
@@ -523,6 +649,7 @@ class StarshipShellService : Service() {
     companion object {
         const val ACTION_SYNC_WALLPAPER = "de.mm20.launcher2.STARSHIP_SYNC_WALLPAPER"
         const val ACTION_VOICE_AGENT = "de.mm20.launcher2.MONOLITH_VOICE_AGENT"
+        const val ACTION_PALOMA_PREWARM = "de.mm20.launcher2.PALOMA_PREWARM"
         private const val CHANNEL_ID = "starship_shell"
         private const val NOTIF_ID = 4301
     }
@@ -538,13 +665,28 @@ private fun StarshipDynamicIsland(
 ) {
     val media by StarshipLiveState.media.collectAsState()
     val agent by StarshipLiveState.agent.collectAsState()
+    val palomaUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
     var expanded by remember { mutableStateOf(false) }
 
+    val palomaControlling = palomaUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
     val agentActive = agent.phase != AgentPhase.Idle
     val isExpanded = expanded || agentActive
-    val visible = isExpanded || media != null
+    val visible = palomaControlling || isExpanded || media != null
     LaunchedEffect(visible) { onVisibilityChange(visible) }
     if (!visible) return
+
+    if (palomaControlling) {
+        de.mm20.launcher2.ui.starship.paloma.PalomaDynamicIslandPill(
+            ui = palomaUi,
+            onToggleMute = { de.mm20.launcher2.ui.starship.paloma.PalomaHarness.toggleMute() },
+            onStop = {
+                de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
+                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopActiveRun()
+            },
+            onExpand = { onStartVoice() },
+        )
+        return
+    }
 
     val bg = Color(0xFF000000)
     val border = if (isExpanded) Color(0xFF242426) else Color.White.copy(alpha = 0.14f)
