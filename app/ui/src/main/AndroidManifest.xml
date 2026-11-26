@@ -51,6 +51,7 @@
             android:exported="true"
             android:label="Monolith Cover"
             android:launchMode="singleTask"
+            android:showWhenLocked="true"
             android:taskAffinity="de.mm20.launcher2.cover"
             android:theme="@style/LauncherTheme"
             android:resizeableActivity="true">
