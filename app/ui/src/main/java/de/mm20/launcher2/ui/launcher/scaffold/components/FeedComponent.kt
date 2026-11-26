@@ -91,7 +91,7 @@ private data class TodayEvent(
  */
 internal object FeedComponent : ScaffoldComponent() {
 
-    override val drawBackground: Boolean = true
+    override val drawBackground: Boolean = false
     override val survivesPause: Boolean = true
 
     @Composable

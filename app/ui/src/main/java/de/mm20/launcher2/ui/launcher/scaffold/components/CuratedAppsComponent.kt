@@ -73,7 +73,7 @@ private data class CuratedAppInfo(
  */
 internal object CuratedAppsComponent : ScaffoldComponent() {
 
-    override val drawBackground: Boolean = true
+    override val drawBackground: Boolean = false
     override val survivesPause: Boolean = true
 
     private const val PREFS_NAME = "monolith_curated_apps"
