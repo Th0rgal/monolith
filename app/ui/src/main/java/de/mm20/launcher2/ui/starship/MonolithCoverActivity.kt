@@ -443,6 +443,8 @@ class MonolithCoverActivity : ComponentActivity() {
                                 phase = palomaUi.phase,
                                 amplitude = palomaUi.micAmplitude,
                                 isDark = palomaDark,
+                                topCornerRadius = 0.dp,
+                                bottomCornerRadius = 36.dp,
                             )
                             // Contoured cover card: stops cleanly before the camera lenses (`cameraSafeEndPadding`),
                             // with its right border curving gracefully around the circular flash module.

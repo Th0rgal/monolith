@@ -64,8 +64,13 @@ fun PalomaPerimeterAura(
     amplitude: Float,
     isDark: Boolean,
     modifier: Modifier = Modifier,
+    topCornerRadius: androidx.compose.ui.unit.Dp = 38.dp,
+    bottomCornerRadius: androidx.compose.ui.unit.Dp = 38.dp,
 ) {
-    val active = phase == PalomaPhase.Listening || phase == PalomaPhase.Thinking || phase == PalomaPhase.Streaming
+    val active = phase == PalomaPhase.Listening ||
+        phase == PalomaPhase.Thinking ||
+        phase == PalomaPhase.Streaming ||
+        phase == PalomaPhase.ControllingPhone
     val inf = rememberInfiniteTransition(label = "palomaAura")
     val angle by inf.animateFloat(
         initialValue = 0f,
@@ -105,12 +110,26 @@ fun PalomaPerimeterAura(
                 start = Offset(cx - dx, cy - dy),
                 end = Offset(cx + dx, cy + dy),
             )
-            val corner = 38.dp.toPx()
-            drawRoundRect(
+            val topR = topCornerRadius.toPx()
+            val botR = bottomCornerRadius.toPx()
+            val inset = strokePx / 2f
+            val path = androidx.compose.ui.graphics.Path().apply {
+                addRoundRect(
+                    androidx.compose.ui.geometry.RoundRect(
+                        left = inset,
+                        top = inset,
+                        right = size.width - inset,
+                        bottom = size.height - inset,
+                        topLeftCornerRadius = CornerRadius(topR, topR),
+                        topRightCornerRadius = CornerRadius(topR, topR),
+                        bottomRightCornerRadius = CornerRadius(botR, botR),
+                        bottomLeftCornerRadius = CornerRadius(botR, botR),
+                    )
+                )
+            }
+            drawPath(
+                path = path,
                 brush = brush,
-                topLeft = Offset(strokePx / 2f, strokePx / 2f),
-                size = Size(size.width - strokePx, size.height - strokePx),
-                cornerRadius = CornerRadius(corner, corner),
                 style = Stroke(width = strokePx),
             )
         }

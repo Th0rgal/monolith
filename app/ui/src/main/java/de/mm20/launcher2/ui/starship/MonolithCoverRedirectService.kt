@@ -84,6 +84,41 @@ class MonolithCoverRedirectService : AccessibilityService() {
         return lines.joinToString("\n")
     }
 
+    fun setFocusedText(displayId: Int, text: String): Boolean {
+        val windows = try {
+            windowsOnAllDisplays.get(displayId)
+        } catch (_: Throwable) {
+            null
+        } ?: return false
+        for (w in windows.sortedByDescending { it.layer }) {
+            val root = w.root ?: continue
+            val focused = root.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
+                ?: findFirstEditable(root)
+            if (focused != null) {
+                val args = android.os.Bundle().apply {
+                    putCharSequence(
+                        android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        text,
+                    )
+                }
+                if (focused.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun findFirstEditable(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isEditable && node.isVisibleToUser) return node
+        for (i in 0 until node.childCount) {
+            val found = findFirstEditable(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val shouldRedirect = when (event.eventType) {

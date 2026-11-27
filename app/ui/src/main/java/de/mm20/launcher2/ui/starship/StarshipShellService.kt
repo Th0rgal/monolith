@@ -594,7 +594,8 @@ class StarshipShellService : Service() {
                 val show = pUi.overlayVisible &&
                     (pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening ||
                         pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Thinking ||
-                        pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Streaming)
+                        pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Streaming ||
+                        pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone)
                 SideEffect {
                     val target = if (show) View.VISIBLE else View.GONE
                     if (this.visibility != target) this.visibility = target

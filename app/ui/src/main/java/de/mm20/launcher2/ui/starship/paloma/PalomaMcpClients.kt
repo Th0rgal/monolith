@@ -88,10 +88,20 @@ object PalomaMcpClients {
                 PalomaToolOutcome("Tapped ($x, $y) on display $d", triggeredPhoneControl = true)
             }
             "phone_type" -> {
-                val text = args.optString("text").replace(" ", "%s").replace("\"", "").replace("'", "")
+                val rawText = args.optString("text").trim()
                 val d = activeDisplayId(context)
-                runRoot("input -d $d text \"$text\"")
-                PalomaToolOutcome("Typed text on display $d", triggeredPhoneControl = true)
+                val setViaA11y = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
+                    ?.setFocusedText(d, rawText) == true
+                if (!setViaA11y) {
+                    val ascii = java.text.Normalizer.normalize(rawText, java.text.Normalizer.Form.NFD)
+                        .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+                        .replace(" ", "%s")
+                        .replace("\"", "")
+                        .replace("'", "")
+                    runRoot("input -d $d text \"$ascii\"")
+                }
+                runRoot("input -d $d keyevent 66")
+                PalomaToolOutcome("Typed '$rawText' and pressed Enter on display $d", triggeredPhoneControl = true)
             }
             "phone_swipe" -> {
                 val x1 = args.optInt("x1")
