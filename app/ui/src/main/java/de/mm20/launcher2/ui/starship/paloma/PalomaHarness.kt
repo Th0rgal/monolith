@@ -241,6 +241,8 @@ object PalomaHarness {
 
         ttsJob = scope.launch(Dispatchers.IO) {
             var track: android.media.AudioTrack? = null
+            var lockedVoiceId: String? = null
+            var previousText = ""
             try {
                 for (rawSentence in ch) {
                     if (_state.value.isMuted) break
@@ -248,10 +250,15 @@ object PalomaHarness {
                     if (clean.isEmpty()) continue
 
                     val req = if (secrets.hasElevenLabsKey) {
-                        val voiceId = if (looksFrench(clean)) secrets.elevenlabsVoiceIdFr else secrets.elevenlabsVoiceId
+                        val voiceId = lockedVoiceId ?: (
+                            if (looksFrench(clean)) secrets.elevenlabsVoiceIdFr else secrets.elevenlabsVoiceId
+                        ).also { lockedVoiceId = it }
                         val elBody = JSONObject().apply {
                             put("text", clean.take(1500))
                             put("model_id", secrets.elevenlabsModelId)
+                            if (previousText.isNotEmpty()) {
+                                put("previous_text", previousText.takeLast(300))
+                            }
                             put(
                                 "voice_settings",
                                 JSONObject().apply {
@@ -261,6 +268,7 @@ object PalomaHarness {
                                 },
                             )
                         }.toString()
+                        previousText = if (previousText.isEmpty()) clean else "$previousText $clean"
                         Request.Builder()
                             .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId/stream?output_format=pcm_24000")
                             .header("xi-api-key", secrets.elevenlabsApiKey)
