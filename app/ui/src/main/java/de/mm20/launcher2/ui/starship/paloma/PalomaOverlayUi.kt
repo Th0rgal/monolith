@@ -221,71 +221,149 @@ fun PalomaDynamicIslandPill(
         label = "pulse",
     )
 
+    val orbTransition = rememberInfiniteTransition(label = "orbShader")
+    val phaseAngle by orbTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "orbShaderAngle",
+    )
+
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(Color(0xFF0A0A0C))
             .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
             .clickable(onClick = onExpand)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Left of camera: animated agent activity indicator
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 3.dp, height = (8f + 6f * pulse).dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF199E70)),
-            )
-            Box(
-                modifier = Modifier
-                    .size(width = 3.dp, height = (14f - 5f * pulse).dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF86AEE4)),
-            )
-            Box(
-                modifier = Modifier
-                    .size(width = 3.dp, height = (7f + 7f * pulse).dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFFEAE5DC)),
-            )
-        }
-
-        // Camera punch-hole spacer
-        Spacer(modifier = Modifier.width(34.dp))
-
-        // Right of camera: Mute/Unmute + Stop
-        Text(
-            text = if (ui.isMuted) "MUTED" else "LIVE",
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = OrbMonoFontFamily,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Medium,
-            ),
-            color = if (ui.isMuted) Color(0xFF8E8E93) else Color(0xFFF4F4F5),
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onToggleMute)
-                .padding(horizontal = 5.dp, vertical = 2.dp),
-        )
+        // Left wing (equal 68.dp width to right wing so the center spacer aligns dead-center on the camera)
         Box(
-            modifier = Modifier
-                .size(16.dp)
-                .clip(CircleShape)
-                .background(Color(0xFFE05D5D))
-                .clickable(onClick = onStop),
-            contentAlignment = Alignment.Center,
+            modifier = Modifier.width(68.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OrbShaderMini(angleDeg = phaseAngle, pulse = pulse, size = 18.dp)
+                Text(
+                    text = "AI",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = OrbMonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = Color(0xFFD4D4D8),
+                )
+            }
+        }
+
+        // Camera punch-hole spacer (dead center)
+        Spacer(modifier = Modifier.width(44.dp))
+
+        // Right wing: Mute/Unmute + Stop (equal 68.dp width)
+        Row(
+            modifier = Modifier.width(68.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Text(
+                text = if (ui.isMuted) "MUTE" else "LIVE",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = OrbMonoFontFamily,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = if (ui.isMuted) Color(0xFF8E8E93) else Color(0xFFF4F4F5),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onToggleMute)
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
             Box(
                 modifier = Modifier
-                    .size(6.dp)
-                    .background(Color.White),
-            )
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFE05D5D))
+                    .clickable(onClick = onStop),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .background(Color.White),
+                )
+            }
         }
+    }
+}
+
+@Composable
+fun OrbShaderMini(
+    angleDeg: Float,
+    pulse: Float,
+    size: androidx.compose.ui.unit.Dp = 18.dp,
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val r = this.size.minDimension / 2f
+        val cx = this.size.width / 2f
+        val cy = this.size.height / 2f
+        val rad = Math.toRadians(angleDeg.toDouble())
+        val rad2 = Math.toRadians((-angleDeg * 1.4 + 110.0))
+
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFF199E70).copy(alpha = 0.55f + 0.25f * pulse),
+                    Color(0xFF3B82F6).copy(alpha = 0.30f),
+                    Color.Transparent,
+                ),
+                center = Offset(cx, cy),
+                radius = r * 1.15f,
+            ),
+            radius = r,
+            center = Offset(cx, cy),
+        )
+        val l1 = Offset(
+            cx + (r * 0.30f * kotlin.math.cos(rad)).toFloat(),
+            cy + (r * 0.30f * kotlin.math.sin(rad)).toFloat(),
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF34D399), Color(0xFF38BDF8).copy(alpha = 0.4f), Color.Transparent),
+                center = l1,
+                radius = r * 0.78f,
+            ),
+            radius = r * 0.85f,
+            center = Offset(cx, cy),
+        )
+        val l2 = Offset(
+            cx + (r * 0.28f * kotlin.math.cos(rad2)).toFloat(),
+            cy + (r * 0.28f * kotlin.math.sin(rad2)).toFloat(),
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFFA78BFA).copy(alpha = 0.85f), Color(0xFFFDE68A).copy(alpha = 0.35f), Color.Transparent),
+                center = l2,
+                radius = r * 0.72f,
+            ),
+            radius = r * 0.85f,
+            center = Offset(cx, cy),
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color.White.copy(alpha = 0.90f), Color.Transparent),
+                center = Offset(cx - r * 0.12f, cy - r * 0.14f),
+                radius = r * 0.42f,
+            ),
+            radius = r * 0.45f,
+            center = Offset(cx - r * 0.12f, cy - r * 0.14f),
+        )
     }
 }
