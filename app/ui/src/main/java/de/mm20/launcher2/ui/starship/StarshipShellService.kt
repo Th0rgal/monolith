@@ -876,14 +876,108 @@ private fun StarshipDynamicIsland(
     val media by StarshipLiveState.media.collectAsState()
     val agent by StarshipLiveState.agent.collectAsState()
     val palomaUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val notifRepo = remember {
+        try {
+            org.koin.core.context.GlobalContext.getOrNull()
+                ?.get<de.mm20.launcher2.notifications.NotificationRepository>()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+    val activeNotifs by remember(notifRepo) {
+        notifRepo?.notifications ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    var dismissedOrbKey by remember { mutableStateOf<String?>(null) }
+    val orbApprovalNotif = remember(activeNotifs, dismissedOrbKey) {
+        activeNotifs.firstOrNull { n ->
+            val pkg = n.packageName
+            val isOrb = pkg.startsWith("sh.sandboxed.dashboard")
+            val combined = "${n.title.orEmpty()} ${n.text.orEmpty()}".lowercase()
+            val isApproval = combined.contains("approv") ||
+                combined.contains("secret") ||
+                combined.contains("pending") ||
+                combined.contains("confirm")
+            isOrb && isApproval && n.key != dismissedOrbKey
+        }
+    }
     var expanded by remember { mutableStateOf(false) }
 
     val palomaControlling = palomaUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
     val agentActive = agent.phase != AgentPhase.Idle
     val isExpanded = expanded || agentActive
-    val visible = palomaControlling || isExpanded || media != null
+    val visible = palomaControlling || orbApprovalNotif != null || isExpanded || media != null
     LaunchedEffect(visible) { onVisibilityChange(visible) }
     if (!visible) return
+
+    if (orbApprovalNotif != null && !palomaControlling) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0xFF000000))
+                .border(1.dp, Color(0xFFE0A96D).copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.width(64.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE0A96D)),
+                )
+                Text(
+                    text = "SECRET",
+                    color = Color(0xFFF4F4F5),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+            Spacer(modifier = Modifier.width(34.dp))
+            Row(
+                modifier = Modifier.width(64.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Text(
+                    text = "OK",
+                    color = Color(0xFF0B0B0E),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xFFEAE5DC))
+                        .clickable {
+                            dismissedOrbKey = orbApprovalNotif.key
+                            try {
+                                val quickApprove = Intent("sh.sandboxed.dashboard.ACTION_QUICK_APPROVE").apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(quickApprove)
+                            } catch (_: Throwable) {
+                                onLaunch(orbApprovalNotif.packageName)
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = "×",
+                    color = Color(0xFF9A9AA0),
+                    fontSize = 14.sp,
+                    modifier = Modifier
+                        .clickable { dismissedOrbKey = orbApprovalNotif.key }
+                        .padding(horizontal = 2.dp),
+                )
+            }
+        }
+        return
+    }
 
     if (palomaControlling) {
         de.mm20.launcher2.ui.starship.paloma.PalomaDynamicIslandPill(
