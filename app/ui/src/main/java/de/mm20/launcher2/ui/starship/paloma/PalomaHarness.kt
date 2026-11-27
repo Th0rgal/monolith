@@ -84,13 +84,57 @@ object PalomaHarness {
         }
     }
 
+    private var tts: android.speech.tts.TextToSpeech? = null
+    @Volatile
+    private var ttsReady = false
+
+    private fun speakReply(context: Context, text: String) {
+        if (_state.value.isMuted || text.isBlank()) return
+        val appCtx = context.applicationContext
+        val clean = text.replace(Regex("[*_`#]+"), "").trim()
+        if (clean.isEmpty()) return
+        if (tts == null) {
+            tts = android.speech.tts.TextToSpeech(appCtx) { status ->
+                ttsReady = (status == android.speech.tts.TextToSpeech.SUCCESS)
+                if (ttsReady && !_state.value.isMuted) {
+                    tts?.speak(clean, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "paloma_reply")
+                }
+            }
+        } else if (ttsReady) {
+            tts?.speak(clean, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "paloma_reply")
+        }
+    }
+
+    private fun stopSpeaking() {
+        try {
+            tts?.stop()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun showError(message: String) {
+        stopSpeaking()
+        _state.update {
+            it.copy(
+                overlayVisible = true,
+                phase = PalomaPhase.Idle,
+                micAmplitude = 0f,
+                streamingReply = message,
+                latestProseBanner = message,
+            )
+        }
+    }
+
     fun toggleMute() {
-        _state.update { it.copy(isMuted = !it.isMuted) }
+        val nextMuted = !_state.value.isMuted
+        if (nextMuted) stopSpeaking()
+        _state.update { it.copy(isMuted = nextMuted) }
     }
 
     fun stopActiveRun() {
         activeJob?.cancel()
         activeJob = null
+        stopSpeaking()
         _state.update {
             it.copy(
                 phase = PalomaPhase.Idle,
@@ -265,6 +309,7 @@ object PalomaHarness {
                         ),
                     )
                 }
+                speakReply(context, finalReply)
                 return
             }
 

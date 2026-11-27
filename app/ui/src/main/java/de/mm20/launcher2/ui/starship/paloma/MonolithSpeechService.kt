@@ -116,16 +116,16 @@ class MonolithSpeechService : Service() {
                         val normAmp = ((rms - 180f) / 2800f).coerceIn(0f, 1f)
                         onAmplitude(normAmp)
 
-                        if (rms > 420f) {
+                        if (rms > 250f) {
                             heardSpeech = true
                             silentMs = 0L
                         } else if (heardSpeech) {
                             silentMs += 100L
-                            if (silentMs >= 750L) break
+                            if (silentMs >= 900L) break
                         }
 
                         val elapsed = System.currentTimeMillis() - startMs
-                        if (elapsed >= 12_000L || (!heardSpeech && elapsed >= 4_500L)) break
+                        if (elapsed >= 12_000L || (!heardSpeech && elapsed >= 5_500L)) break
                     }
                 } finally {
                     try {
@@ -137,17 +137,19 @@ class MonolithSpeechService : Service() {
                 }
 
                 val rawBytes = pcm.toByteArray()
+                android.util.Log.d("MonolithSpeech", "Capture done: heardSpeech=$heardSpeech bytes=${rawBytes.size}")
                 if (!heardSpeech || rawBytes.size < 3200) {
-                    onError("")
+                    onError("Didn't hear any speech.")
                     return@launch
                 }
 
                 val wav = wrapPcmAsWav(rawBytes, SAMPLE_RATE, 1, 16)
                 val text = transcribeWav(context, wav)
+                android.util.Log.d("MonolithSpeech", "Transcript result: '${text.take(80)}'")
                 if (text.isNotBlank()) {
                     onFinalTranscript(text)
                 } else {
-                    onError("Didn't catch that.")
+                    onError("Couldn't transcribe audio.")
                 }
             }
         }
@@ -172,9 +174,12 @@ class MonolithSpeechService : Service() {
                         if (resp.isSuccessful) {
                             val txt = JSONObject(resp.body?.string().orEmpty()).optString("text", "").trim()
                             if (txt.isNotEmpty()) return txt
+                        } else {
+                            android.util.Log.w("MonolithSpeech", "Spark Whisper HTTP ${resp.code}")
                         }
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    android.util.Log.w("MonolithSpeech", "Spark Whisper failed: ${t.message}")
                 }
             }
 
@@ -199,10 +204,15 @@ class MonolithSpeechService : Service() {
                         if (resp.isSuccessful) {
                             val txt = JSONObject(resp.body?.string().orEmpty()).optString("text", "").trim()
                             if (txt.isNotEmpty()) return txt
+                        } else {
+                            android.util.Log.w("MonolithSpeech", "OpenAI STT HTTP ${resp.code}: ${resp.body?.string()?.take(160)}")
                         }
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    android.util.Log.e("MonolithSpeech", "OpenAI STT failed", t)
                 }
+            } else {
+                android.util.Log.w("MonolithSpeech", "No OpenAI API key in paloma_secrets.json")
             }
 
             return ""

@@ -234,13 +234,15 @@ class StarshipShellService : Service() {
                 )
             },
             onFinalTranscript = { text ->
+                android.util.Log.d("StarshipShell", "Paloma transcript: $text")
                 de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(this, text, showOverlay = true)
             },
             onError = { err ->
+                android.util.Log.w("StarshipShell", "Paloma STT error: $err")
                 if (err.isBlank()) {
                     de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this)
                 } else {
-                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopActiveRun()
+                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.showError(err)
                 }
             },
         )
@@ -488,7 +490,19 @@ class StarshipShellService : Service() {
             .setContentIntent(openIntent)
             .build()
 
-        startForeground(NOTIF_ID, notif)
+        if (Build.VERSION.SDK_INT >= 34) {
+            val hasMic = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            val fgsType = if (hasMic) {
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            startForeground(NOTIF_ID, notif, fgsType)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
     }
 
     private fun attachOverlay() {
