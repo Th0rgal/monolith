@@ -379,21 +379,15 @@ class StarshipShellService : Service() {
                 } catch (t: Throwable) {
                     android.util.Log.w("StarshipShell", "Main wallpaper setBitmap failed: ${t.message}")
                 }
+                // Also keep Motorola's external cover lockscreen wallpaper (CLI flags 4/8 + /data/system/users/0/wallpaper_cli*)
+                // synced to the exact 1080x1272 bottom crop matching the main screen's 1224x2992 zoom.
                 try {
-                    wm.setBitmap(bmp, null, true, 4)
-                    wm.setBitmap(bmp, null, true, 8)
-                } catch (_: Throwable) {
-                }
-
-                // Also keep Motorola's external cover lockscreen wallpaper (/data/system/users/0/wallpaper_cli*)
-                // synced to the exact 1080x1272 bottom crop of the active Light/Dark wallpaper
-                // (reusing pre-cropped cache per theme so switching is instant).
-                try {
-                    val cliTmp = File(cacheDir, if (isDark) "wallpaper_cli_dark.jpg" else "wallpaper_cli_light.jpg")
-                    if (!cliTmp.exists() || cliTmp.lastModified() < file.lastModified()) {
-                        val targetW = 1080
-                        val targetH = 1272
-                        val scale = maxOf(targetW.toFloat() / bmp.width, targetH.toFloat() / bmp.height)
+                    val cliTmp = File(cacheDir, if (isDark) "wallpaper_cli_dark_v2.jpg" else "wallpaper_cli_light_v2.jpg")
+                    val targetW = 1080
+                    val targetH = 1272
+                    val cliBmp: android.graphics.Bitmap = if (!cliTmp.exists() || cliTmp.lastModified() < file.lastModified()) {
+                        val virtualMainH = targetW * (2992f / 1224f)
+                        val scale = maxOf(targetW.toFloat() / bmp.width, virtualMainH / bmp.height)
                         val sw = (bmp.width * scale).toInt().coerceAtLeast(targetW)
                         val sh = (bmp.height * scale).toInt().coerceAtLeast(targetH)
                         val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, sw, sh, true)
@@ -403,9 +397,17 @@ class StarshipShellService : Service() {
                         cliTmp.outputStream().use { out ->
                             cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
                         }
-                        cropped.recycle()
                         if (scaled !== bmp) scaled.recycle()
+                        cropped
+                    } else {
+                        BitmapFactory.decodeFile(cliTmp.absolutePath) ?: bmp
                     }
+                    try {
+                        wm.setBitmap(cliBmp, null, true, 4)
+                        wm.setBitmap(cliBmp, null, true, 8)
+                    } catch (_: Throwable) {
+                    }
+                    if (cliBmp !== bmp) cliBmp.recycle()
                     Runtime.getRuntime().exec(
                         arrayOf(
                             "su", "-c",
