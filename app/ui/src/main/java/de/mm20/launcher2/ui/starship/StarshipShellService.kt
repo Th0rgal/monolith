@@ -679,22 +679,19 @@ class StarshipShellService : Service() {
                 val show = pUi.overlayVisible
                 val controlling = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
                 val wantBlur = show && !controlling && pUi.backdropBlurEnabled
-                val animatedBlurPx by androidx.compose.animation.core.animateIntAsState(
-                    targetValue = if (wantBlur) (24 * density).toInt() else 0,
-                    animationSpec = androidx.compose.animation.core.tween(durationMillis = 180),
-                    label = "palomaBackdropBlur",
-                )
+
                 SideEffect {
                     val target = if (show) View.VISIBLE else View.GONE
                     if (this.visibility != target) this.visibility = target
+                }
 
-                    val backdropTarget = if (animatedBlurPx > 0) View.VISIBLE else View.GONE
-                    if (backdropView.visibility != backdropTarget) backdropView.visibility = backdropTarget
-                    if (animatedBlurPx > 0) {
+                androidx.compose.runtime.LaunchedEffect(wantBlur) {
+                    if (wantBlur) {
                         backdropParams.flags = backdropParams.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            backdropParams.blurBehindRadius = animatedBlurPx
+                            backdropParams.blurBehindRadius = (24 * density).toInt()
                         }
+                        backdropView.visibility = View.VISIBLE
                         try {
                             wm.updateViewLayout(backdropView, backdropParams)
                         } catch (_: Throwable) {
@@ -704,6 +701,7 @@ class StarshipShellService : Service() {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             backdropParams.blurBehindRadius = 0
                         }
+                        backdropView.visibility = View.GONE
                         try {
                             wm.updateViewLayout(backdropView, backdropParams)
                         } catch (_: Throwable) {
