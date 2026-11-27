@@ -288,7 +288,7 @@ object PalomaMcpClients {
                 put("prompt", prompt)
             }.toString()
             val req = Request.Builder()
-                .url("${secrets.orbApiUrl}/api/missions")
+                .url("${secrets.orbApiUrl}/api/control/missions")
                 .header("Authorization", "Bearer $token")
                 .post(body.toRequestBody(JSON_MEDIA))
                 .build()
@@ -307,7 +307,7 @@ object PalomaMcpClients {
         if (token.isBlank()) return "Orb API key not configured."
         return try {
             val req = Request.Builder()
-                .url("${secrets.orbApiUrl}/api/missions?limit=10")
+                .url("${secrets.orbApiUrl}/api/control/missions")
                 .header("Authorization", "Bearer $token")
                 .get()
                 .build()
