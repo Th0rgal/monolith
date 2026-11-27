@@ -44,6 +44,7 @@ data class PalomaUiState(
     val liveTranscript: String = "",
     val streamingReply: String = "",
     val latestProseBanner: String = "",
+    val activeStepLabel: String = "",
     val micAmplitude: Float = 0f,
     val isMuted: Boolean = false,
     val backdropBlurEnabled: Boolean = true,
@@ -72,6 +73,8 @@ object PalomaHarness {
             "Be crisp, calm, warm, and concise (1-3 sentences unless asked for detail). " +
             "Use tools when helpful: memory_recall/memory_retain for spark-memory, orb_start_mission/orb_list_missions for heavy tasks, " +
             "web_search for live facts, and phone_* tools to inspect or control the phone. " +
+            "For phone control: prefer phone_open_url for searches, phone_tap_text over raw coordinates, phone_scroll for scrolling, and phone_press_key for Back/Home/Media. " +
+            "Always pass a brief 'comment' (3-6 words, e.g. 'Opening DirtyBiology channel') on phone_* tool calls so Thomas sees your live progress. " +
             "Never narrate raw JSON or tool call syntax in your reply."
 
     fun releaseBackdropBlur() {
@@ -398,6 +401,8 @@ object PalomaHarness {
                 _state.update {
                     it.copy(
                         phase = PalomaPhase.Idle,
+                        backdropBlurEnabled = true,
+                        activeStepLabel = "",
                         streamingReply = finalReply,
                         latestProseBanner = finalReply,
                         messages = it.messages + PalomaMessage(
@@ -422,14 +427,18 @@ object PalomaHarness {
                 } catch (_: Throwable) {
                     JSONObject()
                 }
+                val stepLabel = PalomaMcpClients.describeToolStep(fnName, fnArgs)
                 if (fnName.startsWith("phone_") && fnName != "phone_save_note") {
                     controllingPhone = true
                     _state.update {
                         it.copy(
                             phase = PalomaPhase.ControllingPhone,
                             backdropBlurEnabled = false,
+                            activeStepLabel = stepLabel,
                         )
                     }
+                } else {
+                    _state.update { it.copy(activeStepLabel = stepLabel) }
                 }
                 val outcome = PalomaMcpClients.executeTool(context, secrets, fnName, fnArgs)
                 if (outcome.triggeredPhoneControl) {
@@ -438,6 +447,7 @@ object PalomaHarness {
                         it.copy(
                             phase = PalomaPhase.ControllingPhone,
                             backdropBlurEnabled = false,
+                            activeStepLabel = stepLabel,
                         )
                     }
                 }
@@ -450,7 +460,7 @@ object PalomaHarness {
             }
         }
 
-        _state.update { it.copy(phase = PalomaPhase.Idle) }
+        _state.update { it.copy(phase = PalomaPhase.Idle, backdropBlurEnabled = true, activeStepLabel = "") }
     }
 
     private fun callRouterWithFailover(

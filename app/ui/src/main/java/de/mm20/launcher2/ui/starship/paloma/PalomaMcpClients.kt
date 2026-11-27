@@ -56,15 +56,41 @@ object PalomaMcpClients {
             put(toolDef("orb_start_mission", "Start a long-running autonomous Orb mission for coding, research, or infrastructure tasks.", mapOf("title" to "Short mission title", "prompt" to "Detailed instructions for Orb"), listOf("title", "prompt")))
             put(toolDef("orb_list_missions", "List active Orb missions and their current status.", emptyMap(), emptyList()))
             put(toolDef("web_search", "Search the live web for up-to-date facts, news, weather, or documentation.", mapOf("query" to "Web search query"), listOf("query")))
-            put(toolDef("phone_get_screen", "Inspect the current Android screen interactive UI elements (triggers Dynamic Island mode).", emptyMap(), emptyList()))
-            put(toolDef("phone_tap", "Tap screen coordinates (x, y) on the phone.", mapOf("x" to "X pixel coordinate", "y" to "Y pixel coordinate"), listOf("x", "y")))
-            put(toolDef("phone_type", "Type text into the currently focused field on the phone.", mapOf("text" to "Text to type"), listOf("text")))
-            put(toolDef("phone_swipe", "Swipe from (x1, y1) to (x2, y2) on the phone.", mapOf("x1" to "Start X", "y1" to "Start Y", "x2" to "End X", "y2" to "End Y"), listOf("x1", "y1", "x2", "y2")))
-            put(toolDef("phone_open_app", "Open an Android app by name or package name.", mapOf("app" to "App name (e.g. spotify, camera, chrome, orb, scribe) or package name"), listOf("app")))
-            put(toolDef("phone_open_url", "Open a URL directly on the active screen (e.g. https://www.youtube.com/results?search_query=cat+videos or https://www.google.com/search?q=...). Prefer this for YouTube or web searches!", mapOf("url" to "Full https:// URL"), listOf("url")))
+            put(toolDef("phone_get_screen", "Inspect the current Android screen interactive UI elements (triggers Dynamic Island mode).", mapOf("comment" to "Optional 3-6 word status shown to user"), emptyList()))
+            put(toolDef("phone_tap_text", "Find and tap the first visible UI element whose text or content description matches 'query' (case-insensitive). Prefer this over raw phone_tap coordinates!", mapOf("query" to "Visible button/label text to tap", "comment" to "Optional 3-6 word status shown to user"), listOf("query")))
+            put(toolDef("phone_tap", "Tap exact screen coordinates (x, y) on the phone.", mapOf("x" to "X pixel coordinate", "y" to "Y pixel coordinate", "comment" to "Optional 3-6 word status shown to user"), listOf("x", "y")))
+            put(toolDef("phone_type", "Type text into the currently focused field on the phone and press Enter.", mapOf("text" to "Text to type", "comment" to "Optional 3-6 word status shown to user"), listOf("text")))
+            put(toolDef("phone_scroll", "Scroll the active screen cleanly in a direction.", mapOf("direction" to "One of: down, up, left, right", "comment" to "Optional 3-6 word status shown to user"), listOf("direction")))
+            put(toolDef("phone_press_key", "Press a hardware/navigation key on the phone.", mapOf("key" to "One of: back, home, enter, recent, volume_up, volume_down, media_play_pause", "comment" to "Optional 3-6 word status shown to user"), listOf("key")))
+            put(toolDef("phone_swipe", "Swipe from (x1, y1) to (x2, y2) on the phone.", mapOf("x1" to "Start X", "y1" to "Start Y", "x2" to "End X", "y2" to "End Y", "comment" to "Optional 3-6 word status shown to user"), listOf("x1", "y1", "x2", "y2")))
+            put(toolDef("phone_open_app", "Open an Android app by name or package name.", mapOf("app" to "App name (e.g. spotify, camera, chrome, orb, scribe) or package name", "comment" to "Optional 3-6 word status shown to user"), listOf("app")))
+            put(toolDef("phone_open_url", "Open a URL directly on the active screen (e.g. https://www.youtube.com/results?search_query=cat+videos or https://www.google.com/search?q=...). Prefer this for YouTube or web searches!", mapOf("url" to "Full https:// URL", "comment" to "Optional 3-6 word status shown to user"), listOf("url")))
             put(toolDef("phone_get_notifications", "Read active unread notifications on the phone.", emptyMap(), emptyList()))
             put(toolDef("phone_read_calendar", "Read upcoming calendar events for the next 48 hours.", emptyMap(), emptyList()))
             put(toolDef("phone_save_note", "Append a quick note to Monolith's Today Quick Note scratchpad.", mapOf("text" to "Note text to save"), listOf("text")))
+        }
+    }
+
+    fun describeToolStep(name: String, args: JSONObject): String {
+        val comment = args.optString("comment", "").trim()
+        if (comment.isNotEmpty()) return comment
+        return when (name) {
+            "phone_get_screen" -> "Reading screen…"
+            "phone_tap_text" -> "Tapping '${args.optString("query").take(24)}'…"
+            "phone_tap" -> "Tapping screen…"
+            "phone_type" -> "Typing '${args.optString("text").take(24)}'…"
+            "phone_scroll" -> "Scrolling ${args.optString("direction", "down")}…"
+            "phone_press_key" -> "Pressing ${args.optString("key", "back")}…"
+            "phone_swipe" -> "Swiping screen…"
+            "phone_open_app" -> "Opening ${args.optString("app").take(20)}…"
+            "phone_open_url" -> "Opening link…"
+            "web_search" -> "Searching web…"
+            "memory_recall" -> "Checking memory…"
+            "memory_retain" -> "Saving to memory…"
+            "orb_start_mission" -> "Starting Orb mission…"
+            "phone_get_notifications" -> "Reading notifications…"
+            "phone_read_calendar" -> "Checking calendar…"
+            else -> "Working…"
         }
     }
 
@@ -81,6 +107,52 @@ object PalomaMcpClients {
             "orb_list_missions" -> PalomaToolOutcome(orbListMissions(secrets))
             "web_search" -> PalomaToolOutcome(webSearch(secrets, args.optString("query")))
             "phone_get_screen" -> PalomaToolOutcome(phoneGetScreenTree(context), triggeredPhoneControl = true)
+            "phone_tap_text" -> {
+                val query = args.optString("query").trim()
+                val d = activeDisplayId(context)
+                val tree = phoneGetScreenTree(context)
+                val regex = Regex("""\b(\d+),(\d+)\b""")
+                val matchedLine = tree.lineSequence().firstOrNull { it.contains(query, ignoreCase = true) && regex.containsMatchIn(it) }
+                val match = matchedLine?.let { regex.find(it) }
+                if (match != null) {
+                    val x = match.groupValues[1].toInt()
+                    val y = match.groupValues[2].toInt()
+                    runRoot("input -d $d tap $x $y")
+                    PalomaToolOutcome("Tapped '$query' at ($x, $y) on display $d", triggeredPhoneControl = true)
+                } else {
+                    PalomaToolOutcome("Could not find element matching '$query' on screen. Try phone_get_screen or phone_scroll.", triggeredPhoneControl = true)
+                }
+            }
+            "phone_scroll" -> {
+                val dir = args.optString("direction", "down").lowercase(Locale.US)
+                val d = activeDisplayId(context)
+                val isCover = d != 0
+                val w = if (isCover) 1080 else 1224
+                val h = if (isCover) 1272 else 2992
+                val (x1, y1, x2, y2) = when (dir) {
+                    "up" -> listOf(w / 2, (h * 0.28f).toInt(), w / 2, (h * 0.78f).toInt())
+                    "left" -> listOf((w * 0.80f).toInt(), h / 2, (w * 0.20f).toInt(), h / 2)
+                    "right" -> listOf((w * 0.20f).toInt(), h / 2, (w * 0.80f).toInt(), h / 2)
+                    else -> listOf(w / 2, (h * 0.78f).toInt(), w / 2, (h * 0.28f).toInt())
+                }
+                runRoot("input -d $d swipe $x1 $y1 $x2 $y2 280")
+                PalomaToolOutcome("Scrolled $dir on display $d", triggeredPhoneControl = true)
+            }
+            "phone_press_key" -> {
+                val key = args.optString("key", "back").lowercase(Locale.US)
+                val d = activeDisplayId(context)
+                val keyCode = when (key) {
+                    "home" -> 3
+                    "enter" -> 66
+                    "recent" -> 187
+                    "volume_up" -> 24
+                    "volume_down" -> 25
+                    "media_play_pause" -> 85
+                    else -> 4 // back
+                }
+                runRoot("input -d $d keyevent $keyCode")
+                PalomaToolOutcome("Pressed $key (keycode $keyCode) on display $d", triggeredPhoneControl = true)
+            }
             "phone_tap" -> {
                 val x = args.optInt("x", 0)
                 val y = args.optInt("y", 0)

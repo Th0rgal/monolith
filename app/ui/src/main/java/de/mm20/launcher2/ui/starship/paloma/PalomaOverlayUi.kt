@@ -31,8 +31,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -148,14 +152,65 @@ fun PalomaBottomOverlayCard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val visible = ui.overlayVisible && ui.phase != PalomaPhase.ControllingPhone
+    val isControlling = ui.phase == PalomaPhase.ControllingPhone
+    val showCard = ui.overlayVisible && !isControlling
+    val showControlPill = ui.overlayVisible && isControlling && ui.activeStepLabel.isNotBlank()
     val surfaceColor = MonolithDesign.editorialSurface(isDark, alpha = if (isDark) 0.84f else 0.90f)
     val ink = MonolithDesign.cardInk(isDark)
     val meta = MonolithDesign.cardSecondary(isDark)
     val border = if (isDark) Color.White.copy(alpha = 0.16f) else Color(0xFF111318).copy(alpha = 0.12f)
 
+    // Compact live status pill during phone control (non-blocking, single-line)
     AnimatedVisibility(
-        visible = visible,
+        visible = showControlPill,
+        enter = fadeIn(tween(140)) + slideInVertically(tween(160)) { it / 2 },
+        exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 },
+        modifier = modifier,
+    ) {
+        val pillInf = rememberInfiniteTransition(label = "controlPillPulse")
+        val pillDotAlpha by pillInf.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+            label = "pillDotAlpha",
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xE60B0B0E))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE0A96D).copy(alpha = pillDotAlpha)),
+                )
+                Text(
+                    text = ui.activeStepLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = OrbMonoFontFamily,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = Color(0xFFF4F4F5),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
+    AnimatedVisibility(
+        visible = showCard,
         enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 3 },
         exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 3 },
         modifier = modifier,
@@ -269,68 +324,45 @@ fun PalomaDynamicIslandPill(
     onStop: () -> Unit,
     onExpand: () -> Unit,
 ) {
-    val inf = rememberInfiniteTransition(label = "islandPulse")
-    val pulse by inf.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
-        label = "pulse",
-    )
-
-    val orbTransition = rememberInfiniteTransition(label = "orbShader")
-    val phaseAngle by orbTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "orbShaderAngle",
-    )
+    // Continuous monotonic clock so the Orb shader flows smoothly forever without ever resetting.
+    var timeSec by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        val startNanos = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { now ->
+                timeSec = (now - startNanos) / 1_000_000_000f
+            }
+        }
+    }
 
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(Color(0xFF0A0A0C))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
+            .background(Color(0xFF000000))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(999.dp))
             .clickable(onClick = onExpand)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Left wing (equal 68.dp width to right wing so the center spacer aligns dead-center on the camera)
+        // Compact left wing hugging the punch-hole: larger Orb (24.dp)
         Box(
-            modifier = Modifier.width(68.dp),
+            modifier = Modifier.width(34.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            OrbShaderMini(angleDeg = phaseAngle, pulse = pulse, size = 20.dp)
+            OrbShaderMini(timeSec = timeSec, size = 24.dp)
         }
 
         // Camera punch-hole spacer (dead center)
-        Spacer(modifier = Modifier.width(44.dp))
+        Spacer(modifier = Modifier.width(36.dp))
 
-        // Right wing: Mute/Unmute + Stop (equal 68.dp width)
-        Row(
-            modifier = Modifier.width(68.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.End,
+        // Compact right wing (matching 34.dp width): clean Stop control
+        Box(
+            modifier = Modifier.width(34.dp),
+            contentAlignment = Alignment.CenterEnd,
         ) {
-            Text(
-                text = if (ui.isMuted) "MUTE" else "LIVE",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = OrbMonoFontFamily,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                ),
-                color = if (ui.isMuted) Color(0xFF8E8E93) else Color(0xFFF4F4F5),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onToggleMute)
-                    .padding(horizontal = 5.dp, vertical = 2.dp),
-            )
-            Spacer(modifier = Modifier.width(4.dp))
             Box(
                 modifier = Modifier
-                    .size(16.dp)
+                    .size(20.dp)
                     .clip(CircleShape)
                     .background(Color(0xFFE05D5D))
                     .clickable(onClick = onStop),
@@ -338,7 +370,8 @@ fun PalomaDynamicIslandPill(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
+                        .size(7.dp)
+                        .clip(RoundedCornerShape(1.5.dp))
                         .background(Color.White),
                 )
             }
@@ -350,7 +383,6 @@ private const val ORB_SHADER_AGSL = """
     uniform shader uOrbTex;
     uniform float2 uRes;
     uniform float uTime;
-    uniform float uPulse;
 
     float evalStudioEnv(float2 p) {
         float u = p.x;
@@ -385,28 +417,24 @@ private const val ORB_SHADER_AGSL = """
         float2 p = uv * 2.0 - 1.0;
         float r = length(p);
         float2 flow = float2(
-            valueNoise(p * 2.6 + float2(uTime * 0.65, -uTime * 0.45)),
-            valueNoise(p * 2.6 + float2(-uTime * 0.50, uTime * 0.60) + float2(11.3, 7.1))
-        ) * (0.045 * smoothstep(1.0, 0.15, r));
+            valueNoise(p * 2.4 + float2(uTime * 0.45, -uTime * 0.32)),
+            valueNoise(p * 2.4 + float2(-uTime * 0.35, uTime * 0.42) + float2(11.3, 7.1))
+        ) * (0.042 * smoothstep(1.0, 0.15, r));
 
         float2 sampleCoord = clamp((uv + flow) * uRes, float2(0.0), uRes - float2(1.0));
         half4 base = uOrbTex.eval(sampleCoord);
 
-        // Studio environment relighting + iridescent metallic sheen from Th0rgal/orb-shader
-        float env = evalStudioEnv(p * 0.85 + float2(cos(uTime) * 0.25, sin(uTime) * 0.25));
-        float rim = smoothstep(0.45, 0.98, r) * (1.0 - smoothstep(0.95, 1.02, r));
-        float3 irid = 0.5 + 0.5 * cos(6.28318 * (r * 0.9 - uTime * 0.28 + float3(0.0, 0.33, 0.67)));
-        float3 rgb = float3(base.rgb) * (0.88 + 0.26 * env + 0.10 * uPulse);
-        rgb += irid * rim * (0.28 + 0.16 * uPulse);
+        // Clean monochrome studio relighting (no rainbow background tint)
+        float env = evalStudioEnv(p * 0.85 + float2(cos(uTime * 0.7) * 0.22, sin(uTime * 0.7) * 0.22));
+        float3 rgb = float3(base.rgb) * (0.88 + 0.24 * env);
         return half4(half3(clamp(rgb, 0.0, 1.0)), base.a);
     }
 """
 
 @Composable
 fun OrbShaderMini(
-    angleDeg: Float,
-    pulse: Float,
-    size: androidx.compose.ui.unit.Dp = 20.dp,
+    timeSec: Float,
+    size: androidx.compose.ui.unit.Dp = 24.dp,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val orbBitmap = remember {
@@ -417,7 +445,6 @@ fun OrbShaderMini(
     }
     if (android.os.Build.VERSION.SDK_INT >= 33 && orbBitmap != null) {
         val runtimeShader = remember { android.graphics.RuntimeShader(ORB_SHADER_AGSL) }
-        val timeSec = angleDeg / 60f
         Canvas(modifier = Modifier.size(size).clip(CircleShape)) {
             val w = this.size.width.coerceAtLeast(1f)
             val h = this.size.height.coerceAtLeast(1f)
@@ -433,7 +460,6 @@ fun OrbShaderMini(
             runtimeShader.setInputShader("uOrbTex", scaled)
             runtimeShader.setFloatUniform("uRes", w, h)
             runtimeShader.setFloatUniform("uTime", timeSec)
-            runtimeShader.setFloatUniform("uPulse", pulse)
             drawRect(brush = androidx.compose.ui.graphics.ShaderBrush(runtimeShader))
         }
     } else if (orbBitmap != null) {
