@@ -257,11 +257,19 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
 
             if (ui.phase == PalomaPhase.Thinking || ui.phase == PalomaPhase.Streaming || ui.phase == PalomaPhase.ControllingPhone) {
                 item {
-                    Text(
-                        text = if (ui.streamingReply.isNotBlank()) ui.streamingReply else "Thinking…",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = meta,
-                    )
+                    if (ui.streamingReply.isNotBlank()) {
+                        val codeBg = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f)
+                        val formatted = remember(ui.streamingReply, isDark) {
+                            parsePalomaMarkdown(ui.streamingReply, codeBg)
+                        }
+                        Text(
+                            text = formatted,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = ink,
+                        )
+                    } else {
+                        PalomaThinkingDots(color = meta)
+                    }
                 }
             }
         }
@@ -369,8 +377,13 @@ private fun ChatMessageRow(
             letterSpacing = 0.8.sp,
             color = meta,
         )
+        val codeBg = ink.copy(alpha = 0.08f)
+        val formatted = remember(msg.text, codeBg) {
+            if (isUser) androidx.compose.ui.text.AnnotatedString(msg.text)
+            else parsePalomaMarkdown(msg.text, codeBg)
+        }
         Text(
-            text = msg.text,
+            text = formatted,
             style = MaterialTheme.typography.bodyLarge.copy(
                 fontSize = 16.sp,
                 lineHeight = 24.sp,

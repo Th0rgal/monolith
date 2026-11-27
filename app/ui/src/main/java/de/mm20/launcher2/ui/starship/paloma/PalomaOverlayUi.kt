@@ -290,24 +290,174 @@ fun PalomaBottomOverlayCard(
                 )
             }
 
-            val bodyText = when {
-                ui.streamingReply.isNotBlank() -> ui.streamingReply
-                ui.phase == PalomaPhase.Thinking && ui.liveTranscript.isNotBlank() -> "“${ui.liveTranscript}”\nThinking…"
-                ui.phase == PalomaPhase.Thinking -> "Thinking…"
-                ui.liveTranscript.isNotBlank() -> ui.liveTranscript
-                ui.phase == PalomaPhase.Listening -> "Listening…"
-                else -> "How can I help?"
+            val codeBg = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f)
+            when {
+                ui.streamingReply.isNotBlank() -> {
+                    val formatted = remember(ui.streamingReply, isDark) {
+                        parsePalomaMarkdown(ui.streamingReply, codeBg)
+                    }
+                    Text(
+                        text = formatted,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 16.sp,
+                            lineHeight = 23.sp,
+                        ),
+                        color = ink,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                ui.phase == PalomaPhase.Thinking -> {
+                    if (ui.liveTranscript.isNotBlank()) {
+                        Text(
+                            text = ui.liveTranscript,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                            ),
+                            color = meta,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    PalomaThinkingDots(color = meta)
+                }
+                ui.liveTranscript.isNotBlank() -> {
+                    Text(
+                        text = ui.liveTranscript,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 16.sp,
+                            lineHeight = 23.sp,
+                        ),
+                        color = ink,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                ui.phase == PalomaPhase.Listening -> {
+                    PalomaThinkingDots(color = Color(0xFF86AEE4))
+                }
+                else -> {
+                    Text(
+                        text = "How can I help?",
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 16.sp,
+                            lineHeight = 23.sp,
+                        ),
+                        color = meta,
+                    )
+                }
             }
-            Text(
-                text = bodyText,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 16.sp,
-                    lineHeight = 23.sp,
-                ),
-                color = ink,
-                maxLines = 6,
-                overflow = TextOverflow.Ellipsis,
+        }
+    }
+}
+
+@Composable
+fun PalomaThinkingDots(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val inf = rememberInfiniteTransition(label = "thinkingDots")
+    val phase by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "thinkingPhase",
+    )
+    Row(
+        modifier = modifier.padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (i in 0..2) {
+            val dist = kotlin.math.abs(((phase - i + 3f) % 3f).let { if (it > 1.5f) 3f - it else it })
+            val alpha = (1f - (dist / 1.1f).coerceIn(0f, 1f)) * 0.72f + 0.28f
+            val dotSize = 6.dp + (2.dp * (1f - (dist / 1.1f).coerceIn(0f, 1f)))
+            Box(
+                modifier = Modifier
+                    .size(dotSize)
+                    .clip(CircleShape)
+                    .background(color.copy(alpha = alpha)),
             )
+        }
+    }
+}
+
+/**
+ * Lightweight inline Markdown renderer for Paloma replies:
+ * supports **bold**, *italic*, `code`, # headings, and - / * bullet lists.
+ */
+fun parsePalomaMarkdown(
+    raw: String,
+    codeBg: Color,
+): androidx.compose.ui.text.AnnotatedString {
+    return androidx.compose.ui.text.buildAnnotatedString {
+        val lines = raw.split('\n')
+        lines.forEachIndexed { lineIdx, rawLine ->
+            if (lineIdx > 0) append('\n')
+            var line = rawLine
+            var isHeading = false
+            when {
+                line.startsWith("### ") -> { line = line.removePrefix("### "); isHeading = true }
+                line.startsWith("## ") -> { line = line.removePrefix("## "); isHeading = true }
+                line.startsWith("# ") -> { line = line.removePrefix("# "); isHeading = true }
+                line.startsWith("- ") -> line = "• " + line.removePrefix("- ")
+                line.startsWith("* ") -> line = "• " + line.removePrefix("* ")
+            }
+            if (isHeading) {
+                pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold))
+            }
+            var i = 0
+            while (i < line.length) {
+                when {
+                    line.startsWith("**", i) -> {
+                        val end = line.indexOf("**", i + 2)
+                        if (end > i + 2) {
+                            pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold))
+                            append(line.substring(i + 2, end))
+                            pop()
+                            i = end + 2
+                        } else {
+                            append(line[i]); i++
+                        }
+                    }
+                    line[i] == '`' -> {
+                        val end = line.indexOf('`', i + 1)
+                        if (end > i + 1) {
+                            pushStyle(
+                                androidx.compose.ui.text.SpanStyle(
+                                    fontFamily = OrbMonoFontFamily,
+                                    background = codeBg,
+                                )
+                            )
+                            append(line.substring(i + 1, end))
+                            pop()
+                            i = end + 1
+                        } else {
+                            append(line[i]); i++
+                        }
+                    }
+                    line[i] == '*' && (i == 0 || line[i - 1] != '*') -> {
+                        val end = line.indexOf('*', i + 1)
+                        if (end > i + 1 && !line.substring(i + 1, end).contains(' ').let { false }) {
+                            pushStyle(androidx.compose.ui.text.SpanStyle(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic))
+                            append(line.substring(i + 1, end))
+                            pop()
+                            i = end + 1
+                        } else {
+                            append(line[i]); i++
+                        }
+                    }
+                    else -> {
+                        append(line[i])
+                        i++
+                    }
+                }
+            }
+            if (isHeading) pop()
         }
     }
 }
@@ -424,10 +574,13 @@ private const val ORB_SHADER_AGSL = """
         float2 sampleCoord = clamp((uv + flow) * uRes, float2(0.0), uRes - float2(1.0));
         half4 base = uOrbTex.eval(sampleCoord);
 
-        // Clean monochrome studio relighting (no rainbow background tint)
+        // Clean monochrome studio relighting + circular alpha mask (no pure-black background)
         float env = evalStudioEnv(p * 0.85 + float2(cos(uTime * 0.7) * 0.22, sin(uTime * 0.7) * 0.22));
         float3 rgb = float3(base.rgb) * (0.88 + 0.24 * env);
-        return half4(half3(clamp(rgb, 0.0, 1.0)), base.a);
+        float lum = dot(float3(base.rgb), float3(0.299, 0.587, 0.114));
+        float circleMask = 1.0 - smoothstep(0.86, 0.98, r);
+        float alpha = base.a * circleMask * smoothstep(0.03, 0.16, lum);
+        return half4(half3(clamp(rgb, 0.0, 1.0)) * alpha, alpha);
     }
 """
 
