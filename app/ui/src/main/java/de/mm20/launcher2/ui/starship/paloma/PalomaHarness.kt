@@ -397,7 +397,25 @@ object PalomaHarness {
             }
 
             if (toolCalls == null || toolCalls.length() == 0) {
-                val finalReply = content.ifBlank { "Done." }
+                var finalReply = content
+                if (finalReply.isBlank() && executedTools.isNotEmpty()) {
+                    // Model finished tool calls without prose: force a concise spoken answer.
+                    apiMessages.put(
+                        JSONObject().put("role", "user").put(
+                            "content",
+                            "Now give a direct, concise spoken answer (1-3 sentences) to Thomas based on what you just did and saw."
+                        )
+                    )
+                    val summaryJson = try {
+                        callRouterWithFailover(secrets, apiMessages, toolsSchema, allowTools = false)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    val summaryMsg = summaryJson?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                    val summaryText = if (summaryMsg == null || summaryMsg.isNull("content")) "" else summaryMsg.optString("content", "").trim()
+                    if (summaryText.isNotEmpty()) finalReply = summaryText
+                }
+                finalReply = finalReply.ifBlank { "Done." }
                 _state.update {
                     it.copy(
                         phase = PalomaPhase.Idle,
@@ -482,12 +500,15 @@ object PalomaHarness {
         secrets: PalomaSecrets,
         messages: JSONArray,
         tools: JSONArray,
+        allowTools: Boolean = true,
     ): JSONObject {
         val payload = JSONObject().apply {
             put("model", secrets.model)
             put("messages", messages)
-            put("tools", tools)
-            put("tool_choice", "auto")
+            if (allowTools) {
+                put("tools", tools)
+                put("tool_choice", "auto")
+            }
             put("max_tokens", 512)
         }.toString()
 
