@@ -108,7 +108,7 @@ object PalomaHarness {
             try {
                 val bodyJson = JSONObject().apply {
                     put("model", secrets.openaiTtsModel)
-                    put("voice", "coral")
+                    put("voice", "marin")
                     put("input", clean.take(1500))
                     put("response_format", "pcm")
                     put("instructions", "Speak naturally, warmly, and concisely in the exact language of the text.")
@@ -420,6 +420,15 @@ object PalomaHarness {
                     JSONObject(fn.optString("arguments", "{}"))
                 } catch (_: Throwable) {
                     JSONObject()
+                }
+                if (fnName.startsWith("phone_") && fnName != "phone_save_note") {
+                    controllingPhone = true
+                    _state.update {
+                        it.copy(
+                            phase = PalomaPhase.ControllingPhone,
+                            backdropBlurEnabled = false,
+                        )
+                    }
                 }
                 val outcome = PalomaMcpClients.executeTool(context, secrets, fnName, fnArgs)
                 if (outcome.triggeredPhoneControl) {
