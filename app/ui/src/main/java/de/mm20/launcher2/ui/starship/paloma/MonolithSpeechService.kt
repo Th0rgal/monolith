@@ -112,7 +112,7 @@ class MonolithSpeechService : Service() {
                 if (secrets.hasElevenLabsKey) {
                     try {
                         val wsReq = Request.Builder()
-                            .url("wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=scribe_v2_realtime&audio_format=pcm_16000&commit_strategy=vad")
+                            .url("wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=scribe_v2_realtime&audio_format=pcm_16000&commit_strategy=vad&vad_silence_threshold_secs=1.3")
                             .header("xi-api-key", secrets.elevenlabsApiKey)
                             .build()
                         scribeWs = PalomaConfig.httpClient.newWebSocket(

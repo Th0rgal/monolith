@@ -262,7 +262,7 @@ object PalomaHarness {
                             )
                         }.toString()
                         Request.Builder()
-                            .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId/stream?output_format=pcm_24000&optimize_streaming_latency=3")
+                            .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId/stream?output_format=pcm_24000")
                             .header("xi-api-key", secrets.elevenlabsApiKey)
                             .post(elBody.toRequestBody(JSON_MEDIA))
                             .build()

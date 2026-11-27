@@ -65,6 +65,7 @@ object PalomaMcpClients {
             put(toolDef("phone_swipe", "Swipe from (x1, y1) to (x2, y2) on the phone.", mapOf("x1" to "Start X", "y1" to "Start Y", "x2" to "End X", "y2" to "End Y", "comment" to "Optional 3-6 word status shown to user"), listOf("x1", "y1", "x2", "y2")))
             put(toolDef("phone_open_app", "Open an Android app by name or package name.", mapOf("app" to "App name (e.g. spotify, camera, chrome, orb, scribe) or package name", "comment" to "Optional 3-6 word status shown to user"), listOf("app")))
             put(toolDef("phone_open_url", "Open a URL directly on the active screen (e.g. https://www.youtube.com/results?search_query=cat+videos or https://www.google.com/search?q=...). Prefer this for YouTube or web searches!", mapOf("url" to "Full https:// URL", "comment" to "Optional 3-6 word status shown to user"), listOf("url")))
+            put(toolDef("phone_wait", "Wait briefly (0.5 to 4 seconds) for a web page or app to finish loading before reading the screen.", mapOf("seconds" to "Seconds to wait (e.g. 1.5)", "comment" to "Optional 3-6 word status shown to user"), listOf("seconds")))
             put(toolDef("phone_get_notifications", "Read active unread notifications on the phone.", emptyMap(), emptyList()))
             put(toolDef("phone_read_calendar", "Read upcoming calendar events for the next 48 hours.", emptyMap(), emptyList()))
             put(toolDef("phone_save_note", "Append a quick note to Monolith's Today Quick Note scratchpad.", mapOf("text" to "Note text to save"), listOf("text")))
@@ -84,6 +85,7 @@ object PalomaMcpClients {
             "phone_swipe" -> "Swiping screen…"
             "phone_open_app" -> "Opening ${args.optString("app").take(20)}…"
             "phone_open_url" -> "Opening link…"
+            "phone_wait" -> "Waiting for page…"
             "web_search" -> "Searching web…"
             "memory_recall" -> "Checking memory…"
             "memory_retain" -> "Saving to memory…"
@@ -120,8 +122,11 @@ object PalomaMcpClients {
                     val a11yOk = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
                         ?.dispatchTapGesture(d, x.toFloat(), y.toFloat()) == true
                     if (!a11yOk) runRoot("input -d $d tap $x $y")
-                    Thread.sleep(350L)
-                    PalomaToolOutcome("Tapped '$query' at ($x, $y) on display $d", triggeredPhoneControl = true)
+                    Thread.sleep(450L)
+                    val afterTree = phoneGetScreenTree(context)
+                    val changed = afterTree != tree
+                    val note = if (changed) "Screen updated." else "WARNING: screen unchanged — try a different element, phone_tap(x,y), or phone_scroll."
+                    PalomaToolOutcome("Tapped '$query' at ($x, $y) on display $d. $note", triggeredPhoneControl = true)
                 } else {
                     PalomaToolOutcome("Could not find element matching '$query' on screen. Try phone_get_screen or phone_scroll.", triggeredPhoneControl = true)
                 }
@@ -129,6 +134,7 @@ object PalomaMcpClients {
             "phone_scroll" -> {
                 val dir = args.optString("direction", "down").lowercase(Locale.US)
                 val d = activeDisplayId(context)
+                val beforeTree = phoneGetScreenTree(context)
                 val a11yOk = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
                     ?.scrollDisplay(d, dir) == true
                 if (!a11yOk) {
@@ -143,8 +149,15 @@ object PalomaMcpClients {
                     }
                     runRoot("input -d $d swipe $x1 $y1 $x2 $y2 280")
                 }
-                Thread.sleep(380L)
-                PalomaToolOutcome("Scrolled $dir on display $d (via ${if (a11yOk) "a11y" else "root"})", triggeredPhoneControl = true)
+                Thread.sleep(450L)
+                val afterTree = phoneGetScreenTree(context)
+                val note = if (afterTree != beforeTree) "Screen updated." else "WARNING: screen unchanged (may be at end of scroll or non-scrollable)."
+                PalomaToolOutcome("Scrolled $dir on display $d. $note", triggeredPhoneControl = true)
+            }
+            "phone_wait" -> {
+                val secs = args.optDouble("seconds", 1.5).coerceIn(0.5, 4.0)
+                Thread.sleep((secs * 1000.0).toLong())
+                PalomaToolOutcome("Waited ${secs}s.", triggeredPhoneControl = true)
             }
             "phone_press_key" -> {
                 val key = args.optString("key", "back").lowercase(Locale.US)
