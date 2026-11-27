@@ -81,7 +81,7 @@ fun PalomaPerimeterAura(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5200, easing = LinearEasing),
+            animation = tween(durationMillis = 9000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "auraAngle",
@@ -177,7 +177,7 @@ fun PalomaBottomOverlayCard(
         val pillDotAlpha by pillInf.animateFloat(
             initialValue = 0.35f,
             targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+            animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
             label = "pillDotAlpha",
         )
         Box(
@@ -238,7 +238,7 @@ fun PalomaBottomOverlayCard(
             val dotAlpha by statusInf.animateFloat(
                 initialValue = 0.30f,
                 targetValue = 1.0f,
-                animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+                animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
                 label = "dotAlpha",
             )
             val dotColor = when (ui.phase) {
@@ -367,7 +367,7 @@ fun PalomaThinkingDots(
         initialValue = 0f,
         targetValue = 3f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
+            animation = tween(durationMillis = 1800, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "thinkingPhase",
