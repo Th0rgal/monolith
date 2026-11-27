@@ -428,6 +428,41 @@ class MonolithCoverActivity : ComponentActivity() {
                             }
                         }
 
+                        val palomaUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
+                        val palomaDark = de.mm20.launcher2.ui.locals.LocalDarkTheme.current
+                        if (palomaUi.overlayVisible) {
+                            de.mm20.launcher2.ui.starship.paloma.PalomaPerimeterAura(
+                                phase = palomaUi.phase,
+                                amplitude = palomaUi.micAmplitude,
+                                isDark = palomaDark,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(bottom = 10.dp),
+                                contentAlignment = Alignment.BottomCenter,
+                            ) {
+                                de.mm20.launcher2.ui.starship.paloma.PalomaBottomOverlayCard(
+                                    ui = palomaUi,
+                                    isDark = palomaDark,
+                                    onOpenFullApp = {
+                                        val chatIntent = Intent(
+                                            this@MonolithCoverActivity,
+                                            de.mm20.launcher2.ui.starship.paloma.PalomaChatActivity::class.java,
+                                        ).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        startActivity(chatIntent)
+                                        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this@MonolithCoverActivity)
+                                    },
+                                    onDismiss = {
+                                        de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
+                                        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this@MonolithCoverActivity)
+                                    },
+                                )
+                            }
+                        }
+
                         AnimatedVisibility(
                             visible = showNotifications,
                             enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 5 },
