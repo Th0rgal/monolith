@@ -104,9 +104,9 @@ class MonolithSpeechService : Service() {
 
                 try {
                     recorder.startRecording()
-                    while (true) {
+                    while (captureJob?.isActive == true) {
                         val read = recorder.read(buf, 0, buf.size)
-                        if (read <= 0) break
+                        if (read <= 0 || captureJob?.isActive != true) break
 
                         var sumSq = 0.0
                         val bytes = ByteArray(read * 2)
@@ -161,8 +161,10 @@ class MonolithSpeechService : Service() {
                     } catch (_: Throwable) {
                     }
                     recorder.release()
-                    onAmplitude(0f)
+                    if (captureJob?.isActive == true) onAmplitude(0f)
                 }
+
+                if (captureJob?.isActive != true) return@launch
 
                 val rawBytes = pcm.toByteArray()
                 android.util.Log.d(
