@@ -1,6 +1,7 @@
 package de.mm20.launcher2.ui.starship.paloma
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -228,6 +229,12 @@ fun PalomaBottomOverlayCard(
                 .background(surfaceColor)
                 .border(1.dp, border, RoundedCornerShape(22.dp))
                 .clickable(onClick = onOpenFullApp)
+                .animateContentSize(
+                    animationSpec = androidx.compose.animation.core.spring(
+                        dampingRatio = 0.85f,
+                        stiffness = 320f,
+                    )
+                )
                 .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -276,9 +283,10 @@ fun PalomaBottomOverlayCard(
                         text = statusText,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = OrbMonoFontFamily,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
                         ),
-                        letterSpacing = 1.sp,
+                        letterSpacing = 1.1.sp,
                         color = meta,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -296,6 +304,14 @@ fun PalomaBottomOverlayCard(
             }
 
             val codeBg = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f)
+            val userTranscriptStyle = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 14.5.sp,
+                lineHeight = 20.sp,
+            )
+            val palomaReplyStyle = MaterialTheme.typography.bodyLarge.copy(
+                fontSize = 16.sp,
+                lineHeight = 24.sp,
+            )
             when {
                 ui.streamingReply.isNotBlank() -> {
                     val formatted = remember(ui.streamingReply, isDark) {
@@ -303,10 +319,7 @@ fun PalomaBottomOverlayCard(
                     }
                     Text(
                         text = formatted,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = 16.sp,
-                            lineHeight = 23.sp,
-                        ),
+                        style = palomaReplyStyle,
                         color = ink,
                         maxLines = 6,
                         overflow = TextOverflow.Ellipsis,
@@ -316,12 +329,9 @@ fun PalomaBottomOverlayCard(
                     if (ui.liveTranscript.isNotBlank()) {
                         Text(
                             text = ui.liveTranscript,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                            ),
+                            style = userTranscriptStyle,
                             color = meta,
-                            maxLines = 2,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -330,12 +340,9 @@ fun PalomaBottomOverlayCard(
                 ui.liveTranscript.isNotBlank() -> {
                     Text(
                         text = ui.liveTranscript,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = 16.sp,
-                            lineHeight = 23.sp,
-                        ),
-                        color = ink,
-                        maxLines = 6,
+                        style = userTranscriptStyle,
+                        color = meta,
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -345,10 +352,7 @@ fun PalomaBottomOverlayCard(
                 else -> {
                     Text(
                         text = "How can I help?",
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = 16.sp,
-                            lineHeight = 23.sp,
-                        ),
+                        style = userTranscriptStyle,
                         color = meta,
                     )
                 }
