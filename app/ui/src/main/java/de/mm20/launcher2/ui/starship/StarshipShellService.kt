@@ -764,6 +764,11 @@ class StarshipShellService : Service() {
             }
         }
         bottomDialog.setContentView(bottomView)
+        bottomDialog.window?.decorView?.let { decor ->
+            decor.setViewTreeLifecycleOwner(owner)
+            decor.setViewTreeViewModelStoreOwner(owner)
+            decor.setViewTreeSavedStateRegistryOwner(owner)
+        }
 
         // Drive bottomDialog visibility + independent card-local blur directly on Main thread
         serviceScope.launch(Dispatchers.Main) {
