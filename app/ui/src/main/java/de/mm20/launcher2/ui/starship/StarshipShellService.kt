@@ -637,11 +637,8 @@ class StarshipShellService : Service() {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
         }
-        auraView.visibility = View.GONE
-        wm.addView(auraView, auraParams)
-
-        // Tap-to-unblur backdrop: intercepts a tap on the blurred background, smoothly animates
-        // blur off, and becomes pass-through (GONE) so the app behind is interactive while keeping Paloma at the bottom.
+        // Tap-to-unblur backdrop: added BEFORE auraView so the glowing perimeter border
+        // renders cleanly IN FRONT OF the fullscreen blur on the main screen.
         val backdropView = View(this).apply {
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
             setOnClickListener {
@@ -663,6 +660,9 @@ class StarshipShellService : Service() {
             }
         }
         wm.addView(backdropView, backdropParams)
+
+        auraView.visibility = View.GONE
+        wm.addView(auraView, auraParams)
 
         // Drive backdrop blur directly from PalomaHarness.state on the Main thread (zero Compose
         // lifecycle lag) so phone control or tap-to-unblur clears BLUR_BEHIND in <1ms.
@@ -709,18 +709,32 @@ class StarshipShellService : Service() {
             }
         }
 
-        val bottomParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        // Paloma bottom frosted reply card hosted in a lightweight overlay Dialog so Android 12+
+        // Window.setBackgroundBlurRadius gives the card its OWN hardware frosted-glass blur
+        // independent of the fullscreen backdrop blur.
+        val bottomDialog = android.app.Dialog(this, android.R.style.Theme_Translucent_NoTitleBar).apply {
+            setCancelable(false)
+            window?.apply {
+                setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                addFlags(
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                )
+                setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
+                val cardOutline = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = 22f * density
+                    setColor(android.graphics.Color.TRANSPARENT)
+                }
+                val hPad = (18 * density).toInt()
+                val vPad = (22 * density).toInt()
+                setBackgroundDrawable(android.graphics.drawable.InsetDrawable(cardOutline, hPad, vPad, hPad, vPad))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setBackgroundBlurRadius((24 * density).toInt())
+                }
+            }
         }
-        // Paloma bottom frosted reply card overlay
         val bottomView = ComposeView(this).apply {
             setViewTreeLifecycleOwner(owner)
             setViewTreeViewModelStoreOwner(owner)
@@ -730,10 +744,6 @@ class StarshipShellService : Service() {
                 val dark = isNightMode(resources.configuration)
                 val show = pUi.overlayVisible
 
-                SideEffect {
-                    val target = if (show) View.VISIBLE else View.GONE
-                    if (this.visibility != target) this.visibility = target
-                }
                 de.mm20.launcher2.ui.starship.paloma.PalomaBottomOverlayCard(
                     ui = pUi,
                     isDark = dark,
@@ -753,8 +763,29 @@ class StarshipShellService : Service() {
                 )
             }
         }
-        bottomView.visibility = View.GONE
-        wm.addView(bottomView, bottomParams)
+        bottomDialog.setContentView(bottomView)
+
+        // Drive bottomDialog visibility + independent card-local blur directly on Main thread
+        serviceScope.launch(Dispatchers.Main) {
+            de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collect { pUi ->
+                val show = pUi.overlayVisible
+                val controlling = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    bottomDialog.window?.setBackgroundBlurRadius(
+                        if (show && !controlling) (24 * density).toInt() else 0
+                    )
+                }
+                if (show) {
+                    if (!bottomDialog.isShowing) {
+                        try { bottomDialog.show() } catch (_: Throwable) {}
+                    }
+                } else {
+                    if (bottomDialog.isShowing) {
+                        try { bottomDialog.dismiss() } catch (_: Throwable) {}
+                    }
+                }
+            }
+        }
 
         // External cover screen (Display #1) bottom-left Dynamic Island pill next to the cameras
         // so Paloma stays visible & animated even when Chrome/other apps occupy the top half.

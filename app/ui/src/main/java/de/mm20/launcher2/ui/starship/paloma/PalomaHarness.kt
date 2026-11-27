@@ -137,7 +137,7 @@ object PalomaHarness {
         val ch = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         ttsQueue = ch
 
-        if (secrets.hasElevenLabsKey) {
+        if (secrets.hasElevenLabsKey && secrets.elevenlabsModelId.contains("flash", ignoreCase = true)) {
             ttsJob = scope.launch(Dispatchers.IO) {
                 var track: android.media.AudioTrack? = null
                 val doneLatch = java.util.concurrent.CountDownLatch(1)
@@ -247,22 +247,42 @@ object PalomaHarness {
                     val clean = rawSentence.replace(Regex("[*_`#]+"), "").trim()
                     if (clean.isEmpty()) continue
 
-                    val bodyJson = JSONObject().apply {
-                        put("model", secrets.openaiTtsModel)
-                        put("voice", "marin")
-                        put("input", clean.take(1500))
-                        put("response_format", "pcm")
-                        put("instructions", "Speak naturally, warmly, and concisely in the exact language of the text.")
-                    }.toString()
-                    val req = Request.Builder()
-                        .url("https://api.openai.com/v1/audio/speech")
-                        .header("Authorization", "Bearer ${secrets.openaiApiKey}")
-                        .post(bodyJson.toRequestBody(JSON_MEDIA))
-                        .build()
+                    val req = if (secrets.hasElevenLabsKey) {
+                        val elBody = JSONObject().apply {
+                            put("text", clean.take(1500))
+                            put("model_id", secrets.elevenlabsModelId)
+                            put(
+                                "voice_settings",
+                                JSONObject().apply {
+                                    put("stability", 0.45)
+                                    put("similarity_boost", 0.78)
+                                    put("use_speaker_boost", true)
+                                },
+                            )
+                        }.toString()
+                        Request.Builder()
+                            .url("https://api.elevenlabs.io/v1/text-to-speech/${secrets.elevenlabsVoiceId}/stream?output_format=pcm_24000")
+                            .header("xi-api-key", secrets.elevenlabsApiKey)
+                            .post(elBody.toRequestBody(JSON_MEDIA))
+                            .build()
+                    } else {
+                        val bodyJson = JSONObject().apply {
+                            put("model", secrets.openaiTtsModel)
+                            put("voice", "marin")
+                            put("input", clean.take(1500))
+                            put("response_format", "pcm")
+                            put("instructions", "Speak naturally, warmly, and concisely in the exact language of the text.")
+                        }.toString()
+                        Request.Builder()
+                            .url("https://api.openai.com/v1/audio/speech")
+                            .header("Authorization", "Bearer ${secrets.openaiApiKey}")
+                            .post(bodyJson.toRequestBody(JSON_MEDIA))
+                            .build()
+                    }
 
                     PalomaConfig.httpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) {
-                            android.util.Log.w("PalomaTTS", "OpenAI TTS HTTP ${resp.code}")
+                            android.util.Log.w("PalomaTTS", "Streaming TTS HTTP ${resp.code}")
                             return@use
                         }
                         if (track == null) {
