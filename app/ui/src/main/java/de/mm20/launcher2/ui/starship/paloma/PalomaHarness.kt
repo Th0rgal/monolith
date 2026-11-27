@@ -424,7 +424,12 @@ object PalomaHarness {
                 val outcome = PalomaMcpClients.executeTool(context, secrets, fnName, fnArgs)
                 if (outcome.triggeredPhoneControl) {
                     controllingPhone = true
-                    _state.update { it.copy(phase = PalomaPhase.ControllingPhone) }
+                    _state.update {
+                        it.copy(
+                            phase = PalomaPhase.ControllingPhone,
+                            backdropBlurEnabled = false,
+                        )
+                    }
                 }
                 executedTools.add(PalomaToolTrace(name = fnName, summary = outcome.output.take(120)))
                 apiMessages.put(JSONObject().apply {
