@@ -657,6 +657,36 @@ class StarshipShellService : Service() {
         }
         wm.addView(backdropView, backdropParams)
 
+        // Drive backdrop blur directly from PalomaHarness.state on the Main thread (zero Compose
+        // lifecycle lag) so phone control or tap-to-unblur clears BLUR_BEHIND in <1ms.
+        serviceScope.launch(Dispatchers.Main) {
+            var lastBlur: Boolean? = null
+            de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collect { pUi ->
+                val controlling = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
+                val wantBlur = pUi.overlayVisible && !controlling && pUi.backdropBlurEnabled
+                if (wantBlur != lastBlur) {
+                    lastBlur = wantBlur
+                    if (wantBlur) {
+                        backdropParams.flags = backdropParams.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            backdropParams.blurBehindRadius = (24 * density).toInt()
+                        }
+                        backdropView.visibility = View.VISIBLE
+                    } else {
+                        backdropParams.flags = backdropParams.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            backdropParams.blurBehindRadius = 0
+                        }
+                        backdropView.visibility = View.GONE
+                    }
+                    try {
+                        wm.updateViewLayout(backdropView, backdropParams)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+
         val bottomParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,

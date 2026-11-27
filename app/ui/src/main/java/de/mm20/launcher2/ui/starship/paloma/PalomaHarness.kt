@@ -269,6 +269,7 @@ object PalomaHarness {
     }
 
     fun submitPrompt(context: Context, rawPrompt: String, showOverlay: Boolean = true) {
+        MonolithSpeechService.stopCapture()
         val prompt = rawPrompt.trim()
         if (prompt.isEmpty()) return
 
