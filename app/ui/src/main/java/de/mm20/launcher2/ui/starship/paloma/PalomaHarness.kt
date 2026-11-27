@@ -84,40 +84,101 @@ object PalomaHarness {
         }
     }
 
-    private var tts: android.speech.tts.TextToSpeech? = null
     @Volatile
-    private var ttsReady = false
-
-    private fun detectFrench(text: String): Boolean {
-        val lower = text.lowercase()
-        if (Regex("[éèêëàâäçùûüôöîïœ]").containsMatchIn(lower)) return true
-        val frWords = Regex("\\b(le|la|les|des|du|un|une|est|sont|pour|avec|dans|que|qui|pas|sur|vous|nous|je|tu|il|elle|mais|bonjour|salut|voici|bien|oui|non|merci|très|c'est|j'ai|qu'il)\\b")
-        return frWords.findAll(lower).count() >= 2
-    }
+    private var ttsJob: Job? = null
+    @Volatile
+    private var activeAudioTrack: android.media.AudioTrack? = null
 
     private fun speakReply(context: Context, text: String) {
         if (_state.value.isMuted || text.isBlank()) return
-        val appCtx = context.applicationContext
         val clean = text.replace(Regex("[*_`#]+"), "").trim()
         if (clean.isEmpty()) return
-        val targetLocale = if (detectFrench(clean)) java.util.Locale.FRENCH else java.util.Locale.US
-        if (tts == null) {
-            tts = android.speech.tts.TextToSpeech(appCtx) { status ->
-                ttsReady = (status == android.speech.tts.TextToSpeech.SUCCESS)
-                if (ttsReady && !_state.value.isMuted) {
-                    tts?.language = targetLocale
-                    tts?.speak(clean, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "paloma_reply")
+        val secrets = PalomaConfig.load(context)
+        if (!secrets.hasOpenAiKey) return
+
+        stopSpeaking()
+        ttsJob = scope.launch(Dispatchers.IO) {
+            var track: android.media.AudioTrack? = null
+            try {
+                val bodyJson = JSONObject().apply {
+                    put("model", secrets.openaiTtsModel)
+                    put("voice", "coral")
+                    put("input", clean.take(1500))
+                    put("response_format", "pcm")
+                    put("instructions", "Speak naturally, warmly, and concisely in the exact language of the text.")
+                }.toString()
+                val req = Request.Builder()
+                    .url("https://api.openai.com/v1/audio/speech")
+                    .header("Authorization", "Bearer ${secrets.openaiApiKey}")
+                    .post(bodyJson.toRequestBody(JSON_MEDIA))
+                    .build()
+
+                PalomaConfig.httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        android.util.Log.w("PalomaTTS", "OpenAI TTS HTTP ${resp.code}")
+                        return@launch
+                    }
+                    val stream = resp.body.byteStream()
+                    val sampleRate = 24_000
+                    val minBuf = android.media.AudioTrack.getMinBufferSize(
+                        sampleRate,
+                        android.media.AudioFormat.CHANNEL_OUT_MONO,
+                        android.media.AudioFormat.ENCODING_PCM_16BIT,
+                    ).coerceAtLeast(4096)
+                    track = android.media.AudioTrack.Builder()
+                        .setAudioAttributes(
+                            android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .setAudioFormat(
+                            android.media.AudioFormat.Builder()
+                                .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(sampleRate)
+                                .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                                .build()
+                        )
+                        .setBufferSizeInBytes(minBuf * 2)
+                        .setTransferMode(android.media.AudioTrack.MODE_STREAM)
+                        .build()
+                    activeAudioTrack = track
+                    track.play()
+
+                    val buf = ByteArray(4096)
+                    while (ttsJob?.isActive == true && !_state.value.isMuted) {
+                        val n = stream.read(buf)
+                        if (n <= 0) break
+                        track.write(buf, 0, n)
+                    }
                 }
+            } catch (t: Throwable) {
+                if (t !is CancellationException) {
+                    android.util.Log.w("PalomaTTS", "Streaming TTS failed: ${t.message}")
+                }
+            } finally {
+                try {
+                    track?.pause()
+                    track?.flush()
+                    track?.stop()
+                    track?.release()
+                } catch (_: Throwable) {
+                }
+                if (activeAudioTrack === track) activeAudioTrack = null
             }
-        } else if (ttsReady) {
-            tts?.language = targetLocale
-            tts?.speak(clean, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "paloma_reply")
         }
     }
 
-    private fun stopSpeaking() {
+    fun stopSpeaking() {
+        ttsJob?.cancel()
+        ttsJob = null
+        val t = activeAudioTrack
+        activeAudioTrack = null
         try {
-            tts?.stop()
+            t?.pause()
+            t?.flush()
+            t?.stop()
+            t?.release()
         } catch (_: Throwable) {
         }
     }

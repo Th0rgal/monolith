@@ -231,6 +231,7 @@ class StarshipShellService : Service() {
     }
 
     private fun startPalomaVoiceCapture() {
+        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopSpeaking()
         de.mm20.launcher2.ui.starship.paloma.PalomaConfig.prewarmConnections(this)
         de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening("Listening…", 0.08f)
         de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.captureAndTranscribe(
