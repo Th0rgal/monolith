@@ -122,14 +122,19 @@ class MonolithSpeechService : Service() {
                         val rms = sqrt(sumSq / read).toFloat()
                         if (rms > peakRms) peakRms = rms
                         chunkCount++
-                        if (chunkCount <= 2) {
-                            noiseFloor = if (chunkCount == 1) rms else (noiseFloor + rms) / 2f
+                        if (chunkCount <= 3) {
+                            noiseFloor = if (chunkCount == 1) rms else minOf(noiseFloor, rms) * 0.6f + rms * 0.4f
+                        } else if (!heardSpeech && rms < noiseFloor * 1.3f) {
+                            noiseFloor = noiseFloor * 0.85f + rms * 0.15f
                         }
-                        val speechThreshold = (noiseFloor * 1.9f).coerceIn(75f, 350f)
+                        // Never cap below noiseFloor * 1.6f, otherwise background noise keeps
+                        // rms > speechThreshold forever and silence detection never triggers.
+                        val speechThreshold = maxOf(100f, noiseFloor * 1.65f)
                         val normAmp = ((rms - noiseFloor) / 1400f).coerceIn(0f, 1f)
                         onAmplitude(normAmp)
 
                         val now = System.currentTimeMillis()
+                        val chunkMs = (read * 1000L) / SAMPLE_RATE
                         if (rms > speechThreshold) {
                             heardSpeech = true
                             silentMs = 0L
@@ -149,7 +154,7 @@ class MonolithSpeechService : Service() {
                                 }
                             }
                         } else if (heardSpeech) {
-                            silentMs += 100L
+                            silentMs += chunkMs
                             if (silentMs >= 700L) break
                         }
 

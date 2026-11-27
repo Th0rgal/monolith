@@ -171,6 +171,23 @@ fun PalomaBottomOverlayCard(
                 .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            val isBusy = ui.phase == PalomaPhase.Listening ||
+                ui.phase == PalomaPhase.Thinking ||
+                ui.phase == PalomaPhase.Streaming
+            val statusInf = rememberInfiniteTransition(label = "palomaCardPulse")
+            val dotAlpha by statusInf.animateFloat(
+                initialValue = 0.30f,
+                targetValue = 1.0f,
+                animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+                label = "dotAlpha",
+            )
+            val dotColor = when (ui.phase) {
+                PalomaPhase.Listening -> Color(0xFF86AEE4)
+                PalomaPhase.Thinking -> Color(0xFFE0A96D)
+                PalomaPhase.Streaming -> Color(0xFF6BCB8B)
+                else -> meta
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -182,15 +199,31 @@ fun PalomaBottomOverlayCard(
                     PalomaPhase.Streaming -> "PALOMA · REPLYING"
                     else -> "PALOMA · TAP TO OPEN"
                 }
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = OrbMonoFontFamily,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    letterSpacing = 1.sp,
-                    color = meta,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (isBusy) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(dotColor.copy(alpha = dotAlpha)),
+                        )
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = OrbMonoFontFamily,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        letterSpacing = 1.sp,
+                        color = meta,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     text = "×",
                     fontSize = 18.sp,
@@ -204,6 +237,8 @@ fun PalomaBottomOverlayCard(
 
             val bodyText = when {
                 ui.streamingReply.isNotBlank() -> ui.streamingReply
+                ui.phase == PalomaPhase.Thinking && ui.liveTranscript.isNotBlank() -> "“${ui.liveTranscript}”\nThinking…"
+                ui.phase == PalomaPhase.Thinking -> "Thinking…"
                 ui.liveTranscript.isNotBlank() -> ui.liveTranscript
                 ui.phase == PalomaPhase.Listening -> "Listening…"
                 else -> "How can I help?"
