@@ -46,6 +46,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -368,17 +369,24 @@ fun PalomaThinkingDots(
         label = "thinkingPhase",
     )
     Row(
-        modifier = modifier.padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier
+            .height(20.dp)
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         for (i in 0..2) {
             val dist = kotlin.math.abs(((phase - i + 3f) % 3f).let { if (it > 1.5f) 3f - it else it })
-            val alpha = (1f - (dist / 1.1f).coerceIn(0f, 1f)) * 0.72f + 0.28f
-            val dotSize = 6.dp + (2.dp * (1f - (dist / 1.1f).coerceIn(0f, 1f)))
+            val factor = (1f - (dist / 1.1f).coerceIn(0f, 1f))
+            val alpha = factor * 0.72f + 0.28f
+            val scale = 0.85f + (0.30f * factor)
             Box(
                 modifier = Modifier
-                    .size(dotSize)
+                    .size(7.dp)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
                     .clip(CircleShape)
                     .background(color.copy(alpha = alpha)),
             )
