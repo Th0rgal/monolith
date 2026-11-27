@@ -722,14 +722,18 @@ class StarshipShellService : Service() {
                         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 )
                 setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-                setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
+                val hPad = (18 * density).toInt()
+                val vPad = (22 * density).toInt()
+                val cardWidth = (resources.displayMetrics.widthPixels - hPad * 2).coerceAtLeast(240)
+                setLayout(cardWidth, WindowManager.LayoutParams.WRAP_CONTENT)
+                attributes = attributes.apply {
+                    y = vPad
+                }
                 val cardOutline = android.graphics.drawable.GradientDrawable().apply {
                     cornerRadius = 22f * density
                     setColor(android.graphics.Color.TRANSPARENT)
                 }
-                val hPad = (18 * density).toInt()
-                val vPad = (22 * density).toInt()
-                setBackgroundDrawable(android.graphics.drawable.InsetDrawable(cardOutline, hPad, vPad, hPad, vPad))
+                setBackgroundDrawable(cardOutline)
             }
         }
         val bottomView = ComposeView(this).apply {

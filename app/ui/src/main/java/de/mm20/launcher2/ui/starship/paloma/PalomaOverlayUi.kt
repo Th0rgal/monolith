@@ -224,7 +224,6 @@ fun PalomaBottomOverlayCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 22.dp)
                 .clip(RoundedCornerShape(22.dp))
                 .background(surfaceColor)
                 .border(1.dp, border, RoundedCornerShape(22.dp))
