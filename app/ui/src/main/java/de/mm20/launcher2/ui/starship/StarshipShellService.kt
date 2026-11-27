@@ -366,7 +366,12 @@ class StarshipShellService : Service() {
             try {
                 val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return@launch
                 val wm = WallpaperManager.getInstance(this@StarshipShellService)
-                wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK)
+                // Main Home (1) + Main Lock (2) + Motorola CLI Cover Home (4) + CLI Cover Lock (8)
+                try {
+                    wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK or 4 or 8)
+                } catch (_: Throwable) {
+                    wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK)
+                }
 
                 // Also keep Motorola's external cover lockscreen wallpaper (/data/system/users/0/wallpaper_cli*)
                 // synced to the exact 1080x1272 bottom crop of the active Light/Dark wallpaper
