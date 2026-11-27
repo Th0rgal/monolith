@@ -122,6 +122,12 @@ import org.koin.core.context.GlobalContext
 class MonolithCoverActivity : ComponentActivity() {
 
     private var resumePulse by mutableIntStateOf(0)
+    private var isDarkMode by mutableStateOf(false)
+
+    private fun refreshDarkMode() {
+        isDarkMode = (applicationContext.resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
     private var homeResetPulse by mutableIntStateOf(0)
 
     override fun onNewIntent(intent: Intent) {
@@ -146,6 +152,7 @@ class MonolithCoverActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshDarkMode()
         if (!dismissIfOnMainDisplay()) {
             resumePulse++
         }
@@ -153,6 +160,7 @@ class MonolithCoverActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        refreshDarkMode()
         dismissIfOnMainDisplay()
     }
 
@@ -166,12 +174,11 @@ class MonolithCoverActivity : ComponentActivity() {
             }
         }
 
+        refreshDarkMode()
         setContent {
             // Motorola forces uiMode=night on Display #1 (mot-cli) even when the phone is
-            // in Light mode. Read the global applicationContext configuration instead so
-            // Monolith Cover matches the main screen's real Light/Dark theme.
-            val useDark = (applicationContext.resources.configuration.uiMode and
-                Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            // in Light mode. Track applicationContext's real Light/Dark theme reactively.
+            val useDark = isDarkMode
             SideEffect {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
