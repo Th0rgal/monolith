@@ -98,15 +98,146 @@ object PalomaHarness {
     @Volatile
     private var activeAudioTrack: android.media.AudioTrack? = null
     @Volatile
+    private var activeTtsWebSocket: okhttp3.WebSocket? = null
+    @Volatile
     private var ttsQueue: kotlinx.coroutines.channels.Channel<String>? = null
+
+    private fun createPcm24kTrack(): android.media.AudioTrack {
+        val sampleRate = 24_000
+        val minBuf = android.media.AudioTrack.getMinBufferSize(
+            sampleRate,
+            android.media.AudioFormat.CHANNEL_OUT_MONO,
+            android.media.AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(4096)
+        return android.media.AudioTrack.Builder()
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                android.media.AudioFormat.Builder()
+                    .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(minBuf * 4)
+            .setTransferMode(android.media.AudioTrack.MODE_STREAM)
+            .build()
+    }
 
     private fun startStreamingTtsQueue(context: Context): kotlinx.coroutines.channels.Channel<String>? {
         if (_state.value.isMuted) return null
         val secrets = PalomaConfig.load(context)
-        if (!secrets.hasOpenAiKey) return null
+        if (!secrets.hasElevenLabsKey && !secrets.hasOpenAiKey) return null
         stopSpeaking()
         val ch = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         ttsQueue = ch
+
+        if (secrets.hasElevenLabsKey) {
+            ttsJob = scope.launch(Dispatchers.IO) {
+                var track: android.media.AudioTrack? = null
+                val doneLatch = java.util.concurrent.CountDownLatch(1)
+                val wsUrl = "wss://api.elevenlabs.io/v1/text-to-speech/${secrets.elevenlabsVoiceId}/stream-input" +
+                    "?model_id=${secrets.elevenlabsModelId}&output_format=pcm_24000&optimize_streaming_latency=3"
+                val wsReq = Request.Builder()
+                    .url(wsUrl)
+                    .header("xi-api-key", secrets.elevenlabsApiKey)
+                    .build()
+                val ws = PalomaConfig.httpClient.newWebSocket(
+                    wsReq,
+                    object : okhttp3.WebSocketListener() {
+                        override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) {
+                            val bos = JSONObject().apply {
+                                put("text", " ")
+                                put(
+                                    "voice_settings",
+                                    JSONObject().apply {
+                                        put("stability", 0.45)
+                                        put("similarity_boost", 0.78)
+                                        put("use_speaker_boost", true)
+                                    },
+                                )
+                                put("xi_api_key", secrets.elevenlabsApiKey)
+                            }.toString()
+                            webSocket.send(bos)
+                        }
+
+                        override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                            if (_state.value.isMuted) {
+                                webSocket.close(1000, "muted")
+                                doneLatch.countDown()
+                                return
+                            }
+                            try {
+                                val obj = JSONObject(text)
+                                val b64 = if (obj.isNull("audio")) "" else obj.optString("audio", "")
+                                if (b64.isNotEmpty()) {
+                                    val pcm = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                                    val evenLen = pcm.size and 1.inv()
+                                    if (evenLen > 0) {
+                                        if (track == null) {
+                                            track = createPcm24kTrack().also {
+                                                activeAudioTrack = it
+                                                it.play()
+                                            }
+                                        }
+                                        track?.write(pcm, 0, evenLen)
+                                    }
+                                }
+                                if (obj.optBoolean("isFinal", false)) {
+                                    doneLatch.countDown()
+                                }
+                            } catch (t: Throwable) {
+                                android.util.Log.w("PalomaTTS", "ElevenLabs WS parse error: ${t.message}")
+                            }
+                        }
+
+                        override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
+                            doneLatch.countDown()
+                        }
+
+                        override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) {
+                            android.util.Log.w("PalomaTTS", "ElevenLabs WS failed: ${t.message}")
+                            doneLatch.countDown()
+                        }
+                    },
+                )
+                activeTtsWebSocket = ws
+                try {
+                    for (rawSentence in ch) {
+                        if (_state.value.isMuted) break
+                        val clean = rawSentence.replace(Regex("[*_`#]+"), "").trim()
+                        if (clean.isEmpty()) continue
+                        val msg = JSONObject().apply {
+                            put("text", "$clean ")
+                            put("try_trigger_generation", true)
+                        }.toString()
+                        ws.send(msg)
+                    }
+                    ws.send(JSONObject().put("text", "").toString())
+                    doneLatch.await(25, java.util.concurrent.TimeUnit.SECONDS)
+                } catch (_: Throwable) {
+                } finally {
+                    try {
+                        ws.close(1000, "done")
+                    } catch (_: Throwable) {
+                    }
+                    if (activeTtsWebSocket === ws) activeTtsWebSocket = null
+                    try {
+                        track?.pause()
+                        track?.flush()
+                        track?.release()
+                    } catch (_: Throwable) {
+                    }
+                    if (activeAudioTrack === track) activeAudioTrack = null
+                }
+            }
+            return ch
+        }
+
         ttsJob = scope.launch(Dispatchers.IO) {
             var track: android.media.AudioTrack? = null
             try {
@@ -134,31 +265,10 @@ object PalomaHarness {
                             return@use
                         }
                         if (track == null) {
-                            val sampleRate = 24_000
-                            val minBuf = android.media.AudioTrack.getMinBufferSize(
-                                sampleRate,
-                                android.media.AudioFormat.CHANNEL_OUT_MONO,
-                                android.media.AudioFormat.ENCODING_PCM_16BIT,
-                            ).coerceAtLeast(4096)
-                            track = android.media.AudioTrack.Builder()
-                                .setAudioAttributes(
-                                    android.media.AudioAttributes.Builder()
-                                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                                        .build()
-                                )
-                                .setAudioFormat(
-                                    android.media.AudioFormat.Builder()
-                                        .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
-                                        .setSampleRate(sampleRate)
-                                        .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
-                                        .build()
-                                )
-                                .setBufferSizeInBytes(minBuf * 4)
-                                .setTransferMode(android.media.AudioTrack.MODE_STREAM)
-                                .build()
-                            activeAudioTrack = track
-                            track?.play()
+                            track = createPcm24kTrack().also {
+                                activeAudioTrack = it
+                                it.play()
+                            }
                         }
                         val stream = resp.body.byteStream()
                         val buf = ByteArray(4096)
@@ -205,6 +315,11 @@ object PalomaHarness {
     fun stopSpeaking() {
         ttsQueue?.close()
         ttsQueue = null
+        try {
+            activeTtsWebSocket?.cancel()
+        } catch (_: Throwable) {
+        }
+        activeTtsWebSocket = null
         ttsJob?.cancel()
         ttsJob = null
         val t = activeAudioTrack
