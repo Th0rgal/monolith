@@ -32,6 +32,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -246,21 +248,7 @@ fun PalomaDynamicIslandPill(
             modifier = Modifier.width(68.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                OrbShaderMini(angleDeg = phaseAngle, pulse = pulse, size = 18.dp)
-                Text(
-                    text = "AI",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = OrbMonoFontFamily,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    color = Color(0xFFD4D4D8),
-                )
-            }
+            OrbShaderMini(angleDeg = phaseAngle, pulse = pulse, size = 20.dp)
         }
 
         // Camera punch-hole spacer (dead center)
@@ -304,66 +292,101 @@ fun PalomaDynamicIslandPill(
     }
 }
 
+private const val ORB_SHADER_AGSL = """
+    uniform shader uOrbTex;
+    uniform float2 uRes;
+    uniform float uTime;
+    uniform float uPulse;
+
+    float evalStudioEnv(float2 p) {
+        float u = p.x;
+        float v = p.y;
+        float u2 = u * u;
+        float v2 = v * v;
+        return 0.5468
+             + 0.2844 * u + 0.0884 * v
+             + 0.0175 * u2 + 0.0027 * u * v + 0.1152 * v2
+             - 0.4393 * u2 * u - 0.2080 * u2 * v - 0.3023 * u * v2 - 0.3974 * v2 * v;
+    }
+
+    float hash12(float2 p) {
+        float3 p3 = fract(float3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
+    }
+
+    float valueNoise(float2 x) {
+        float2 i = floor(x);
+        float2 f = fract(x);
+        float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        float a = hash12(i + float2(0.0, 0.0));
+        float b = hash12(i + float2(1.0, 0.0));
+        float c = hash12(i + float2(0.0, 1.0));
+        float d = hash12(i + float2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
+    }
+
+    half4 main(float2 fragCoord) {
+        float2 uv = fragCoord / max(uRes, float2(1.0));
+        float2 p = uv * 2.0 - 1.0;
+        float r = length(p);
+        float2 flow = float2(
+            valueNoise(p * 2.6 + float2(uTime * 0.65, -uTime * 0.45)),
+            valueNoise(p * 2.6 + float2(-uTime * 0.50, uTime * 0.60) + float2(11.3, 7.1))
+        ) * (0.045 * smoothstep(1.0, 0.15, r));
+
+        float2 sampleCoord = clamp((uv + flow) * uRes, float2(0.0), uRes - float2(1.0));
+        half4 base = uOrbTex.eval(sampleCoord);
+
+        // Studio environment relighting + iridescent metallic sheen from Th0rgal/orb-shader
+        float env = evalStudioEnv(p * 0.85 + float2(cos(uTime) * 0.25, sin(uTime) * 0.25));
+        float rim = smoothstep(0.45, 0.98, r) * (1.0 - smoothstep(0.95, 1.02, r));
+        float3 irid = 0.5 + 0.5 * cos(6.28318 * (r * 0.9 - uTime * 0.28 + float3(0.0, 0.33, 0.67)));
+        float3 rgb = float3(base.rgb) * (0.88 + 0.26 * env + 0.10 * uPulse);
+        rgb += irid * rim * (0.28 + 0.16 * uPulse);
+        return half4(half3(clamp(rgb, 0.0, 1.0)), base.a);
+    }
+"""
+
 @Composable
 fun OrbShaderMini(
     angleDeg: Float,
     pulse: Float,
-    size: androidx.compose.ui.unit.Dp = 18.dp,
+    size: androidx.compose.ui.unit.Dp = 20.dp,
 ) {
-    Canvas(modifier = Modifier.size(size)) {
-        val r = this.size.minDimension / 2f
-        val cx = this.size.width / 2f
-        val cy = this.size.height / 2f
-        val rad = Math.toRadians(angleDeg.toDouble())
-        val rad2 = Math.toRadians((-angleDeg * 1.4 + 110.0))
-
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFF199E70).copy(alpha = 0.55f + 0.25f * pulse),
-                    Color(0xFF3B82F6).copy(alpha = 0.30f),
-                    Color.Transparent,
-                ),
-                center = Offset(cx, cy),
-                radius = r * 1.15f,
-            ),
-            radius = r,
-            center = Offset(cx, cy),
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val orbBitmap = remember {
+        android.graphics.BitmapFactory.decodeResource(
+            context.resources,
+            de.mm20.launcher2.ui.R.drawable.paloma_orb_base,
         )
-        val l1 = Offset(
-            cx + (r * 0.30f * kotlin.math.cos(rad)).toFloat(),
-            cy + (r * 0.30f * kotlin.math.sin(rad)).toFloat(),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0xFF34D399), Color(0xFF38BDF8).copy(alpha = 0.4f), Color.Transparent),
-                center = l1,
-                radius = r * 0.78f,
-            ),
-            radius = r * 0.85f,
-            center = Offset(cx, cy),
-        )
-        val l2 = Offset(
-            cx + (r * 0.28f * kotlin.math.cos(rad2)).toFloat(),
-            cy + (r * 0.28f * kotlin.math.sin(rad2)).toFloat(),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0xFFA78BFA).copy(alpha = 0.85f), Color(0xFFFDE68A).copy(alpha = 0.35f), Color.Transparent),
-                center = l2,
-                radius = r * 0.72f,
-            ),
-            radius = r * 0.85f,
-            center = Offset(cx, cy),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color.White.copy(alpha = 0.90f), Color.Transparent),
-                center = Offset(cx - r * 0.12f, cy - r * 0.14f),
-                radius = r * 0.42f,
-            ),
-            radius = r * 0.45f,
-            center = Offset(cx - r * 0.12f, cy - r * 0.14f),
+    }
+    if (android.os.Build.VERSION.SDK_INT >= 33 && orbBitmap != null) {
+        val runtimeShader = remember { android.graphics.RuntimeShader(ORB_SHADER_AGSL) }
+        val timeSec = angleDeg / 60f
+        Canvas(modifier = Modifier.size(size).clip(CircleShape)) {
+            val w = this.size.width.coerceAtLeast(1f)
+            val h = this.size.height.coerceAtLeast(1f)
+            val scaled = android.graphics.BitmapShader(
+                orbBitmap,
+                android.graphics.Shader.TileMode.CLAMP,
+                android.graphics.Shader.TileMode.CLAMP,
+            ).apply {
+                val m = android.graphics.Matrix()
+                m.setScale(w / orbBitmap.width.toFloat(), h / orbBitmap.height.toFloat())
+                setLocalMatrix(m)
+            }
+            runtimeShader.setInputShader("uOrbTex", scaled)
+            runtimeShader.setFloatUniform("uRes", w, h)
+            runtimeShader.setFloatUniform("uTime", timeSec)
+            runtimeShader.setFloatUniform("uPulse", pulse)
+            drawRect(brush = androidx.compose.ui.graphics.ShaderBrush(runtimeShader))
+        }
+    } else if (orbBitmap != null) {
+        androidx.compose.foundation.Image(
+            bitmap = orbBitmap.asImageBitmap(),
+            contentDescription = null,
+            modifier = Modifier.size(size).clip(CircleShape),
         )
     }
 }
