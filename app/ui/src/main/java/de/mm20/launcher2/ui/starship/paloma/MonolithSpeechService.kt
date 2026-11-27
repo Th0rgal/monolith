@@ -132,7 +132,7 @@ class MonolithSpeechService : Service() {
                         if (rms > speechThreshold) {
                             heardSpeech = true
                             silentMs = 0L
-                            if (!partialInFlight && now - lastPartialMs >= 1100L && pcm.size() >= 16_000) {
+                            if (!partialInFlight && now - lastPartialMs >= 750L && pcm.size() >= 12_800) {
                                 partialInFlight = true
                                 lastPartialMs = now
                                 val snapshot = pcm.toByteArray()
@@ -149,7 +149,7 @@ class MonolithSpeechService : Service() {
                             }
                         } else if (heardSpeech) {
                             silentMs += 100L
-                            if (silentMs >= 850L) break
+                            if (silentMs >= 700L) break
                         }
 
                         val elapsed = now - startMs
@@ -185,11 +185,15 @@ class MonolithSpeechService : Service() {
             }
         }
 
+        @Volatile
+        private var sparkSkipUntilMs: Long = 0L
+
         fun transcribeWav(context: Context, wavBytes: ByteArray): String {
             val secrets = PalomaConfig.load(context)
 
             // 1. Primary: Spark Whisper (free, ~150-300ms over lean-mesh/Tailscale)
-            if (secrets.sparkWhisperUrl.isNotBlank()) {
+            // Circuit breaker: skip for 60s if unreachable so we don't stall live partials.
+            if (secrets.sparkWhisperUrl.isNotBlank() && System.currentTimeMillis() >= sparkSkipUntilMs) {
                 try {
                     val body = MultipartBody.Builder()
                         .setType(MultipartBody.FORM)
@@ -206,11 +210,13 @@ class MonolithSpeechService : Service() {
                             val txt = JSONObject(resp.body?.string().orEmpty()).optString("text", "").trim()
                             if (txt.isNotEmpty()) return txt
                         } else {
+                            sparkSkipUntilMs = System.currentTimeMillis() + 60_000L
                             android.util.Log.w("MonolithSpeech", "Spark Whisper HTTP ${resp.code}")
                         }
                     }
                 } catch (t: Throwable) {
-                    android.util.Log.w("MonolithSpeech", "Spark Whisper failed: ${t.message}")
+                    sparkSkipUntilMs = System.currentTimeMillis() + 60_000L
+                    android.util.Log.w("MonolithSpeech", "Spark Whisper unreachable (skipping 60s): ${t.message}")
                 }
             }
 

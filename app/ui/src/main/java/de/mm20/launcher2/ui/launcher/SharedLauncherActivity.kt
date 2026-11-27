@@ -462,6 +462,37 @@ abstract class SharedLauncherActivity(
                                         cameraSafeEndPadding = cameraSafeEndPadding,
                                         onOpenSearch = { coverSearchOpen = true },
                                     )
+                                    val coverPalomaUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
+                                    if (coverPalomaUi.overlayVisible) {
+                                        de.mm20.launcher2.ui.starship.paloma.PalomaPerimeterAura(
+                                            phase = coverPalomaUi.phase,
+                                            amplitude = coverPalomaUi.micAmplitude,
+                                            isDark = LocalDarkTheme.current,
+                                        )
+                                        androidx.compose.foundation.layout.Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = androidx.compose.ui.Alignment.BottomCenter,
+                                        ) {
+                                            de.mm20.launcher2.ui.starship.paloma.PalomaBottomOverlayCard(
+                                                ui = coverPalomaUi,
+                                                isDark = LocalDarkTheme.current,
+                                                onOpenFullApp = {
+                                                    val chatIntent = android.content.Intent(
+                                                        this@SharedLauncherActivity,
+                                                        de.mm20.launcher2.ui.starship.paloma.PalomaChatActivity::class.java,
+                                                    ).apply {
+                                                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                    startActivity(chatIntent)
+                                                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this@SharedLauncherActivity)
+                                                },
+                                                onDismiss = {
+                                                    de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
+                                                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this@SharedLauncherActivity)
+                                                },
+                                            )
+                                        }
+                                    }
                                 } else {
                                     // Live wallpaper backdrop registered as Haze source so frosted
                                     // glass cards on Home (bottom dock bar, search bar) blur the

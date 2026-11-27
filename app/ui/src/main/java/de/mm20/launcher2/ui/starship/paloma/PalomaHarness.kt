@@ -88,19 +88,29 @@ object PalomaHarness {
     @Volatile
     private var ttsReady = false
 
+    private fun detectFrench(text: String): Boolean {
+        val lower = text.lowercase()
+        if (Regex("[éèêëàâäçùûüôöîïœ]").containsMatchIn(lower)) return true
+        val frWords = Regex("\\b(le|la|les|des|du|un|une|est|sont|pour|avec|dans|que|qui|pas|sur|vous|nous|je|tu|il|elle|mais|bonjour|salut|voici|bien|oui|non|merci|très|c'est|j'ai|qu'il)\\b")
+        return frWords.findAll(lower).count() >= 2
+    }
+
     private fun speakReply(context: Context, text: String) {
         if (_state.value.isMuted || text.isBlank()) return
         val appCtx = context.applicationContext
         val clean = text.replace(Regex("[*_`#]+"), "").trim()
         if (clean.isEmpty()) return
+        val targetLocale = if (detectFrench(clean)) java.util.Locale.FRENCH else java.util.Locale.US
         if (tts == null) {
             tts = android.speech.tts.TextToSpeech(appCtx) { status ->
                 ttsReady = (status == android.speech.tts.TextToSpeech.SUCCESS)
                 if (ttsReady && !_state.value.isMuted) {
+                    tts?.language = targetLocale
                     tts?.speak(clean, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "paloma_reply")
                 }
             }
         } else if (ttsReady) {
+            tts?.language = targetLocale
             tts?.speak(clean, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "paloma_reply")
         }
     }
