@@ -664,6 +664,7 @@ class StarshipShellService : Service() {
             de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collect { pUi ->
                 val controlling = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
                 val wantBlur = pUi.overlayVisible && !controlling && pUi.backdropBlurEnabled
+                android.util.Log.d("PalomaBlur", "phase=${pUi.phase} overlay=${pUi.overlayVisible} blurEnabled=${pUi.backdropBlurEnabled} -> wantBlur=$wantBlur")
                 if (wantBlur != lastBlur) {
                     lastBlur = wantBlur
                     if (wantBlur) {
@@ -681,7 +682,8 @@ class StarshipShellService : Service() {
                     }
                     try {
                         wm.updateViewLayout(backdropView, backdropParams)
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        android.util.Log.e("PalomaBlur", "updateViewLayout failed", t)
                     }
                 }
             }
@@ -707,36 +709,10 @@ class StarshipShellService : Service() {
                 val pUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
                 val dark = isNightMode(resources.configuration)
                 val show = pUi.overlayVisible
-                val controlling = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
-                val wantBlur = show && !controlling && pUi.backdropBlurEnabled
 
                 SideEffect {
                     val target = if (show) View.VISIBLE else View.GONE
                     if (this.visibility != target) this.visibility = target
-                }
-
-                androidx.compose.runtime.LaunchedEffect(wantBlur) {
-                    if (wantBlur) {
-                        backdropParams.flags = backdropParams.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            backdropParams.blurBehindRadius = (24 * density).toInt()
-                        }
-                        backdropView.visibility = View.VISIBLE
-                        try {
-                            wm.updateViewLayout(backdropView, backdropParams)
-                        } catch (_: Throwable) {
-                        }
-                    } else {
-                        backdropParams.flags = backdropParams.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            backdropParams.blurBehindRadius = 0
-                        }
-                        backdropView.visibility = View.GONE
-                        try {
-                            wm.updateViewLayout(backdropView, backdropParams)
-                        } catch (_: Throwable) {
-                        }
-                    }
                 }
                 de.mm20.launcher2.ui.starship.paloma.PalomaBottomOverlayCard(
                     ui = pUi,
