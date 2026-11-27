@@ -730,9 +730,6 @@ class StarshipShellService : Service() {
                 val hPad = (18 * density).toInt()
                 val vPad = (22 * density).toInt()
                 setBackgroundDrawable(android.graphics.drawable.InsetDrawable(cardOutline, hPad, vPad, hPad, vPad))
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    setBackgroundBlurRadius((24 * density).toInt())
-                }
             }
         }
         val bottomView = ComposeView(this).apply {
