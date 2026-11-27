@@ -311,14 +311,24 @@ object PalomaHarness {
                         }
                     }
                 }
+                // Let the hardware AudioTrack buffer drain the final syllable cleanly before closing
+                if (ttsJob?.isActive == true && !_state.value.isMuted && track != null) {
+                    val tailSilence = ByteArray(14_400) // ~300ms of 24kHz 16-bit mono silence
+                    track?.write(tailSilence, 0, tailSilence.size)
+                    kotlinx.coroutines.delay(340L)
+                }
             } catch (t: Throwable) {
                 if (t !is CancellationException) {
                     android.util.Log.w("PalomaTTS", "Streaming TTS failed: ${t.message}")
                 }
             } finally {
                 try {
-                    track?.pause()
-                    track?.flush()
+                    if (ttsJob?.isActive == true && !_state.value.isMuted) {
+                        track?.stop()
+                    } else {
+                        track?.pause()
+                        track?.flush()
+                    }
                     track?.release()
                 } catch (_: Throwable) {
                 }
