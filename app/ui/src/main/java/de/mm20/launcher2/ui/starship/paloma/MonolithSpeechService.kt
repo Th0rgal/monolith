@@ -60,6 +60,7 @@ class MonolithSpeechService : Service() {
         fun captureAndTranscribe(
             context: Context,
             onAmplitude: (Float) -> Unit,
+            onPartialTranscript: (String) -> Unit = {},
             onFinalTranscript: (String) -> Unit,
             onError: (String) -> Unit,
         ) {
@@ -73,7 +74,7 @@ class MonolithSpeechService : Service() {
 
                 val recorder = try {
                     AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        MediaRecorder.AudioSource.MIC,
                         SAMPLE_RATE,
                         AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT,
@@ -94,6 +95,11 @@ class MonolithSpeechService : Service() {
                 val buf = ShortArray(1600) // 100ms chunks
                 var heardSpeech = false
                 var silentMs = 0L
+                var chunkCount = 0
+                var noiseFloor = 45f
+                var peakRms = 0f
+                var lastPartialMs = 0L
+                var partialInFlight = false
                 val startMs = System.currentTimeMillis()
 
                 try {
@@ -113,19 +119,41 @@ class MonolithSpeechService : Service() {
                         pcm.write(bytes)
 
                         val rms = sqrt(sumSq / read).toFloat()
-                        val normAmp = ((rms - 180f) / 2800f).coerceIn(0f, 1f)
+                        if (rms > peakRms) peakRms = rms
+                        chunkCount++
+                        if (chunkCount <= 2) {
+                            noiseFloor = if (chunkCount == 1) rms else (noiseFloor + rms) / 2f
+                        }
+                        val speechThreshold = (noiseFloor * 1.9f).coerceIn(75f, 350f)
+                        val normAmp = ((rms - noiseFloor) / 1400f).coerceIn(0f, 1f)
                         onAmplitude(normAmp)
 
-                        if (rms > 250f) {
+                        val now = System.currentTimeMillis()
+                        if (rms > speechThreshold) {
                             heardSpeech = true
                             silentMs = 0L
+                            if (!partialInFlight && now - lastPartialMs >= 1100L && pcm.size() >= 16_000) {
+                                partialInFlight = true
+                                lastPartialMs = now
+                                val snapshot = pcm.toByteArray()
+                                launch(Dispatchers.IO) {
+                                    try {
+                                        val partialText = transcribeWav(context, wrapPcmAsWav(snapshot, SAMPLE_RATE, 1, 16))
+                                        if (partialText.isNotBlank()) {
+                                            onPartialTranscript(partialText)
+                                        }
+                                    } finally {
+                                        partialInFlight = false
+                                    }
+                                }
+                            }
                         } else if (heardSpeech) {
                             silentMs += 100L
-                            if (silentMs >= 900L) break
+                            if (silentMs >= 850L) break
                         }
 
-                        val elapsed = System.currentTimeMillis() - startMs
-                        if (elapsed >= 12_000L || (!heardSpeech && elapsed >= 5_500L)) break
+                        val elapsed = now - startMs
+                        if (elapsed >= 12_000L || (!heardSpeech && elapsed >= 6_000L)) break
                     }
                 } finally {
                     try {
@@ -137,7 +165,10 @@ class MonolithSpeechService : Service() {
                 }
 
                 val rawBytes = pcm.toByteArray()
-                android.util.Log.d("MonolithSpeech", "Capture done: heardSpeech=$heardSpeech bytes=${rawBytes.size}")
+                android.util.Log.d(
+                    "MonolithSpeech",
+                    "Capture done: heardSpeech=$heardSpeech bytes=${rawBytes.size} noiseFloor=${noiseFloor.toInt()} peakRms=${peakRms.toInt()}"
+                )
                 if (!heardSpeech || rawBytes.size < 3200) {
                     onError("Didn't hear any speech.")
                     return@launch
