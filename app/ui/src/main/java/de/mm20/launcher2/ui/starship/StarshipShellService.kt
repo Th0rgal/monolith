@@ -619,6 +619,21 @@ class StarshipShellService : Service() {
         auraView.visibility = View.GONE
         wm.addView(auraView, auraParams)
 
+        val bottomParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_BLUR_BEHIND,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                blurBehindRadius = (24 * density).toInt()
+            }
+        }
         // Paloma bottom frosted reply card overlay
         val bottomView = ComposeView(this).apply {
             setViewTreeLifecycleOwner(owner)
@@ -628,9 +643,29 @@ class StarshipShellService : Service() {
                 val pUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
                 val dark = isNightMode(resources.configuration)
                 val show = pUi.overlayVisible
+                val controlling = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
                 SideEffect {
                     val target = if (show) View.VISIBLE else View.GONE
                     if (this.visibility != target) this.visibility = target
+                    val wantBlur = show && !controlling
+                    val hasBlur = (bottomParams.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0
+                    if (wantBlur != hasBlur) {
+                        if (wantBlur) {
+                            bottomParams.flags = bottomParams.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                bottomParams.blurBehindRadius = (24 * density).toInt()
+                            }
+                        } else {
+                            bottomParams.flags = bottomParams.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                bottomParams.blurBehindRadius = 0
+                            }
+                        }
+                        try {
+                            wm.updateViewLayout(this, bottomParams)
+                        } catch (_: Throwable) {
+                        }
+                    }
                 }
                 de.mm20.launcher2.ui.starship.paloma.PalomaBottomOverlayCard(
                     ui = pUi,
@@ -649,21 +684,6 @@ class StarshipShellService : Service() {
                         de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this@StarshipShellService)
                     },
                 )
-            }
-        }
-        val bottomParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_BLUR_BEHIND,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                blurBehindRadius = (24 * density).toInt()
             }
         }
         bottomView.visibility = View.GONE

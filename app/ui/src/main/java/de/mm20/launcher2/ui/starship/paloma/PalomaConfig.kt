@@ -24,10 +24,12 @@ data class PalomaSecrets(
     val sparkWhisperUrl: String = "http://100.77.4.93:8000/v1/audio/transcriptions",
     val hindsightUrl: String = "https://memory.thomas.md",
     val hindsightBank: String = "thomas",
+    val hindsightApiKey: String = "",
     val orbApiUrl: String = "https://agent-backend.thomas.md",
 ) {
     val hasRouterKey: Boolean get() = orbrouterApiKey.isNotBlank()
     val hasOpenAiKey: Boolean get() = openaiApiKey.isNotBlank()
+    val hasHindsightKey: Boolean get() = hindsightApiKey.isNotBlank()
 }
 
 /**
@@ -81,6 +83,7 @@ object PalomaConfig {
                 sparkWhisperUrl = j.optString("spark_whisper_url", "http://100.77.4.93:8000/v1/audio/transcriptions"),
                 hindsightUrl = j.optString("hindsight_url", "https://memory.thomas.md").trimEnd('/'),
                 hindsightBank = j.optString("hindsight_bank", "thomas"),
+                hindsightApiKey = j.optString("hindsight_api_key", ""),
                 orbApiUrl = j.optString("orb_api_url", "https://agent-backend.thomas.md").trimEnd('/'),
             )
             cachedSecrets = parsed

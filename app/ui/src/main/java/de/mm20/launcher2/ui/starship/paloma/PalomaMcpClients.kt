@@ -129,7 +129,8 @@ object PalomaMcpClients {
                 .url(url)
                 .post(body.toRequestBody(JSON_MEDIA))
                 .apply {
-                    if (secrets.hasRouterKey) header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+                    val token = secrets.hindsightApiKey.ifBlank { secrets.orbrouterApiKey }
+                    if (token.isNotBlank()) header("Authorization", "Bearer $token")
                 }
                 .build()
             PalomaConfig.httpClient.newCall(req).execute().use { resp ->
@@ -156,7 +157,8 @@ object PalomaMcpClients {
                 .url(url)
                 .post(body.toRequestBody(JSON_MEDIA))
                 .apply {
-                    if (secrets.hasRouterKey) header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+                    val token = secrets.hindsightApiKey.ifBlank { secrets.orbrouterApiKey }
+                    if (token.isNotBlank()) header("Authorization", "Bearer $token")
                 }
                 .build()
             PalomaConfig.httpClient.newCall(req).execute().use { resp ->

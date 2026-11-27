@@ -292,7 +292,7 @@ object PalomaHarness {
             val responseJson = callRouterWithFailover(secrets, apiMessages, toolsSchema)
             val choice = responseJson.optJSONArray("choices")?.optJSONObject(0) ?: break
             val msgObj = choice.optJSONObject("message") ?: break
-            val content = msgObj.optString("content", "").trim()
+            val content = if (msgObj.isNull("content")) "" else msgObj.optString("content", "").trim()
             val toolCalls = msgObj.optJSONArray("tool_calls")
 
             if (content.isNotEmpty()) {
