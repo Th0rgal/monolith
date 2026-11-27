@@ -379,7 +379,7 @@ object PalomaHarness {
         val executedTools = mutableListOf<PalomaToolTrace>()
         var controllingPhone = false
 
-        for (step in 0 until 8) {
+        for (step in 0 until 25) {
             val responseJson = callRouterWithFailover(secrets, apiMessages, toolsSchema)
             val choice = responseJson.optJSONArray("choices")?.optJSONObject(0) ?: break
             val msgObj = choice.optJSONObject("message") ?: break
@@ -460,7 +460,22 @@ object PalomaHarness {
             }
         }
 
-        _state.update { it.copy(phase = PalomaPhase.Idle, backdropBlurEnabled = true, activeStepLabel = "") }
+        val fallbackReply = "J'ai terminé les étapes demandées."
+        _state.update {
+            it.copy(
+                phase = PalomaPhase.Idle,
+                backdropBlurEnabled = true,
+                activeStepLabel = "",
+                streamingReply = fallbackReply,
+                latestProseBanner = fallbackReply,
+                messages = it.messages + PalomaMessage(
+                    role = "assistant",
+                    text = fallbackReply,
+                    tools = executedTools.toList(),
+                ),
+            )
+        }
+        speakReply(context, fallbackReply)
     }
 
     private fun callRouterWithFailover(

@@ -124,6 +124,103 @@ class MonolithCoverRedirectService : AccessibilityService() {
         return null
     }
 
+    /**
+     * Scroll the active app on [displayId] using native AccessibilityNodeInfo scroll actions first
+     * (works reliably on RecyclerView/Compose/WebView without su), falling back to dispatchGesture.
+     */
+    fun scrollDisplay(displayId: Int, direction: String): Boolean {
+        val windows = windowsOnAllDisplays.get(displayId)
+            ?.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?.sortedByDescending { it.layer }
+            .orEmpty()
+        val action = when (direction) {
+            "up", "left" -> android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            else -> android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        }
+        for (w in windows) {
+            val root = w.root ?: continue
+            val scrollable = findLargestScrollable(root)
+            if (scrollable != null && scrollable.performAction(action)) {
+                return true
+            }
+        }
+        // Fallback: native AccessibilityService gesture swipe
+        val isCover = displayId != 0
+        val width = if (isCover) 1080f else 1224f
+        val height = if (isCover) 1272f else 2992f
+        val (x1, y1, x2, y2) = when (direction) {
+            "up" -> listOf(width / 2f, height * 0.30f, width / 2f, height * 0.78f)
+            "left" -> listOf(width * 0.80f, height / 2f, width * 0.20f, height / 2f)
+            "right" -> listOf(width * 0.20f, height / 2f, width * 0.80f, height / 2f)
+            else -> listOf(width / 2f, height * 0.78f, width / 2f, height * 0.30f)
+        }
+        return dispatchSwipeGesture(displayId, x1, y1, x2, y2, 320L)
+    }
+
+    fun dispatchSwipeGesture(
+        displayId: Int,
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        durationMs: Long = 300L,
+    ): Boolean {
+        return try {
+            val path = android.graphics.Path().apply {
+                moveTo(x1, y1)
+                lineTo(x2, y2)
+            }
+            val builder = android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, durationMs))
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                builder.setDisplayId(displayId)
+            }
+            dispatchGesture(builder.build(), null, null)
+        } catch (t: Throwable) {
+            Log.w(TAG, "dispatchSwipeGesture failed", t)
+            false
+        }
+    }
+
+    fun dispatchTapGesture(displayId: Int, x: Float, y: Float): Boolean {
+        return try {
+            val path = android.graphics.Path().apply {
+                moveTo(x, y)
+            }
+            val builder = android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 45L))
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                builder.setDisplayId(displayId)
+            }
+            dispatchGesture(builder.build(), null, null)
+        } catch (t: Throwable) {
+            Log.w(TAG, "dispatchTapGesture failed", t)
+            false
+        }
+    }
+
+    private fun findLargestScrollable(root: android.view.accessibility.AccessibilityNodeInfo): android.view.accessibility.AccessibilityNodeInfo? {
+        var best: android.view.accessibility.AccessibilityNodeInfo? = null
+        var bestArea = -1L
+        val rect = android.graphics.Rect()
+        fun walk(node: android.view.accessibility.AccessibilityNodeInfo?) {
+            if (node == null || !node.isVisibleToUser) return
+            if (node.isScrollable) {
+                node.getBoundsInScreen(rect)
+                val area = rect.width().toLong() * rect.height().toLong()
+                if (area > bestArea) {
+                    bestArea = area
+                    best = node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i))
+            }
+        }
+        walk(root)
+        return best
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val shouldRedirect = when (event.eventType) {

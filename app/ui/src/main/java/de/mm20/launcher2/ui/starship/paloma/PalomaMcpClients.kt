@@ -117,7 +117,10 @@ object PalomaMcpClients {
                 if (match != null) {
                     val x = match.groupValues[1].toInt()
                     val y = match.groupValues[2].toInt()
-                    runRoot("input -d $d tap $x $y")
+                    val a11yOk = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
+                        ?.dispatchTapGesture(d, x.toFloat(), y.toFloat()) == true
+                    if (!a11yOk) runRoot("input -d $d tap $x $y")
+                    Thread.sleep(350L)
                     PalomaToolOutcome("Tapped '$query' at ($x, $y) on display $d", triggeredPhoneControl = true)
                 } else {
                     PalomaToolOutcome("Could not find element matching '$query' on screen. Try phone_get_screen or phone_scroll.", triggeredPhoneControl = true)
@@ -126,17 +129,22 @@ object PalomaMcpClients {
             "phone_scroll" -> {
                 val dir = args.optString("direction", "down").lowercase(Locale.US)
                 val d = activeDisplayId(context)
-                val isCover = d != 0
-                val w = if (isCover) 1080 else 1224
-                val h = if (isCover) 1272 else 2992
-                val (x1, y1, x2, y2) = when (dir) {
-                    "up" -> listOf(w / 2, (h * 0.28f).toInt(), w / 2, (h * 0.78f).toInt())
-                    "left" -> listOf((w * 0.80f).toInt(), h / 2, (w * 0.20f).toInt(), h / 2)
-                    "right" -> listOf((w * 0.20f).toInt(), h / 2, (w * 0.80f).toInt(), h / 2)
-                    else -> listOf(w / 2, (h * 0.78f).toInt(), w / 2, (h * 0.28f).toInt())
+                val a11yOk = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
+                    ?.scrollDisplay(d, dir) == true
+                if (!a11yOk) {
+                    val isCover = d != 0
+                    val w = if (isCover) 1080 else 1224
+                    val h = if (isCover) 1272 else 2992
+                    val (x1, y1, x2, y2) = when (dir) {
+                        "up" -> listOf(w / 2, (h * 0.28f).toInt(), w / 2, (h * 0.78f).toInt())
+                        "left" -> listOf((w * 0.80f).toInt(), h / 2, (w * 0.20f).toInt(), h / 2)
+                        "right" -> listOf((w * 0.20f).toInt(), h / 2, (w * 0.80f).toInt(), h / 2)
+                        else -> listOf(w / 2, (h * 0.78f).toInt(), w / 2, (h * 0.28f).toInt())
+                    }
+                    runRoot("input -d $d swipe $x1 $y1 $x2 $y2 280")
                 }
-                runRoot("input -d $d swipe $x1 $y1 $x2 $y2 280")
-                PalomaToolOutcome("Scrolled $dir on display $d", triggeredPhoneControl = true)
+                Thread.sleep(380L)
+                PalomaToolOutcome("Scrolled $dir on display $d (via ${if (a11yOk) "a11y" else "root"})", triggeredPhoneControl = true)
             }
             "phone_press_key" -> {
                 val key = args.optString("key", "back").lowercase(Locale.US)
