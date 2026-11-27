@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -104,9 +105,9 @@ class MonolithSpeechService : Service() {
 
                 try {
                     recorder.startRecording()
-                    while (captureJob?.isActive == true) {
+                    while (isActive) {
                         val read = recorder.read(buf, 0, buf.size)
-                        if (read <= 0 || captureJob?.isActive != true) break
+                        if (read <= 0 || !isActive) break
 
                         var sumSq = 0.0
                         val bytes = ByteArray(read * 2)
@@ -161,10 +162,10 @@ class MonolithSpeechService : Service() {
                     } catch (_: Throwable) {
                     }
                     recorder.release()
-                    if (captureJob?.isActive == true) onAmplitude(0f)
+                    if (isActive) onAmplitude(0f)
                 }
 
-                if (captureJob?.isActive != true) return@launch
+                if (!isActive) return@launch
 
                 val rawBytes = pcm.toByteArray()
                 android.util.Log.d(
