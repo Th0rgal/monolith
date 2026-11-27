@@ -437,28 +437,36 @@ class MonolithCoverActivity : ComponentActivity() {
                                 amplitude = palomaUi.micAmplitude,
                                 isDark = palomaDark,
                             )
-                            // Contoured cover card: flows full-width along the top & bottom-left,
-                            // curving gracefully around the Razr 60 Ultra bottom-right flash/camera island.
+                            // Contoured cover card: stops cleanly before the camera lenses (`cameraSafeEndPadding`),
+                            // with its right border curving gracefully around the circular flash module.
                             val flashContourShape = remember {
                                 androidx.compose.foundation.shape.GenericShape { size, _ ->
                                     val w = size.width
                                     val h = size.height
-                                    val r = 24f * (w / 320f).coerceIn(0.8f, 1.4f)
-                                    val notchW = (w * 0.30f).coerceIn(84f, 150f)
-                                    val notchH = (h * 0.46f).coerceIn(36f, 76f)
-                                    val nr = 20f
+                                    val r = 22f * (w / 220f).coerceIn(0.8f, 1.3f)
+                                    val flashR = (h * 0.24f).coerceIn(18f, 34f)
+                                    val flashCy = (h * 0.56f).coerceIn(r + flashR + 4f, h - r - flashR - 4f)
+                                    val notchDepth = (flashR * 0.85f).coerceAtMost(w * 0.16f)
 
                                     moveTo(r, 0f)
                                     lineTo(w - r, 0f)
                                     quadraticTo(w, 0f, w, r)
-                                    // Right edge down to the flash/camera contour
-                                    lineTo(w, (h - notchH - nr).coerceAtLeast(r))
-                                    quadraticTo(w, h - notchH, w - nr, h - notchH)
-                                    // Concave curve around the flash module
-                                    lineTo(w - notchW + nr, h - notchH)
-                                    quadraticTo(w - notchW, h - notchH, w - notchW, h - notchH + nr)
-                                    lineTo(w - notchW, h - r)
-                                    quadraticTo(w - notchW, h, w - notchW - r, h)
+                                    // Right edge down to the flash module curve
+                                    lineTo(w, flashCy - flashR)
+                                    // Smooth concave contour around the circular flash module
+                                    cubicTo(
+                                        w, flashCy - flashR * 0.45f,
+                                        w - notchDepth, flashCy - flashR * 0.55f,
+                                        w - notchDepth, flashCy,
+                                    )
+                                    cubicTo(
+                                        w - notchDepth, flashCy + flashR * 0.55f,
+                                        w, flashCy + flashR * 0.45f,
+                                        w, flashCy + flashR,
+                                    )
+                                    // Continue down to bottom-right
+                                    lineTo(w, h - r)
+                                    quadraticTo(w, h, w - r, h)
                                     // Bottom edge to bottom-left
                                     lineTo(r, h)
                                     quadraticTo(0f, h, 0f, h - r)
@@ -471,7 +479,7 @@ class MonolithCoverActivity : ComponentActivity() {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    .padding(start = 10.dp, end = cameraSafeEndPadding, bottom = 10.dp),
                                 contentAlignment = Alignment.BottomStart,
                             ) {
                                 Box(
