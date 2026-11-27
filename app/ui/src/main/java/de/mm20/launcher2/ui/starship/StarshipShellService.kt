@@ -716,11 +716,18 @@ class StarshipShellService : Service() {
             setCancelable(false)
             window?.apply {
                 setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 addFlags(
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                 )
+                navigationBarColor = android.graphics.Color.TRANSPARENT
+                statusBarColor = android.graphics.Color.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setDecorFitsSystemWindows(false)
+                }
                 setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
                 val hPad = (18 * density).toInt()
                 val vPad = (22 * density).toInt()

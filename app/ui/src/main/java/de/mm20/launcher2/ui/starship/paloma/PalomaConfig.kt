@@ -22,7 +22,7 @@ data class PalomaSecrets(
     val openaiTtsModel: String = "gpt-4o-mini-tts-2025-12-15",
     val elevenlabsApiKey: String = "",
     val elevenlabsVoiceId: String = "jP5jSWhfXz3nfQENMtf4", // British English voice
-    val elevenlabsVoiceIdFr: String = "SS96pcQPRECLpa3gaFwY", // Native French voice
+    val elevenlabsVoiceIdFr: String = "Y54PWsHC8udAjARe8URQ", // Native French voice
     val elevenlabsModelId: String = "eleven_v4_turbo",
     val openaiSearchModel: String = "gpt-5-search-api",
     val sparkWhisperUrl: String = "http://100.77.4.93:8000/v1/audio/transcriptions",
@@ -86,7 +86,7 @@ object PalomaConfig {
                 openaiTtsModel = j.optString("openai_tts_model", "gpt-4o-mini-tts-2025-12-15"),
                 elevenlabsApiKey = j.optString("elevenlabs_api_key", ""),
                 elevenlabsVoiceId = j.optString("elevenlabs_voice_id", "jP5jSWhfXz3nfQENMtf4"),
-                elevenlabsVoiceIdFr = j.optString("elevenlabs_voice_id_fr", "SS96pcQPRECLpa3gaFwY"),
+                elevenlabsVoiceIdFr = j.optString("elevenlabs_voice_id_fr", "Y54PWsHC8udAjARe8URQ"),
                 elevenlabsModelId = j.optString("elevenlabs_model_id", "eleven_v4_turbo"),
                 openaiSearchModel = j.optString("openai_search_model", "gpt-5-search-api"),
                 sparkWhisperUrl = j.optString("spark_whisper_url", "http://100.77.4.93:8000/v1/audio/transcriptions"),
