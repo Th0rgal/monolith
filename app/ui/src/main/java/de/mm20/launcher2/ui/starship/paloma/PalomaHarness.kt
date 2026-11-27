@@ -128,7 +128,7 @@ object PalomaHarness {
                     track = android.media.AudioTrack.Builder()
                         .setAudioAttributes(
                             android.media.AudioAttributes.Builder()
-                                .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
                                 .build()
                         )
@@ -139,17 +139,33 @@ object PalomaHarness {
                                 .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
                                 .build()
                         )
-                        .setBufferSizeInBytes(minBuf * 2)
+                        .setBufferSizeInBytes(minBuf * 4)
                         .setTransferMode(android.media.AudioTrack.MODE_STREAM)
                         .build()
                     activeAudioTrack = track
                     track.play()
 
+                    // Maintain strict 2-byte (16-bit PCM) frame alignment across HTTP/2 chunks;
+                    // writing an odd chunk misaligns every subsequent sample into loud radio static.
                     val buf = ByteArray(4096)
+                    var hasCarry = false
+                    var carryByte: Byte = 0
                     while (ttsJob?.isActive == true && !_state.value.isMuted) {
-                        val n = stream.read(buf)
+                        val offset = if (hasCarry) {
+                            buf[0] = carryByte
+                            1
+                        } else {
+                            0
+                        }
+                        val n = stream.read(buf, offset, buf.size - offset)
                         if (n <= 0) break
-                        track.write(buf, 0, n)
+                        val total = offset + n
+                        val evenLen = total and 1.inv()
+                        if (evenLen > 0) {
+                            track.write(buf, 0, evenLen)
+                        }
+                        hasCarry = (total and 1) != 0
+                        if (hasCarry) carryByte = buf[total - 1]
                     }
                 }
             } catch (t: Throwable) {
