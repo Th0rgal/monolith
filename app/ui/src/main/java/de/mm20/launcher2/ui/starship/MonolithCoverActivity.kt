@@ -317,10 +317,28 @@ class MonolithCoverActivity : ComponentActivity() {
                         ) { dark ->
                             val bmp = remember(dark) { MonolithDesign.loadWallpaperBitmap(dark) }
                             if (bmp != null) {
+                                // Match the exact zoom & bottom crop of the main screen's wallpaper
+                                // (instead of zooming out to fit the shorter cover screen height).
+                                val mainAspectScale = remember {
+                                    object : ContentScale {
+                                        override fun computeScaleFactor(
+                                            srcSize: androidx.compose.ui.geometry.Size,
+                                            dstSize: androidx.compose.ui.geometry.Size,
+                                        ): androidx.compose.ui.layout.ScaleFactor {
+                                            val mainHeightRatio = 2992f / 1224f
+                                            val virtualMainHeight = dstSize.width * mainHeightRatio
+                                            val scale = maxOf(
+                                                dstSize.width / srcSize.width,
+                                                virtualMainHeight / srcSize.height,
+                                            )
+                                            return androidx.compose.ui.layout.ScaleFactor(scale, scale)
+                                        }
+                                    }
+                                }
                                 Image(
                                     bitmap = bmp,
                                     contentDescription = null,
-                                    contentScale = ContentScale.Crop,
+                                    contentScale = mainAspectScale,
                                     alignment = Alignment.BottomCenter,
                                     modifier = Modifier
                                         .fillMaxSize()

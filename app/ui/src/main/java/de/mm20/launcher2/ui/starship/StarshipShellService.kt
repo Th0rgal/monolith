@@ -190,6 +190,7 @@ class StarshipShellService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
+    private var lastVoiceStartMs: Long = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -206,7 +207,10 @@ class StarshipShellService : Service() {
                     de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(this, injected, showOverlay = true)
                 } else {
                     val curPhase = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value.phase
-                    if (curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening ||
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    if (curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening && nowMs - lastVoiceStartMs < 500L) {
+                        // Ignore hardware key bounce within 500ms of starting voice capture
+                    } else if (curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening ||
                         curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Thinking ||
                         curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Streaming ||
                         curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
@@ -222,6 +226,7 @@ class StarshipShellService : Service() {
                         de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
                         de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopActiveRun()
                     } else {
+                        lastVoiceStartMs = nowMs
                         startPalomaVoiceCapture()
                     }
                 }
