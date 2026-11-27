@@ -46,6 +46,7 @@ data class PalomaUiState(
     val latestProseBanner: String = "",
     val micAmplitude: Float = 0f,
     val isMuted: Boolean = false,
+    val backdropBlurEnabled: Boolean = true,
     val messages: List<PalomaMessage> = emptyList(),
 )
 
@@ -73,11 +74,16 @@ object PalomaHarness {
             "web_search for live facts, and phone_* tools to inspect or control the phone. " +
             "Never narrate raw JSON or tool call syntax in your reply."
 
+    fun releaseBackdropBlur() {
+        _state.update { it.copy(backdropBlurEnabled = false) }
+    }
+
     fun updateListening(transcript: String, amplitude: Float) {
         _state.update {
             it.copy(
                 phase = PalomaPhase.Listening,
                 overlayVisible = true,
+                backdropBlurEnabled = true,
                 liveTranscript = transcript,
                 micAmplitude = amplitude.coerceIn(0f, 1f),
             )

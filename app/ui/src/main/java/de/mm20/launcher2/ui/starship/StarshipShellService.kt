@@ -633,20 +633,40 @@ class StarshipShellService : Service() {
         auraView.visibility = View.GONE
         wm.addView(auraView, auraParams)
 
+        // Tap-to-unblur backdrop: intercepts a tap on the blurred background, smoothly animates
+        // blur off, and becomes pass-through (GONE) so the app behind is interactive while keeping Paloma at the bottom.
+        val backdropView = View(this).apply {
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            setOnClickListener {
+                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.releaseBackdropBlur()
+            }
+            visibility = View.GONE
+        }
+        val backdropParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_BLUR_BEHIND,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                blurBehindRadius = (24 * density).toInt()
+            }
+        }
+        wm.addView(backdropView, backdropParams)
+
         val bottomParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_BLUR_BEHIND,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                blurBehindRadius = (24 * density).toInt()
-            }
         }
         // Paloma bottom frosted reply card overlay
         val bottomView = ComposeView(this).apply {
@@ -658,26 +678,31 @@ class StarshipShellService : Service() {
                 val dark = isNightMode(resources.configuration)
                 val show = pUi.overlayVisible
                 val controlling = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
+                val wantBlur = show && !controlling && pUi.backdropBlurEnabled
+                val animatedBlurPx by androidx.compose.animation.core.animateIntAsState(
+                    targetValue = if (wantBlur) (24 * density).toInt() else 0,
+                    animationSpec = androidx.compose.animation.core.tween(durationMillis = 180),
+                    label = "palomaBackdropBlur",
+                )
                 SideEffect {
                     val target = if (show) View.VISIBLE else View.GONE
                     if (this.visibility != target) this.visibility = target
-                    val wantBlur = show && !controlling
-                    val hasBlur = (bottomParams.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0
-                    if (wantBlur != hasBlur) {
-                        if (wantBlur) {
-                            bottomParams.flags = bottomParams.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                bottomParams.blurBehindRadius = (24 * density).toInt()
-                            }
-                        } else {
-                            bottomParams.flags = bottomParams.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                bottomParams.blurBehindRadius = 0
-                            }
+
+                    val backdropTarget = if (animatedBlurPx > 0) View.VISIBLE else View.GONE
+                    if (backdropView.visibility != backdropTarget) backdropView.visibility = backdropTarget
+                    if (animatedBlurPx > 0) {
+                        backdropParams.flags = backdropParams.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            backdropParams.blurBehindRadius = animatedBlurPx
                         }
                         try {
-                            wm.updateViewLayout(this, bottomParams)
+                            wm.updateViewLayout(backdropView, backdropParams)
                         } catch (_: Throwable) {
+                        }
+                    } else {
+                        backdropParams.flags = backdropParams.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            backdropParams.blurBehindRadius = 0
                         }
                     }
                 }
