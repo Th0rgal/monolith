@@ -535,24 +535,73 @@ object PalomaHarness {
 
     /**
      * Automatically summarizes and archives non-trivial conversations to Hindsight (spark-memory)
-     * when the overlay is dismissed or the chat ends.
+     * when the overlay is dismissed or the chat ends. If the phone is offline, the session is
+     * persisted to `pending_hindsight.jsonl` and flushed automatically once connectivity returns.
      */
     fun archiveConversationIfNeeded(context: Context) {
         val msgs = _state.value.messages
-        if (msgs.size < 2 || msgs.size <= archivedMessageCount) return
-        val newMsgs = msgs.drop(archivedMessageCount)
-        if (newMsgs.all { it.text.length < 24 }) return
-        archivedMessageCount = msgs.size
+        val newMsgs = if (msgs.size >= 2 && msgs.size > archivedMessageCount) {
+            val slice = msgs.drop(archivedMessageCount)
+            if (slice.any { it.text.length >= 24 }) {
+                archivedMessageCount = msgs.size
+                slice
+            } else null
+        } else null
+
+        val queueFile = java.io.File(context.filesDir, "pending_hindsight.jsonl")
+        if (newMsgs == null && !queueFile.exists()) return
 
         scope.launch {
-            try {
-                val secrets = PalomaConfig.load(context)
+            val secrets = PalomaConfig.load(context)
+            if (!secrets.hasHindsightKey) return@launch
+
+            val pending = mutableListOf<String>()
+            if (queueFile.exists()) {
+                try {
+                    queueFile.readLines().filter { it.isNotBlank() }.forEach { pending.add(it) }
+                } catch (_: Throwable) {
+                }
+            }
+            if (newMsgs != null) {
                 val transcript = newMsgs.joinToString("\n") { "${it.role.uppercase()}: ${it.text}" }.take(3000)
-                PalomaMcpClients.hindsightRetain(
-                    secrets = secrets,
-                    content = "Paloma Razr conversation:\n$transcript",
-                    contextTag = "paloma-razr-session",
-                )
+                val entry = JSONObject().apply {
+                    put("content", "Paloma Razr conversation:\n$transcript")
+                    put("context", "paloma-razr-session")
+                }.toString()
+                pending.add(entry)
+            }
+            if (pending.isEmpty()) return@launch
+
+            val remaining = mutableListOf<String>()
+            var networkFailed = false
+            for (line in pending) {
+                if (networkFailed) {
+                    remaining.add(line)
+                    continue
+                }
+                val ok = try {
+                    val obj = JSONObject(line)
+                    val res = PalomaMcpClients.hindsightRetain(
+                        secrets = secrets,
+                        content = obj.optString("content"),
+                        contextTag = obj.optString("context", "paloma-razr-session"),
+                    )
+                    !res.startsWith("Hindsight retain failed") && !res.startsWith("Hindsight error")
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!ok) {
+                    networkFailed = true
+                    remaining.add(line)
+                }
+            }
+
+            try {
+                if (remaining.isEmpty()) {
+                    queueFile.delete()
+                } else {
+                    queueFile.writeText(remaining.joinToString("\n") + "\n")
+                }
             } catch (_: Throwable) {
             }
         }
