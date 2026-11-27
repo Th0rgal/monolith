@@ -144,12 +144,14 @@ object PalomaHarness {
                         .build()
                     activeAudioTrack = track
                     track.play()
+                    android.util.Log.d("PalomaTTS", "Playing streaming PCM for: ${clean.take(40)}")
 
                     // Maintain strict 2-byte (16-bit PCM) frame alignment across HTTP/2 chunks;
                     // writing an odd chunk misaligns every subsequent sample into loud radio static.
                     val buf = ByteArray(4096)
                     var hasCarry = false
                     var carryByte: Byte = 0
+                    var totalBytes = 0
                     while (ttsJob?.isActive == true && !_state.value.isMuted) {
                         val offset = if (hasCarry) {
                             buf[0] = carryByte
@@ -163,10 +165,12 @@ object PalomaHarness {
                         val evenLen = total and 1.inv()
                         if (evenLen > 0) {
                             track.write(buf, 0, evenLen)
+                            totalBytes += evenLen
                         }
                         hasCarry = (total and 1) != 0
                         if (hasCarry) carryByte = buf[total - 1]
                     }
+                    android.util.Log.d("PalomaTTS", "Finished streaming PCM: $totalBytes bytes")
                 }
             } catch (t: Throwable) {
                 if (t !is CancellationException) {

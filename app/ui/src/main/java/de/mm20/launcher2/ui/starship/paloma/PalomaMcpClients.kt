@@ -61,6 +61,7 @@ object PalomaMcpClients {
             put(toolDef("phone_type", "Type text into the currently focused field on the phone.", mapOf("text" to "Text to type"), listOf("text")))
             put(toolDef("phone_swipe", "Swipe from (x1, y1) to (x2, y2) on the phone.", mapOf("x1" to "Start X", "y1" to "Start Y", "x2" to "End X", "y2" to "End Y"), listOf("x1", "y1", "x2", "y2")))
             put(toolDef("phone_open_app", "Open an Android app by name or package name.", mapOf("app" to "App name (e.g. spotify, camera, chrome, orb, scribe) or package name"), listOf("app")))
+            put(toolDef("phone_open_url", "Open a URL directly on the active screen (e.g. https://www.youtube.com/results?search_query=cat+videos or https://www.google.com/search?q=...). Prefer this for YouTube or web searches!", mapOf("url" to "Full https:// URL"), listOf("url")))
             put(toolDef("phone_get_notifications", "Read active unread notifications on the phone.", emptyMap(), emptyList()))
             put(toolDef("phone_read_calendar", "Read upcoming calendar events for the next 48 hours.", emptyMap(), emptyList()))
             put(toolDef("phone_save_note", "Append a quick note to Monolith's Today Quick Note scratchpad.", mapOf("text" to "Note text to save"), listOf("text")))
@@ -113,6 +114,7 @@ object PalomaMcpClients {
                 PalomaToolOutcome("Swiped ($x1,$y1)->($x2,$y2) on display $d", triggeredPhoneControl = true)
             }
             "phone_open_app" -> PalomaToolOutcome(phoneOpenApp(context, args.optString("app")), triggeredPhoneControl = true)
+            "phone_open_url" -> PalomaToolOutcome(phoneOpenUrl(context, args.optString("url")), triggeredPhoneControl = true)
             "phone_get_notifications" -> PalomaToolOutcome(phoneGetNotifications())
             "phone_read_calendar" -> PalomaToolOutcome(phoneReadCalendar(context))
             "phone_save_note" -> {
@@ -325,6 +327,26 @@ object PalomaMcpClients {
             "Opened $pkg on display $d"
         } catch (t: Throwable) {
             "Failed to open $raw: ${t.message?.take(60)}"
+        }
+    }
+
+    private fun phoneOpenUrl(context: Context, rawUrl: String): String {
+        val url = rawUrl.trim()
+        if (url.isEmpty()) return "Empty URL."
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val d = activeDisplayId(context)
+            if (d != 0) {
+                val opts = android.app.ActivityOptions.makeBasic().setLaunchDisplayId(d).toBundle()
+                context.startActivity(intent, opts)
+            } else {
+                context.startActivity(intent)
+            }
+            "Opened $url on display $d"
+        } catch (t: Throwable) {
+            "Failed to open URL: ${t.message?.take(60)}"
         }
     }
 
