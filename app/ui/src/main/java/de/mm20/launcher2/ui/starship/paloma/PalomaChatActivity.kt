@@ -90,8 +90,10 @@ class PalomaChatActivity : ComponentActivity() {
 private fun PalomaChatScreen(onClose: () -> Unit) {
     val context = LocalContext.current
     val isDark = LocalDarkTheme.current
+    val isCoverScreen = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 620
     val ui by PalomaHarness.state.collectAsState()
     var input by remember { mutableStateOf("") }
+    var showComposer by remember(isCoverScreen) { mutableStateOf(!isCoverScreen) }
     val listState = rememberLazyListState()
 
     val bg = if (isDark) Color(0xFF131110) else Color(0xFFFBFAF6)
@@ -146,28 +148,76 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
                     color = ink,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "New",
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = OrbMonoFontFamily),
-                    color = meta,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { PalomaHarness.clearConversation(context) }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                )
-                Text(
-                    text = "Done",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = OrbMonoFontFamily,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    color = ink,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onClose)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (isCoverScreen) {
+                    Text(
+                        text = if (ui.phase == PalomaPhase.Listening) "Stop" else "Mic",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = OrbMonoFontFamily,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = if (ui.phase == PalomaPhase.Listening) Color(0xFFE05D5D) else accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, rule, RoundedCornerShape(8.dp))
+                            .clickable {
+                                if (ui.phase == PalomaPhase.Listening) {
+                                    MonolithSpeechService.stopCapture()
+                                    PalomaHarness.stopActiveRun()
+                                } else {
+                                    MonolithSpeechService.captureAndTranscribe(
+                                        context = context,
+                                        onAmplitude = { amp -> PalomaHarness.updateListening(PalomaHarness.state.value.liveTranscript.ifBlank { "Listening…" }, amp) },
+                                        onPartialTranscript = { partial -> PalomaHarness.updateListening(partial, PalomaHarness.state.value.micAmplitude) },
+                                        onFinalTranscript = { text -> PalomaHarness.submitPrompt(context, text, showOverlay = false) },
+                                        onError = { err -> if (err.isNotBlank()) PalomaHarness.showError(err) else PalomaHarness.stopActiveRun() },
+                                    )
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                    Text(
+                        text = if (showComposer) "Hide KB" else "Keyboard",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = OrbMonoFontFamily),
+                        color = ink,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, rule, RoundedCornerShape(8.dp))
+                            .clickable { showComposer = !showComposer }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                    Text(
+                        text = "✕",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = OrbMonoFontFamily),
+                        color = meta,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onClose)
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                    )
+                } else {
+                    Text(
+                        text = "New",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = OrbMonoFontFamily),
+                        color = meta,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { PalomaHarness.clearConversation(context) }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                    Text(
+                        text = "Done",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = OrbMonoFontFamily,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = ink,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onClose)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
         HorizontalDivider(thickness = 1.dp, color = rule)
@@ -216,16 +266,17 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
             }
         }
 
-        HorizontalDivider(thickness = 1.dp, color = rule)
+        if (showComposer) {
+            HorizontalDivider(thickness = 1.dp, color = rule)
 
-        // Composer
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+            // Composer
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -289,6 +340,7 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
                     .clickable { sendCurrent() }
                     .padding(horizontal = 14.dp, vertical = 11.dp),
             )
+            }
         }
     }
 }

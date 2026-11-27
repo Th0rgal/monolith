@@ -439,8 +439,8 @@ class MonolithCoverActivity : ComponentActivity() {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(bottom = 10.dp),
-                                contentAlignment = Alignment.BottomCenter,
+                                    .padding(end = cameraSafeEndPadding, bottom = 10.dp),
+                                contentAlignment = Alignment.BottomStart,
                             ) {
                                 de.mm20.launcher2.ui.starship.paloma.PalomaBottomOverlayCard(
                                     ui = palomaUi,
