@@ -156,7 +156,12 @@ fun PalomaBottomOverlayCard(
     val isControlling = ui.phase == PalomaPhase.ControllingPhone
     val showCard = ui.overlayVisible && !isControlling
     val showControlPill = ui.overlayVisible && isControlling && ui.activeStepLabel.isNotBlank()
-    val surfaceColor = MonolithDesign.editorialSurface(isDark, alpha = if (isDark) 0.84f else 0.90f)
+    val cardAlpha = if (ui.backdropBlurEnabled) {
+        if (isDark) 0.82f else 0.88f
+    } else {
+        if (isDark) 0.94f else 0.96f
+    }
+    val surfaceColor = MonolithDesign.editorialSurface(isDark, alpha = cardAlpha)
     val ink = MonolithDesign.cardInk(isDark)
     val meta = MonolithDesign.cardSecondary(isDark)
     val border = if (isDark) Color.White.copy(alpha = 0.16f) else Color(0xFF111318).copy(alpha = 0.12f)
