@@ -92,6 +92,7 @@ class MonolithSpeechService : Service() {
                     return@launch
                 }
 
+                val secrets = PalomaConfig.load(context)
                 val pcm = ByteArrayOutputStream(SAMPLE_RATE * 2 * 4)
                 val buf = ShortArray(1600) // 100ms chunks
                 var heardSpeech = false
@@ -103,9 +104,58 @@ class MonolithSpeechService : Service() {
                 var partialInFlight = false
                 val startMs = System.currentTimeMillis()
 
+                // Real-time WebSocket STT (ElevenLabs Scribe v2 Realtime, ~150ms latency, server VAD)
+                val latestPartial = java.util.concurrent.atomic.AtomicReference("")
+                val committedText = java.util.concurrent.atomic.AtomicReference<String?>(null)
+                val wsFailed = java.util.concurrent.atomic.AtomicBoolean(false)
+                var scribeWs: okhttp3.WebSocket? = null
+                if (secrets.hasElevenLabsKey) {
+                    try {
+                        val wsReq = Request.Builder()
+                            .url("wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=scribe_v2_realtime&audio_format=pcm_16000&commit_strategy=vad")
+                            .header("xi-api-key", secrets.elevenlabsApiKey)
+                            .build()
+                        scribeWs = PalomaConfig.httpClient.newWebSocket(
+                            wsReq,
+                            object : okhttp3.WebSocketListener() {
+                                override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                                    try {
+                                        val obj = JSONObject(text)
+                                        val mType = obj.optString("message_type", "")
+                                        val transcript = obj.optString("text", "").trim()
+                                        when (mType) {
+                                            "partial_transcript" -> {
+                                                if (transcript.isNotEmpty()) {
+                                                    latestPartial.set(transcript)
+                                                    onPartialTranscript(transcript)
+                                                }
+                                            }
+                                            "committed_transcript", "committed_transcript_with_timestamps" -> {
+                                                if (transcript.isNotEmpty()) {
+                                                    committedText.compareAndSet(null, transcript)
+                                                }
+                                            }
+                                        }
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+
+                                override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) {
+                                    android.util.Log.w("MonolithSpeech", "Scribe Realtime WS failed: ${t.message}")
+                                    wsFailed.set(true)
+                                }
+                            },
+                        )
+                    } catch (t: Throwable) {
+                        android.util.Log.w("MonolithSpeech", "Scribe Realtime WS init error: ${t.message}")
+                        wsFailed.set(true)
+                    }
+                }
+
                 try {
                     recorder.startRecording()
                     while (isActive) {
+                        if (committedText.get() != null) break
                         val read = recorder.read(buf, 0, buf.size)
                         if (read <= 0 || !isActive) break
 
@@ -118,6 +168,16 @@ class MonolithSpeechService : Service() {
                             bytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
                         }
                         pcm.write(bytes)
+
+                        if (scribeWs != null && !wsFailed.get()) {
+                            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                            val chunkMsg = JSONObject().apply {
+                                put("message_type", "input_audio_chunk")
+                                put("audio_base_64", b64)
+                                put("sample_rate", SAMPLE_RATE)
+                            }.toString()
+                            scribeWs.send(chunkMsg)
+                        }
 
                         val rms = sqrt(sumSq / read).toFloat()
                         if (rms > peakRms) peakRms = rms
@@ -145,7 +205,7 @@ class MonolithSpeechService : Service() {
                         if (rms > activeThreshold) {
                             heardSpeech = true
                             silentMs = 0L
-                            if (!partialInFlight && now - lastPartialMs >= 750L && pcm.size() >= 12_800) {
+                            if ((scribeWs == null || wsFailed.get()) && !partialInFlight && now - lastPartialMs >= 750L && pcm.size() >= 12_800) {
                                 partialInFlight = true
                                 lastPartialMs = now
                                 val snapshot = pcm.toByteArray()
@@ -170,6 +230,10 @@ class MonolithSpeechService : Service() {
                     }
                 } finally {
                     try {
+                        scribeWs?.close(1000, "done")
+                    } catch (_: Throwable) {
+                    }
+                    try {
                         recorder.stop()
                     } catch (_: Throwable) {
                     }
@@ -178,6 +242,14 @@ class MonolithSpeechService : Service() {
                 }
 
                 if (!isActive) return@launch
+
+                val realtimeResult = committedText.get()?.takeIf { it.isNotBlank() }
+                    ?: latestPartial.get().takeIf { it.isNotBlank() && !wsFailed.get() }
+                if (realtimeResult != null) {
+                    android.util.Log.d("MonolithSpeech", "Scribe Realtime result: '${realtimeResult.take(80)}'")
+                    onFinalTranscript(realtimeResult)
+                    return@launch
+                }
 
                 val rawBytes = pcm.toByteArray()
                 android.util.Log.d(
