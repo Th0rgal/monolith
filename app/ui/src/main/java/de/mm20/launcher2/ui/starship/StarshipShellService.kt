@@ -211,6 +211,14 @@ class StarshipShellService : Service() {
                         curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Streaming ||
                         curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
                     ) {
+                        mainHandler.post {
+                            try {
+                                speechRecognizer?.cancel()
+                                speechRecognizer?.destroy()
+                                speechRecognizer = null
+                            } catch (_: Throwable) {
+                            }
+                        }
                         de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
                         de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopActiveRun()
                     } else {
@@ -225,27 +233,111 @@ class StarshipShellService : Service() {
     private fun startPalomaVoiceCapture() {
         de.mm20.launcher2.ui.starship.paloma.PalomaConfig.prewarmConnections(this)
         de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening("Listening…", 0.08f)
-        de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.captureAndTranscribe(
-            context = this,
-            onAmplitude = { amp ->
-                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening(
-                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value.liveTranscript.ifBlank { "Listening…" },
-                    amp,
-                )
-            },
-            onFinalTranscript = { text ->
-                android.util.Log.d("StarshipShell", "Paloma transcript: $text")
-                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(this, text, showOverlay = true)
-            },
-            onError = { err ->
-                android.util.Log.w("StarshipShell", "Paloma STT error: $err")
-                if (err.isBlank()) {
-                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this)
-                } else {
-                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.showError(err)
+        mainHandler.post {
+            try {
+                speechRecognizer?.destroy()
+                speechRecognizer = null
+                if (SpeechRecognizer.isRecognitionAvailable(this)) {
+                    val sr = SpeechRecognizer.createSpeechRecognizer(this)
+                    speechRecognizer = sr
+                    sr.setRecognitionListener(object : RecognitionListener {
+                        override fun onReadyForSpeech(params: Bundle?) {
+                            de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening("Listening…", 0.12f)
+                        }
+                        override fun onBeginningOfSpeech() {}
+                        override fun onRmsChanged(rmsdB: Float) {
+                            val norm = ((rmsdB + 2f) / 12f).coerceIn(0.05f, 1f)
+                            val cur = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value.liveTranscript
+                            de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening(
+                                cur.ifBlank { "Listening…" },
+                                norm,
+                            )
+                        }
+                        override fun onBufferReceived(buffer: ByteArray?) {}
+                        override fun onEndOfSpeech() {}
+                        override fun onPartialResults(partialResults: Bundle?) {
+                            val partial = partialResults
+                                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                ?.firstOrNull()
+                                ?.trim()
+                                .orEmpty()
+                            if (partial.isNotEmpty()) {
+                                val amp = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value.micAmplitude
+                                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening(partial, amp)
+                            }
+                        }
+                        override fun onResults(results: Bundle?) {
+                            val text = results
+                                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                ?.firstOrNull()
+                                ?.trim()
+                                .orEmpty()
+                            android.util.Log.d("StarshipShell", "Paloma live STT final: $text")
+                            if (text.isNotEmpty()) {
+                                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(
+                                    this@StarshipShellService,
+                                    text,
+                                    showOverlay = true,
+                                )
+                            } else {
+                                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.showError("Didn't catch that.")
+                            }
+                        }
+                        override fun onError(error: Int) {
+                            android.util.Log.w("StarshipShell", "Paloma SpeechRecognizer error=$error")
+                            val lastPartial = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value.liveTranscript
+                            if (lastPartial.isNotBlank() && lastPartial != "Listening…") {
+                                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(
+                                    this@StarshipShellService,
+                                    lastPartial,
+                                    showOverlay = true,
+                                )
+                            } else {
+                                val msg = when (error) {
+                                    SpeechRecognizer.ERROR_NO_MATCH,
+                                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't hear any speech."
+                                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission needed."
+                                    else -> "Speech error ($error)."
+                                }
+                                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.showError(msg)
+                            }
+                        }
+                        override fun onEvent(eventType: Int, params: Bundle?) {}
+                    })
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    }
+                    sr.startListening(intent)
+                    return@post
                 }
-            },
-        )
+            } catch (t: Throwable) {
+                android.util.Log.e("StarshipShell", "SpeechRecognizer failed, falling back to MonolithSpeechService", t)
+            }
+            // Fallback to MonolithSpeechService if system SpeechRecognizer is unavailable
+            de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.captureAndTranscribe(
+                context = this,
+                onAmplitude = { amp ->
+                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening(
+                        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value.liveTranscript.ifBlank { "Listening…" },
+                        amp,
+                    )
+                },
+                onFinalTranscript = { text ->
+                    android.util.Log.d("StarshipShell", "Paloma transcript: $text")
+                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(this, text, showOverlay = true)
+                },
+                onError = { err ->
+                    android.util.Log.w("StarshipShell", "Paloma STT error: $err")
+                    if (err.isBlank()) {
+                        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this)
+                    } else {
+                        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.showError(err)
+                    }
+                },
+            )
+        }
     }
 
     private fun startVoiceCapture() {
