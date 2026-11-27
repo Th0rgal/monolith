@@ -135,7 +135,14 @@ class MonolithSpeechService : Service() {
 
                         val now = System.currentTimeMillis()
                         val chunkMs = (read * 1000L) / SAMPLE_RATE
-                        if (rms > speechThreshold) {
+                        // Once speech has been heard, require RMS to stay above 12% of peak (capped at 450)
+                        // so light ambient noise/handling never prevents silence detection from firing.
+                        val activeThreshold = if (heardSpeech) {
+                            maxOf(speechThreshold, (peakRms * 0.12f).coerceAtMost(450f))
+                        } else {
+                            speechThreshold
+                        }
+                        if (rms > activeThreshold) {
                             heardSpeech = true
                             silentMs = 0L
                             if (!partialInFlight && now - lastPartialMs >= 750L && pcm.size() >= 12_800) {
