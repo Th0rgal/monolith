@@ -261,6 +261,12 @@ object PalomaMcpClients {
     private fun phoneGetScreenTree(context: Context): String {
         return try {
             val d = activeDisplayId(context)
+            // Primary (< 5ms): live AccessibilityService tree on Display #0 or Display #1 (backscreen)
+            val a11yTree = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
+                ?.dumpDisplayTree(d)
+                .orEmpty()
+            if (a11yTree.isNotBlank()) return a11yTree
+
             runRoot("rm -f /data/local/tmp/paloma_ui.xml")
             if (d != 0) {
                 runRoot("uiautomator dump --display $d /data/local/tmp/paloma_ui.xml >/dev/null 2>&1 || uiautomator dump /data/local/tmp/paloma_ui.xml >/dev/null 2>&1")
