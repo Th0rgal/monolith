@@ -485,44 +485,68 @@ fun PalomaDynamicIslandPill(
         }
     }
 
+    // Expand briefly when phone control starts, then retract smoothly to a minimal pill.
+    var expandedIntro by remember { androidx.compose.runtime.mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(1800L)
+        expandedIntro = false
+    }
+    val wingWidth by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (expandedIntro) 52.dp else 32.dp,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = 0.78f,
+            stiffness = 260f,
+        ),
+        label = "islandWingWidth",
+    )
+    val orbSize by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (expandedIntro) 30.dp else 25.dp,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = 0.78f,
+            stiffness = 260f,
+        ),
+        label = "islandOrbSize",
+    )
+
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(Color(0xFF000000))
-            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(999.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(999.dp))
             .clickable(onClick = onExpand)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 7.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Compact left wing hugging the punch-hole: larger Orb (24.dp)
+        // Left wing: larger pure circular Orb (no squircle/icon background)
         Box(
-            modifier = Modifier.width(34.dp),
+            modifier = Modifier.width(wingWidth),
             contentAlignment = Alignment.CenterStart,
         ) {
-            OrbShaderMini(timeSec = timeSec, size = 24.dp)
+            OrbShaderMini(timeSec = timeSec, size = orbSize)
         }
 
         // Camera punch-hole spacer (dead center)
-        Spacer(modifier = Modifier.width(36.dp))
+        Spacer(modifier = Modifier.width(34.dp))
 
-        // Compact right wing (matching 34.dp width): clean Stop control
+        // Right wing: subtle monochrome glass Stop button (instead of a loud red circle)
         Box(
-            modifier = Modifier.width(34.dp),
+            modifier = Modifier.width(wingWidth),
             contentAlignment = Alignment.CenterEnd,
         ) {
             Box(
                 modifier = Modifier
                     .size(20.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFE05D5D))
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                     .clickable(onClick = onStop),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.5.dp)
                         .clip(RoundedCornerShape(1.5.dp))
-                        .background(Color.White),
+                        .background(Color.White.copy(alpha = 0.85f)),
                 )
             }
         }
@@ -571,15 +595,16 @@ private const val ORB_SHADER_AGSL = """
             valueNoise(p * 2.4 + float2(-uTime * 0.35, uTime * 0.42) + float2(11.3, 7.1))
         ) * (0.042 * smoothstep(1.0, 0.15, r));
 
-        float2 sampleCoord = clamp((uv + flow) * uRes, float2(0.0), uRes - float2(1.0));
+        // Zoom into the inner metallic orb (cropping out the outer squircle icon background)
+        float2 innerUv = (uv - 0.5) * 0.58 + 0.5;
+        float2 sampleCoord = clamp((innerUv + flow) * uRes, float2(0.0), uRes - float2(1.0));
         half4 base = uOrbTex.eval(sampleCoord);
 
-        // Clean monochrome studio relighting + circular alpha mask (no pure-black background)
+        // Clean monochrome studio relighting + crisp circular alpha mask (only the inner sphere)
         float env = evalStudioEnv(p * 0.85 + float2(cos(uTime * 0.7) * 0.22, sin(uTime * 0.7) * 0.22));
-        float3 rgb = float3(base.rgb) * (0.88 + 0.24 * env);
-        float lum = dot(float3(base.rgb), float3(0.299, 0.587, 0.114));
-        float circleMask = 1.0 - smoothstep(0.86, 0.98, r);
-        float alpha = base.a * circleMask * smoothstep(0.03, 0.16, lum);
+        float3 rgb = float3(base.rgb) * (0.90 + 0.26 * env);
+        float circleMask = 1.0 - smoothstep(0.92, 1.0, r);
+        float alpha = base.a * circleMask;
         return half4(half3(clamp(rgb, 0.0, 1.0)) * alpha, alpha);
     }
 """

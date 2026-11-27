@@ -125,10 +125,23 @@ class MonolithCoverRedirectService : AccessibilityService() {
     }
 
     /**
-     * Scroll the active app on [displayId] using native AccessibilityNodeInfo scroll actions first
-     * (works reliably on RecyclerView/Compose/WebView without su), falling back to dispatchGesture.
+     * Scroll the active app on [displayId] using a smooth native AccessibilityService swipe gesture
+     * first (clean & fluid on Twitter/X, YouTube, Chrome, and Compose feeds), falling back to
+     * AccessibilityNodeInfo.ACTION_SCROLL_FORWARD/BACKWARD if gesture dispatch is unavailable.
      */
     fun scrollDisplay(displayId: Int, direction: String): Boolean {
+        val isCover = displayId != 0
+        val width = if (isCover) 1080f else 1224f
+        val height = if (isCover) 1272f else 2992f
+        val (x1, y1, x2, y2) = when (direction) {
+            "up" -> listOf(width * 0.5f, height * 0.28f, width * 0.5f, height * 0.78f)
+            "left" -> listOf(width * 0.82f, height * 0.5f, width * 0.18f, height * 0.5f)
+            "right" -> listOf(width * 0.18f, height * 0.5f, width * 0.82f, height * 0.5f)
+            else -> listOf(width * 0.5f, height * 0.78f, width * 0.5f, height * 0.26f)
+        }
+        if (dispatchSwipeGesture(displayId, x1, y1, x2, y2, 420L)) {
+            return true
+        }
         val windows = windowsOnAllDisplays.get(displayId)
             ?.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
             ?.sortedByDescending { it.layer }
@@ -144,17 +157,7 @@ class MonolithCoverRedirectService : AccessibilityService() {
                 return true
             }
         }
-        // Fallback: native AccessibilityService gesture swipe
-        val isCover = displayId != 0
-        val width = if (isCover) 1080f else 1224f
-        val height = if (isCover) 1272f else 2992f
-        val (x1, y1, x2, y2) = when (direction) {
-            "up" -> listOf(width / 2f, height * 0.30f, width / 2f, height * 0.78f)
-            "left" -> listOf(width * 0.80f, height / 2f, width * 0.20f, height / 2f)
-            "right" -> listOf(width * 0.20f, height / 2f, width * 0.80f, height / 2f)
-            else -> listOf(width / 2f, height * 0.78f, width / 2f, height * 0.30f)
-        }
-        return dispatchSwipeGesture(displayId, x1, y1, x2, y2, 320L)
+        return false
     }
 
     fun dispatchSwipeGesture(
