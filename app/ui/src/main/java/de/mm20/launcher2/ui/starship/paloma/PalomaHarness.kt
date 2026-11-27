@@ -248,6 +248,7 @@ object PalomaHarness {
                     if (clean.isEmpty()) continue
 
                     val req = if (secrets.hasElevenLabsKey) {
+                        val voiceId = if (looksFrench(clean)) secrets.elevenlabsVoiceIdFr else secrets.elevenlabsVoiceId
                         val elBody = JSONObject().apply {
                             put("text", clean.take(1500))
                             put("model_id", secrets.elevenlabsModelId)
@@ -261,7 +262,7 @@ object PalomaHarness {
                             )
                         }.toString()
                         Request.Builder()
-                            .url("https://api.elevenlabs.io/v1/text-to-speech/${secrets.elevenlabsVoiceId}/stream?output_format=pcm_24000")
+                            .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId/stream?output_format=pcm_24000")
                             .header("xi-api-key", secrets.elevenlabsApiKey)
                             .post(elBody.toRequestBody(JSON_MEDIA))
                             .build()
@@ -325,6 +326,16 @@ object PalomaHarness {
             }
         }
         return ch
+    }
+
+    private val FRENCH_WORD_REGEX = Regex(
+        """\b(je|tu|il|elle|nous|vous|ils|elles|les|des|une|est|sont|pour|avec|dans|sur|pas|que|qui|mais|bonjour|salut|oui|non|merci|voilà|c'est|j'ai|qu'il|d'un|l'écran)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun looksFrench(text: String): Boolean {
+        if (text.any { it in "éèêëàâùûôîïçœæÉÈÊËÀÂÙÛÔÎÏÇŒÆ" }) return true
+        return FRENCH_WORD_REGEX.containsMatchIn(text)
     }
 
     private fun speakReply(context: Context, text: String) {
