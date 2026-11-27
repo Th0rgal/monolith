@@ -20,6 +20,11 @@ class MonolithCoverRedirectService : AccessibilityService() {
 
     private var lastRedirectMs = 0L
 
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this

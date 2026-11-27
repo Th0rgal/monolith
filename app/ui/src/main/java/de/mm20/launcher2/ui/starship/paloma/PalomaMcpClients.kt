@@ -274,9 +274,9 @@ object PalomaMcpClients {
         return try {
             val d = activeDisplayId(context)
             // Primary (< 5ms): live AccessibilityService tree on Display #0 or Display #1 (backscreen)
-            val a11yTree = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
-                ?.dumpDisplayTree(d)
-                .orEmpty()
+            val a11ySvc = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
+            val a11yTree = a11ySvc?.dumpDisplayTree(d).orEmpty()
+            android.util.Log.d("PalomaMCP", "phoneGetScreenTree display=$d a11yConnected=${a11ySvc != null} a11yLen=${a11yTree.length}")
             if (a11yTree.isNotBlank()) return a11yTree
 
             runRoot("rm -f /data/local/tmp/paloma_ui.xml")
@@ -324,6 +324,7 @@ object PalomaMcpClients {
             } else {
                 context.startActivity(intent)
             }
+            Thread.sleep(650)
             "Opened $pkg on display $d"
         } catch (t: Throwable) {
             "Failed to open $raw: ${t.message?.take(60)}"
