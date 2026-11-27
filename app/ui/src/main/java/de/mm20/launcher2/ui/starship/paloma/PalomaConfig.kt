@@ -30,11 +30,13 @@ data class PalomaSecrets(
     val hindsightBank: String = "thomas",
     val hindsightApiKey: String = "",
     val orbApiUrl: String = "https://agent-backend.thomas.md",
+    val orbApiKey: String = "",
 ) {
     val hasRouterKey: Boolean get() = orbrouterApiKey.isNotBlank()
     val hasOpenAiKey: Boolean get() = openaiApiKey.isNotBlank()
     val hasElevenLabsKey: Boolean get() = elevenlabsApiKey.isNotBlank()
     val hasHindsightKey: Boolean get() = hindsightApiKey.isNotBlank()
+    val hasOrbApiKey: Boolean get() = orbApiKey.isNotBlank()
 }
 
 /**
@@ -94,6 +96,7 @@ object PalomaConfig {
                 hindsightBank = j.optString("hindsight_bank", "thomas"),
                 hindsightApiKey = j.optString("hindsight_api_key", ""),
                 orbApiUrl = j.optString("orb_api_url", "https://agent-backend.thomas.md").trimEnd('/'),
+                orbApiKey = j.optString("orb_api_key", ""),
             )
             cachedSecrets = parsed
             cachedMtime = mtime

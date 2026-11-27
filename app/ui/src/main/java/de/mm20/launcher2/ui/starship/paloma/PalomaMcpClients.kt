@@ -280,7 +280,8 @@ object PalomaMcpClients {
 
     // --- 2. Orb Missions ---
     private fun orbStartMission(secrets: PalomaSecrets, title: String, prompt: String): String {
-        if (!secrets.hasRouterKey) return "Orb API key not configured."
+        val token = secrets.orbApiKey.ifBlank { secrets.orbrouterApiKey }
+        if (token.isBlank()) return "Orb API key not configured."
         return try {
             val body = JSONObject().apply {
                 put("title", title.ifBlank { "Paloma Mission" })
@@ -288,7 +289,7 @@ object PalomaMcpClients {
             }.toString()
             val req = Request.Builder()
                 .url("${secrets.orbApiUrl}/api/missions")
-                .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+                .header("Authorization", "Bearer $token")
                 .post(body.toRequestBody(JSON_MEDIA))
                 .build()
             PalomaConfig.httpClient.newCall(req).execute().use { resp ->
@@ -302,17 +303,32 @@ object PalomaMcpClients {
     }
 
     private fun orbListMissions(secrets: PalomaSecrets): String {
-        if (!secrets.hasRouterKey) return "Orb API key not configured."
+        val token = secrets.orbApiKey.ifBlank { secrets.orbrouterApiKey }
+        if (token.isBlank()) return "Orb API key not configured."
         return try {
             val req = Request.Builder()
-                .url("${secrets.orbApiUrl}/api/missions?limit=6")
-                .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+                .url("${secrets.orbApiUrl}/api/missions?limit=10")
+                .header("Authorization", "Bearer $token")
                 .get()
                 .build()
             PalomaConfig.httpClient.newCall(req).execute().use { resp ->
                 val txt = resp.body?.string().orEmpty()
-                if (resp.isSuccessful) txt.take(2000)
-                else "Orb list HTTP ${resp.code}"
+                if (!resp.isSuccessful) return "Orb list HTTP ${resp.code}: ${txt.take(120)}"
+                val arr = try {
+                    if (txt.trimStart().startsWith("[")) JSONArray(txt)
+                    else JSONObject(txt).optJSONArray("missions") ?: JSONObject(txt).optJSONArray("items") ?: JSONArray()
+                } catch (_: Throwable) {
+                    return txt.take(1500)
+                }
+                if (arr.length() == 0) return "No missions found on Orb."
+                val lines = mutableListOf<String>()
+                for (i in 0 until minOf(arr.length(), 10)) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val title = m.optString("title", m.optString("id", "untitled")).take(60)
+                    val status = m.optString("status", "unknown")
+                    lines.add("- [$status] $title")
+                }
+                lines.joinToString("\n")
             }
         } catch (t: Throwable) {
             "Orb list error: ${t.message?.take(100)}"
