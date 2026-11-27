@@ -591,18 +591,19 @@ private const val ORB_SHADER_AGSL = """
         float2 p = uv * 2.0 - 1.0;
         float r = length(p);
         float2 flow = float2(
-            valueNoise(p * 2.4 + float2(uTime * 0.45, -uTime * 0.32)),
-            valueNoise(p * 2.4 + float2(-uTime * 0.35, uTime * 0.42) + float2(11.3, 7.1))
-        ) * (0.042 * smoothstep(1.0, 0.15, r));
+            valueNoise(p * 2.6 + float2(uTime * 1.15, -uTime * 0.85)),
+            valueNoise(p * 2.6 + float2(-uTime * 0.90, uTime * 1.10) + float2(11.3, 7.1))
+        ) * (0.095 * smoothstep(1.0, 0.10, r));
 
         // Zoom into the inner metallic orb (cropping out the outer squircle icon background)
-        float2 innerUv = (uv - 0.5) * 0.58 + 0.5;
+        float breath = 0.58 + 0.025 * sin(uTime * 2.6);
+        float2 innerUv = (uv - 0.5) * breath + 0.5;
         float2 sampleCoord = clamp((innerUv + flow) * uRes, float2(0.0), uRes - float2(1.0));
         half4 base = uOrbTex.eval(sampleCoord);
 
-        // Clean monochrome studio relighting + crisp circular alpha mask (only the inner sphere)
-        float env = evalStudioEnv(p * 0.85 + float2(cos(uTime * 0.7) * 0.22, sin(uTime * 0.7) * 0.22));
-        float3 rgb = float3(base.rgb) * (0.90 + 0.26 * env);
+        // Clean monochrome studio relighting with visible rotating specular sheen
+        float env = evalStudioEnv(p * 0.95 + float2(cos(uTime * 1.6) * 0.42, sin(uTime * 1.6) * 0.42));
+        float3 rgb = float3(base.rgb) * (0.78 + 0.46 * env);
         float circleMask = 1.0 - smoothstep(0.92, 1.0, r);
         float alpha = base.a * circleMask;
         return half4(half3(clamp(rgb, 0.0, 1.0)) * alpha, alpha);

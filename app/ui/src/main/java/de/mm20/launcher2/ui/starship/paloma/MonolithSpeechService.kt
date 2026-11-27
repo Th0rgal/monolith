@@ -162,7 +162,7 @@ class MonolithSpeechService : Service() {
                             }
                         } else if (heardSpeech) {
                             silentMs += chunkMs
-                            if (silentMs >= 1450L) break
+                            if (silentMs >= 950L) break
                         }
 
                         val elapsed = now - startMs

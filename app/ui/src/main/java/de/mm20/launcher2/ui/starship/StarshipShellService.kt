@@ -671,6 +671,19 @@ class StarshipShellService : Service() {
             de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collect { pUi ->
                 val controlling = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
                 val wantBlur = pUi.overlayVisible && !controlling && pUi.backdropBlurEnabled
+                val keepAwake = pUi.overlayVisible || controlling
+                val curKeepAwake = (params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+                if (keepAwake != curKeepAwake) {
+                    if (keepAwake) {
+                        params.flags = params.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                    } else {
+                        params.flags = params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
+                    }
+                    try {
+                        wm.updateViewLayout(view, params)
+                    } catch (_: Throwable) {
+                    }
+                }
                 android.util.Log.d("PalomaBlur", "phase=${pUi.phase} overlay=${pUi.overlayVisible} blurEnabled=${pUi.backdropBlurEnabled} -> wantBlur=$wantBlur")
                 if (wantBlur != lastBlur) {
                     lastBlur = wantBlur
