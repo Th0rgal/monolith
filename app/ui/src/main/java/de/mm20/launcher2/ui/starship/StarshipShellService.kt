@@ -689,6 +689,91 @@ class StarshipShellService : Service() {
         }
         bottomView.visibility = View.GONE
         wm.addView(bottomView, bottomParams)
+
+        // External cover screen (Display #1) bottom-left Dynamic Island pill next to the cameras
+        // so Paloma stays visible & animated even when Chrome/other apps occupy the top half.
+        try {
+            val dm = getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+            val coverDisplay = dm.displays.firstOrNull { it.displayId != android.view.Display.DEFAULT_DISPLAY }
+            if (coverDisplay != null) {
+                val coverCtx = createDisplayContext(coverDisplay)
+                val coverWm = coverCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                val coverIslandView = ComposeView(coverCtx).apply {
+                    setViewTreeLifecycleOwner(owner)
+                    setViewTreeViewModelStoreOwner(owner)
+                    setViewTreeSavedStateRegistryOwner(owner)
+                    setContent {
+                        val pUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
+                        val showCoverIsland = pUi.overlayVisible || pUi.phase != de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Idle
+                        SideEffect {
+                            val target = if (showCoverIsland) View.VISIBLE else View.GONE
+                            if (this.visibility != target) this.visibility = target
+                        }
+                        if (showCoverIsland) {
+                            val label = when {
+                                pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening ->
+                                    pUi.liveTranscript.ifBlank { "Listening…" }
+                                pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Thinking -> "Thinking…"
+                                pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone ->
+                                    pUi.latestProseBanner.ifBlank { "Controlling phone…" }
+                                pUi.latestProseBanner.isNotBlank() -> pUi.latestProseBanner
+                                else -> "Paloma"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .padding(start = 10.dp, bottom = 10.dp)
+                                    .widthIn(min = 132.dp, max = 186.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color(0xEE111113))
+                                    .clickable {
+                                        de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
+                                        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopActiveRun()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when (pUi.phase) {
+                                                de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening -> Color(0xFF199E70)
+                                                de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone -> Color(0xFFF59E0B)
+                                                else -> Color(0xFF60A5FA)
+                                            }
+                                        ),
+                                )
+                                Text(
+                                    text = label,
+                                    color = Color(0xFFFAFAFA),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                        }
+                    }
+                }
+                val coverParams = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.BOTTOM or Gravity.START
+                }
+                coverIslandView.visibility = View.GONE
+                coverWm.addView(coverIslandView, coverParams)
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w("StarshipShell", "Cover Display #1 island attach skipped: ${t.message}")
+        }
     }
 
     private fun launchPackage(pkg: String) {

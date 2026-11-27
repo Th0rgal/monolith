@@ -79,25 +79,28 @@ object PalomaMcpClients {
             "orb_start_mission" -> PalomaToolOutcome(orbStartMission(secrets, args.optString("title"), args.optString("prompt")))
             "orb_list_missions" -> PalomaToolOutcome(orbListMissions(secrets))
             "web_search" -> PalomaToolOutcome(webSearch(secrets, args.optString("query")))
-            "phone_get_screen" -> PalomaToolOutcome(phoneGetScreenTree(), triggeredPhoneControl = true)
+            "phone_get_screen" -> PalomaToolOutcome(phoneGetScreenTree(context), triggeredPhoneControl = true)
             "phone_tap" -> {
                 val x = args.optInt("x", 0)
                 val y = args.optInt("y", 0)
-                runRoot("input tap $x $y")
-                PalomaToolOutcome("Tapped ($x, $y)", triggeredPhoneControl = true)
+                val d = activeDisplayId(context)
+                runRoot("input -d $d tap $x $y")
+                PalomaToolOutcome("Tapped ($x, $y) on display $d", triggeredPhoneControl = true)
             }
             "phone_type" -> {
                 val text = args.optString("text").replace(" ", "%s").replace("\"", "").replace("'", "")
-                runRoot("input text \"$text\"")
-                PalomaToolOutcome("Typed text", triggeredPhoneControl = true)
+                val d = activeDisplayId(context)
+                runRoot("input -d $d text \"$text\"")
+                PalomaToolOutcome("Typed text on display $d", triggeredPhoneControl = true)
             }
             "phone_swipe" -> {
                 val x1 = args.optInt("x1")
                 val y1 = args.optInt("y1")
                 val x2 = args.optInt("x2")
                 val y2 = args.optInt("y2")
-                runRoot("input swipe $x1 $y1 $x2 $y2 260")
-                PalomaToolOutcome("Swiped ($x1,$y1)->($x2,$y2)", triggeredPhoneControl = true)
+                val d = activeDisplayId(context)
+                runRoot("input -d $d swipe $x1 $y1 $x2 $y2 260")
+                PalomaToolOutcome("Swiped ($x1,$y1)->($x2,$y2) on display $d", triggeredPhoneControl = true)
             }
             "phone_open_app" -> PalomaToolOutcome(phoneOpenApp(context, args.optString("app")), triggeredPhoneControl = true)
             "phone_get_notifications" -> PalomaToolOutcome(phoneGetNotifications())
@@ -244,11 +247,31 @@ object PalomaMcpClients {
     }
 
     // --- 4. Rooted Phone Control ---
-    private fun phoneGetScreenTree(): String {
+    private fun activeDisplayId(context: Context): Int {
         return try {
-            runRoot("uiautomator dump /data/local/tmp/paloma_ui.xml >/dev/null 2>&1")
+            val dm = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+            val d0 = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+            val d1 = dm.displays.firstOrNull { it.displayId != android.view.Display.DEFAULT_DISPLAY && it.state == android.view.Display.STATE_ON }
+            if (d1 != null && (d0 == null || d0.state != android.view.Display.STATE_ON)) d1.displayId else 0
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    private fun phoneGetScreenTree(context: Context): String {
+        return try {
+            val d = activeDisplayId(context)
+            runRoot("rm -f /data/local/tmp/paloma_ui.xml")
+            if (d != 0) {
+                runRoot("uiautomator dump --display $d /data/local/tmp/paloma_ui.xml >/dev/null 2>&1 || uiautomator dump /data/local/tmp/paloma_ui.xml >/dev/null 2>&1")
+            } else {
+                runRoot("uiautomator dump /data/local/tmp/paloma_ui.xml >/dev/null 2>&1")
+            }
             val xml = runRootCapture("cat /data/local/tmp/paloma_ui.xml 2>/dev/null")
-            if (xml.isBlank()) return "Unable to dump screen tree."
+            if (xml.isBlank()) {
+                val top = runRootCapture("dumpsys activity top | grep -E 'ACTIVITY |mResumed=' | head -n 8")
+                return if (top.isNotBlank()) "Display $d active (uiautomator unavailable):\n$top" else "Unable to dump screen tree on display $d."
+            }
             // Extract compact list of clickable/text nodes with bounds
             val regex = Regex("""text="([^"]*)"[^>]*content-desc="([^"]*)"[^>]*clickable="([^"]*)"[^>]*bounds="(\[\d+,\d+\]\[\d+,\d+\])"""")
             val lines = mutableListOf<String>()
@@ -276,8 +299,14 @@ object PalomaMcpClients {
             val intent = context.packageManager.getLaunchIntentForPackage(pkg)
                 ?: return "App not found: $raw"
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            "Opened $pkg"
+            val d = activeDisplayId(context)
+            if (d != 0) {
+                val opts = android.app.ActivityOptions.makeBasic().setLaunchDisplayId(d).toBundle()
+                context.startActivity(intent, opts)
+            } else {
+                context.startActivity(intent)
+            }
+            "Opened $pkg on display $d"
         } catch (t: Throwable) {
             "Failed to open $raw: ${t.message?.take(60)}"
         }
