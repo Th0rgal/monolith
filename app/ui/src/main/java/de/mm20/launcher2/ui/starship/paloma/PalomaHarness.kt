@@ -262,7 +262,7 @@ object PalomaHarness {
                             )
                         }.toString()
                         Request.Builder()
-                            .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId/stream?output_format=pcm_24000")
+                            .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId/stream?output_format=pcm_24000&optimize_streaming_latency=3")
                             .header("xi-api-key", secrets.elevenlabsApiKey)
                             .post(elBody.toRequestBody(JSON_MEDIA))
                             .build()
@@ -554,9 +554,12 @@ object PalomaHarness {
                             latestProseBanner = curText,
                         )
                     }
-                    // Flush sentence-by-sentence to streaming TTS as soon as a clause/sentence finishes
+                    // Flush clause/sentence-by-sentence to streaming TTS as soon as the first natural pause arrives
                     val sbStr = sentenceBuf.toString()
-                    val boundaryIdx = listOf(". ", "? ", "! ", "\n").map { sbStr.indexOf(it) }.filter { it >= 20 }.minOrNull()
+                    val boundaryIdx = listOf(". ", "? ", "! ", "\n", ", ", "; ")
+                        .map { sbStr.indexOf(it) }
+                        .filter { it >= 16 }
+                        .minOrNull()
                     if (boundaryIdx != null) {
                         val sentence = sbStr.substring(0, boundaryIdx + 1).trim()
                         sentenceBuf.delete(0, boundaryIdx + 2)
