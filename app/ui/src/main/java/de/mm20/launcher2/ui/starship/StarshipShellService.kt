@@ -704,6 +704,10 @@ class StarshipShellService : Service() {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             backdropParams.blurBehindRadius = 0
                         }
+                        try {
+                            wm.updateViewLayout(backdropView, backdropParams)
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
                 de.mm20.launcher2.ui.starship.paloma.PalomaBottomOverlayCard(
