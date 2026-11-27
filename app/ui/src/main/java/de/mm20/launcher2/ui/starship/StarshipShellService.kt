@@ -704,7 +704,9 @@ class StarshipShellService : Service() {
                     setViewTreeSavedStateRegistryOwner(owner)
                     setContent {
                         val pUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
-                        val showCoverIsland = pUi.overlayVisible || pUi.phase != de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Idle
+                        // Show the bottom-left cover Dynamic Island pill ONLY during ControllingPhone
+                        // (when another app occupies the top half); avoid redundancy with the full cover overlay card.
+                        val showCoverIsland = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
                         SideEffect {
                             val target = if (showCoverIsland) View.VISIBLE else View.GONE
                             if (this.visibility != target) this.visibility = target
@@ -763,10 +765,16 @@ class StarshipShellService : Service() {
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     PixelFormat.TRANSLUCENT,
                 ).apply {
                     gravity = Gravity.BOTTOM or Gravity.START
+                    fitInsetsTypes = 0
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    }
                 }
                 coverIslandView.visibility = View.GONE
                 coverWm.addView(coverIslandView, coverParams)

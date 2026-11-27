@@ -25,6 +25,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -436,30 +437,72 @@ class MonolithCoverActivity : ComponentActivity() {
                                 amplitude = palomaUi.micAmplitude,
                                 isDark = palomaDark,
                             )
+                            // Contoured cover card: flows full-width along the top & bottom-left,
+                            // curving gracefully around the Razr 60 Ultra bottom-right flash/camera island.
+                            val flashContourShape = remember {
+                                androidx.compose.foundation.shape.GenericShape { size, _ ->
+                                    val w = size.width
+                                    val h = size.height
+                                    val r = 24f * (w / 320f).coerceIn(0.8f, 1.4f)
+                                    val notchW = (w * 0.30f).coerceIn(84f, 150f)
+                                    val notchH = (h * 0.46f).coerceIn(36f, 76f)
+                                    val nr = 20f
+
+                                    moveTo(r, 0f)
+                                    lineTo(w - r, 0f)
+                                    quadraticTo(w, 0f, w, r)
+                                    // Right edge down to the flash/camera contour
+                                    lineTo(w, (h - notchH - nr).coerceAtLeast(r))
+                                    quadraticTo(w, h - notchH, w - nr, h - notchH)
+                                    // Concave curve around the flash module
+                                    lineTo(w - notchW + nr, h - notchH)
+                                    quadraticTo(w - notchW, h - notchH, w - notchW, h - notchH + nr)
+                                    lineTo(w - notchW, h - r)
+                                    quadraticTo(w - notchW, h, w - notchW - r, h)
+                                    // Bottom edge to bottom-left
+                                    lineTo(r, h)
+                                    quadraticTo(0f, h, 0f, h - r)
+                                    // Left edge up to top-left
+                                    lineTo(0f, r)
+                                    quadraticTo(0f, 0f, r, 0f)
+                                    close()
+                                }
+                            }
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(end = cameraSafeEndPadding, bottom = 10.dp),
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
                                 contentAlignment = Alignment.BottomStart,
                             ) {
-                                de.mm20.launcher2.ui.starship.paloma.PalomaBottomOverlayCard(
-                                    ui = palomaUi,
-                                    isDark = palomaDark,
-                                    onOpenFullApp = {
-                                        val chatIntent = Intent(
-                                            this@MonolithCoverActivity,
-                                            de.mm20.launcher2.ui.starship.paloma.PalomaChatActivity::class.java,
-                                        ).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                        startActivity(chatIntent)
-                                        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this@MonolithCoverActivity)
-                                    },
-                                    onDismiss = {
-                                        de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
-                                        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this@MonolithCoverActivity)
-                                    },
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(flashContourShape)
+                                        .border(
+                                            1.dp,
+                                            if (palomaDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.12f),
+                                            flashContourShape,
+                                        ),
+                                ) {
+                                    de.mm20.launcher2.ui.starship.paloma.PalomaBottomOverlayCard(
+                                        ui = palomaUi,
+                                        isDark = palomaDark,
+                                        onOpenFullApp = {
+                                            val chatIntent = Intent(
+                                                this@MonolithCoverActivity,
+                                                de.mm20.launcher2.ui.starship.paloma.PalomaChatActivity::class.java,
+                                            ).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            startActivity(chatIntent)
+                                            de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this@MonolithCoverActivity)
+                                        },
+                                        onDismiss = {
+                                            de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
+                                            de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this@MonolithCoverActivity)
+                                        },
+                                    )
+                                }
                             }
                         }
 
