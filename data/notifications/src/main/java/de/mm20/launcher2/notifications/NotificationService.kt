@@ -37,6 +37,7 @@ class NotificationService : NotificationListenerService() {
             val rankingMap = currentRanking
 
             val notifications = statusBarNotifications.map {
+                onRawNotificationPosted?.invoke(applicationContext, it)
                 rankingMap.getRanking(it.key, ranking)
                 Notification(it, ranking)
             }
@@ -75,6 +76,7 @@ class NotificationService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification, rankingMap: RankingMap) {
         super.onNotificationPosted(sbn, rankingMap)
+        onRawNotificationPosted?.invoke(applicationContext, sbn)
 
         val ranking = Ranking()
         rankingMap.getRanking(sbn.key, ranking)
@@ -92,6 +94,8 @@ class NotificationService : NotificationListenerService() {
 
     companion object {
         private var instance: WeakReference<NotificationService>? = null
+        @Volatile
+        var onRawNotificationPosted: ((android.content.Context, StatusBarNotification) -> Unit)? = null
         internal fun getInstance(): NotificationService? {
             return instance?.get()
         }

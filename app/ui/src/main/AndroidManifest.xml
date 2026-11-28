@@ -77,6 +77,19 @@
             android:theme="@style/LauncherTheme" />
 
         <activity
+            android:name=".starship.relay.RelayInboxActivity"
+            android:exported="true"
+            android:label="Relay"
+            android:launchMode="singleTask"
+            android:taskAffinity="de.mm20.launcher2.relay"
+            android:theme="@style/LauncherTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
             android:name=".starship.paloma.PalomaChatActivity"
             android:exported="true"
             android:label="Paloma"

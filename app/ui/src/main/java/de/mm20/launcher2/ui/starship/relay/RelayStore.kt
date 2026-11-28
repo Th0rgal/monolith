@@ -1,0 +1,403 @@
+package de.mm20.launcher2.ui.starship.relay
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import de.mm20.launcher2.ui.starship.paloma.PalomaConfig
+import de.mm20.launcher2.ui.starship.paloma.PalomaMcpClients
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+enum class RelayChannel(
+    val code: String,
+    val label: String,
+    val packageName: String,
+    val accentHex: Long,
+) {
+    WHATSAPP("WA", "WhatsApp", "com.whatsapp", 0xFF4ADE80),
+    SIGNAL("SG", "Signal", "org.thoughtcrime.securesms", 0xFF60A5FA),
+    TELEGRAM("TG", "Telegram", "org.telegram.messenger", 0xFF38BDF8),
+    SMS("SMS", "SMS", "com.google.android.apps.messaging", 0xFFFBBF24);
+
+    companion object {
+        fun fromPackage(pkg: String): RelayChannel? = entries.firstOrNull { it.packageName == pkg }
+        fun fromCode(code: String): RelayChannel = entries.firstOrNull { it.code == code } ?: SMS
+    }
+}
+
+data class RelayIdentity(
+    val id: Long,
+    val contactId: Long,
+    val channel: RelayChannel,
+    val conversationKey: String,
+    val rawTitle: String,
+    val phoneOrHandle: String = "",
+)
+
+data class RelayMessage(
+    val id: Long,
+    val contactId: Long,
+    val channel: RelayChannel,
+    val conversationKey: String,
+    val sender: String,
+    val body: String,
+    val timestamp: Long,
+    val isOutgoing: Boolean,
+    val isReadLocally: Boolean,
+    val isReadReceiptSent: Boolean,
+)
+
+data class RelayContact(
+    val id: Long,
+    val displayName: String,
+    val identities: List<RelayIdentity>,
+    val lastMessage: RelayMessage?,
+    val unreadLocalCount: Int,
+    val hasUnacknowledgedRemote: Boolean,
+)
+
+/**
+ * Local SQLite store for Relay unified messaging (WhatsApp, Signal, Telegram, SMS).
+ * Supports multi-identity contact merging, stealth read tracking (zero read receipt),
+ * and background retention of WhatsApp/SMS messages to spark-memory (Hindsight).
+ */
+object RelayStore {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var dbHelper: RelayDbHelper? = null
+
+    private val _contacts = MutableStateFlow<List<RelayContact>>(emptyList())
+    val contacts: StateFlow<List<RelayContact>> = _contacts.asStateFlow()
+
+    private val _messagesVersion = MutableStateFlow(0L)
+    val messagesVersion: StateFlow<Long> = _messagesVersion.asStateFlow()
+
+    @Synchronized
+    fun init(context: Context) {
+        if (dbHelper == null) {
+            dbHelper = RelayDbHelper(context.applicationContext)
+            refreshContacts()
+        }
+    }
+
+    private fun db(context: Context): SQLiteDatabase {
+        init(context)
+        return dbHelper!!.writableDatabase
+    }
+
+    fun ingestIncomingMessage(
+        context: Context,
+        channel: RelayChannel,
+        conversationKey: String,
+        rawTitle: String,
+        sender: String,
+        body: String,
+        timestamp: Long,
+        phoneOrHandle: String = "",
+    ) {
+        if (body.isBlank()) return
+        val database = db(context)
+        val contactId = findOrCreateContactForIdentity(database, channel, conversationKey, rawTitle, phoneOrHandle)
+
+        // Deduplicate by (contactId, channel, sender, body, timestamp within 3s)
+        val dupCursor = database.rawQuery(
+            "SELECT id FROM messages WHERE contact_id=? AND channel=? AND body=? AND ABS(timestamp - ?) < 3000 LIMIT 1",
+            arrayOf(contactId.toString(), channel.code, body, timestamp.toString()),
+        )
+        val isDup = dupCursor.use { it.moveToFirst() }
+        if (isDup) return
+
+        val cv = ContentValues().apply {
+            put("contact_id", contactId)
+            put("channel", channel.code)
+            put("conversation_key", conversationKey)
+            put("sender", sender.ifBlank { rawTitle })
+            put("body", body)
+            put("timestamp", timestamp)
+            put("is_outgoing", 0)
+            put("is_read_locally", 0)
+            put("is_read_receipt_sent", 0)
+        }
+        database.insert("messages", null, cv)
+        refreshContacts()
+        _messagesVersion.value = System.currentTimeMillis()
+
+        // Sync WhatsApp & SMS to spark-memory (Signal & Telegram already have live collectors on spark)
+        if (channel == RelayChannel.WHATSAPP || channel == RelayChannel.SMS) {
+            scope.launch {
+                try {
+                    val secrets = PalomaConfig.load(context)
+                    if (secrets.hindsightApiKey.isNotBlank() || secrets.orbrouterApiKey.isNotBlank()) {
+                        PalomaMcpClients.hindsightRetain(
+                            secrets = secrets,
+                            content = "[${channel.label}] $sender ($rawTitle): $body",
+                            contextTag = "relay-${channel.code.lowercase()}",
+                        )
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    fun recordOutgoingMessage(
+        context: Context,
+        contactId: Long,
+        channel: RelayChannel,
+        conversationKey: String,
+        body: String,
+    ) {
+        val database = db(context)
+        val now = System.currentTimeMillis()
+        val cv = ContentValues().apply {
+            put("contact_id", contactId)
+            put("channel", channel.code)
+            put("conversation_key", conversationKey)
+            put("sender", "Thomas")
+            put("body", body)
+            put("timestamp", now)
+            put("is_outgoing", 1)
+            put("is_read_locally", 1)
+            put("is_read_receipt_sent", 1)
+        }
+        database.insert("messages", null, cv)
+        // Replying also acknowledges local unread messages on that channel
+        database.execSQL(
+            "UPDATE messages SET is_read_locally=1, is_read_receipt_sent=1 WHERE contact_id=? AND channel=?",
+            arrayOf(contactId.toString(), channel.code),
+        )
+        refreshContacts()
+        _messagesVersion.value = now
+    }
+
+    fun markReadLocally(context: Context, contactId: Long) {
+        val database = db(context)
+        database.execSQL(
+            "UPDATE messages SET is_read_locally=1 WHERE contact_id=? AND is_read_locally=0",
+            arrayOf(contactId.toString()),
+        )
+        refreshContacts()
+        _messagesVersion.value = System.currentTimeMillis()
+    }
+
+    fun markReadReceiptSent(context: Context, contactId: Long) {
+        val database = db(context)
+        database.execSQL(
+            "UPDATE messages SET is_read_locally=1, is_read_receipt_sent=1 WHERE contact_id=?",
+            arrayOf(contactId.toString()),
+        )
+        refreshContacts()
+        _messagesVersion.value = System.currentTimeMillis()
+    }
+
+    fun mergeContacts(context: Context, sourceContactId: Long, targetContactId: Long) {
+        if (sourceContactId == targetContactId) return
+        val database = db(context)
+        database.beginTransaction()
+        try {
+            database.execSQL(
+                "UPDATE identities SET contact_id=? WHERE contact_id=?",
+                arrayOf(targetContactId.toString(), sourceContactId.toString()),
+            )
+            database.execSQL(
+                "UPDATE messages SET contact_id=? WHERE contact_id=?",
+                arrayOf(targetContactId.toString(), sourceContactId.toString()),
+            )
+            database.execSQL("DELETE FROM contacts WHERE id=?", arrayOf(sourceContactId.toString()))
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
+        refreshContacts()
+        _messagesVersion.value = System.currentTimeMillis()
+    }
+
+    fun getMessagesForContact(context: Context, contactId: Long): List<RelayMessage> {
+        val database = db(context)
+        val out = mutableListOf<RelayMessage>()
+        val c = database.rawQuery(
+            "SELECT id, contact_id, channel, conversation_key, sender, body, timestamp, is_outgoing, is_read_locally, is_read_receipt_sent " +
+                "FROM messages WHERE contact_id=? ORDER BY timestamp ASC LIMIT 200",
+            arrayOf(contactId.toString()),
+        )
+        c.use {
+            while (it.moveToNext()) {
+                out.add(
+                    RelayMessage(
+                        id = it.getLong(0),
+                        contactId = it.getLong(1),
+                        channel = RelayChannel.fromCode(it.getString(2)),
+                        conversationKey = it.getString(3),
+                        sender = it.getString(4),
+                        body = it.getString(5),
+                        timestamp = it.getLong(6),
+                        isOutgoing = it.getInt(7) == 1,
+                        isReadLocally = it.getInt(8) == 1,
+                        isReadReceiptSent = it.getInt(9) == 1,
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    private fun findOrCreateContactForIdentity(
+        database: SQLiteDatabase,
+        channel: RelayChannel,
+        conversationKey: String,
+        rawTitle: String,
+        phoneOrHandle: String,
+    ): Long {
+        // 1. Exact identity match
+        val c1 = database.rawQuery(
+            "SELECT contact_id FROM identities WHERE channel=? AND conversation_key=? LIMIT 1",
+            arrayOf(channel.code, conversationKey),
+        )
+        val existing = c1.use { if (it.moveToFirst()) it.getLong(0) else null }
+        if (existing != null) return existing
+
+        // 2. Auto-merge by normalized display name (e.g. "Fricoben" on Telegram + Signal)
+        val normTitle = rawTitle.trim()
+        val c2 = database.rawQuery(
+            "SELECT id FROM contacts WHERE LOWER(display_name)=LOWER(?) LIMIT 1",
+            arrayOf(normTitle),
+        )
+        val contactId = c2.use { if (it.moveToFirst()) it.getLong(0) else null } ?: run {
+            val cv = ContentValues().apply { put("display_name", normTitle.ifBlank { conversationKey }) }
+            database.insert("contacts", null, cv)
+        }
+
+        val idCv = ContentValues().apply {
+            put("contact_id", contactId)
+            put("channel", channel.code)
+            put("conversation_key", conversationKey)
+            put("raw_title", normTitle)
+            put("phone_or_handle", phoneOrHandle)
+        }
+        database.insert("identities", null, idCv)
+        return contactId
+    }
+
+    fun refreshContacts() {
+        val helper = dbHelper ?: return
+        val database = helper.readableDatabase
+        val contactRows = mutableListOf<Pair<Long, String>>()
+        database.rawQuery("SELECT id, display_name FROM contacts", null).use { c ->
+            while (c.moveToNext()) contactRows.add(c.getLong(0) to c.getString(1))
+        }
+
+        val identitiesByContact = mutableMapOf<Long, MutableList<RelayIdentity>>()
+        database.rawQuery("SELECT id, contact_id, channel, conversation_key, raw_title, phone_or_handle FROM identities", null).use { c ->
+            while (c.moveToNext()) {
+                val idObj = RelayIdentity(
+                    id = c.getLong(0),
+                    contactId = c.getLong(1),
+                    channel = RelayChannel.fromCode(c.getString(2)),
+                    conversationKey = c.getString(3),
+                    rawTitle = c.getString(4),
+                    phoneOrHandle = c.getString(5).orEmpty(),
+                )
+                identitiesByContact.getOrPut(idObj.contactId) { mutableListOf() }.add(idObj)
+            }
+        }
+
+        val result = contactRows.map { (cid, name) ->
+            var lastMsg: RelayMessage? = null
+            database.rawQuery(
+                "SELECT id, contact_id, channel, conversation_key, sender, body, timestamp, is_outgoing, is_read_locally, is_read_receipt_sent " +
+                    "FROM messages WHERE contact_id=? ORDER BY timestamp DESC LIMIT 1",
+                arrayOf(cid.toString()),
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    lastMsg = RelayMessage(
+                        id = c.getLong(0),
+                        contactId = c.getLong(1),
+                        channel = RelayChannel.fromCode(c.getString(2)),
+                        conversationKey = c.getString(3),
+                        sender = c.getString(4),
+                        body = c.getString(5),
+                        timestamp = c.getLong(6),
+                        isOutgoing = c.getInt(7) == 1,
+                        isReadLocally = c.getInt(8) == 1,
+                        isReadReceiptSent = c.getInt(9) == 1,
+                    )
+                }
+            }
+            var unreadLocal = 0
+            var unackRemote = 0
+            database.rawQuery(
+                "SELECT SUM(CASE WHEN is_outgoing=0 AND is_read_locally=0 THEN 1 ELSE 0 END), " +
+                    "SUM(CASE WHEN is_outgoing=0 AND is_read_receipt_sent=0 THEN 1 ELSE 0 END) " +
+                    "FROM messages WHERE contact_id=?",
+                arrayOf(cid.toString()),
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    unreadLocal = c.getInt(0)
+                    unackRemote = c.getInt(1)
+                }
+            }
+            RelayContact(
+                id = cid,
+                displayName = name,
+                identities = identitiesByContact[cid].orEmpty(),
+                lastMessage = lastMsg,
+                unreadLocalCount = unreadLocal,
+                hasUnacknowledgedRemote = unackRemote > 0,
+            )
+        }.sortedByDescending { it.lastMessage?.timestamp ?: 0L }
+
+        _contacts.value = result
+    }
+
+    private class RelayDbHelper(context: Context) : SQLiteOpenHelper(context, "relay_inbox.db", null, 1) {
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE contacts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    display_name TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE identities (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    contact_id INTEGER NOT NULL,
+                    channel TEXT NOT NULL,
+                    conversation_key TEXT NOT NULL,
+                    raw_title TEXT NOT NULL,
+                    phone_or_handle TEXT DEFAULT ''
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    contact_id INTEGER NOT NULL,
+                    channel TEXT NOT NULL,
+                    conversation_key TEXT NOT NULL,
+                    sender TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    timestamp INTEGER NOT NULL,
+                    is_outgoing INTEGER NOT NULL DEFAULT 0,
+                    is_read_locally INTEGER NOT NULL DEFAULT 0,
+                    is_read_receipt_sent INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX idx_msg_contact_ts ON messages(contact_id, timestamp)")
+            db.execSQL("CREATE INDEX idx_id_chan_key ON identities(channel, conversation_key)")
+        }
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    }
+}

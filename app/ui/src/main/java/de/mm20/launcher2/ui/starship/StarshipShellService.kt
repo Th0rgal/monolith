@@ -174,6 +174,10 @@ class StarshipShellService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        de.mm20.launcher2.ui.starship.relay.RelayStore.init(this)
+        de.mm20.launcher2.notifications.NotificationService.onRawNotificationPosted = { ctx, sbn ->
+            de.mm20.launcher2.ui.starship.relay.RelayNotificationIngestor.onNotificationPosted(ctx, sbn)
+        }
         startForegroundNotification()
         setupMediaObserver()
         setupWifiSignalSync()
