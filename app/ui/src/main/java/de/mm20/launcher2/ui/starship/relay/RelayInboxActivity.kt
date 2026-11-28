@@ -3,10 +3,13 @@ package de.mm20.launcher2.ui.starship.relay
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,16 +21,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,46 +52,87 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbBodyFontFamily
+import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbDisplaySerifFontFamily
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbMonoFontFamily
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private data class RelayPalette(
+    val bg: Color,
+    val surface: Color,
+    val surfaceHover: Color,
+    val border: Color,
+    val fgStrong: Color,
+    val fgMuted: Color,
+    val fgSubtle: Color,
+    val green: Color,
+    val blue: Color,
+    val outgoingBubble: Color,
+)
+
+private fun relayPalette(isDark: Boolean): RelayPalette = if (isDark) {
+    RelayPalette(
+        bg = Color(0xFF141414),
+        surface = Color(0xFF181818),
+        surfaceHover = Color(0xFF1E1E1E),
+        border = Color(0xFF262626),
+        fgStrong = Color(0xFFF4F4F5),
+        fgMuted = Color(0xFF8E8E93),
+        fgSubtle = Color(0xFF636366),
+        green = Color(0xFF199E70),
+        blue = Color(0xFF86AEE4),
+        outgoingBubble = Color(0xFF1F2A38),
+    )
+} else {
+    RelayPalette(
+        bg = Color(0xFFF5F6F8),
+        surface = Color(0xFFFFFFFF),
+        surfaceHover = Color(0xFFECEEF2),
+        border = Color(0xFFDCE0E6),
+        fgStrong = Color(0xFF111318),
+        fgMuted = Color(0xFF5A6070),
+        fgSubtle = Color(0xFF8890A0),
+        green = Color(0xFF10855B),
+        blue = Color(0xFF2D6FD1),
+        outgoingBubble = Color(0xFFE8EFFA),
+    )
+}
+
 /**
  * Relay — Unified stealth-read messaging inbox (WhatsApp, Signal, Telegram, SMS).
- * Exposed as its own launcher app while sharing Monolith's NotificationListener & AccessibilityService.
+ * Styled with Thomas's Obsidian/Alabaster design language & Orb font stack.
  */
 class RelayInboxActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        RelayStore.init(this)
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        enableEdgeToEdge(
+            statusBarStyle = if (isDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = if (isDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+        )
+        RelayStore.init(this)
         setContent {
-            RelayInboxRoot(isDark = isDark)
+            RelayInboxRoot(palette = relayPalette(isDark))
         }
     }
 }
 
 @Composable
-private fun RelayInboxRoot(isDark: Boolean) {
+private fun RelayInboxRoot(palette: RelayPalette) {
     val context = LocalContext.current
     val contacts by RelayStore.contacts.collectAsState()
     val msgVersion by RelayStore.messagesVersion.collectAsState()
     var selectedContactId by remember { mutableStateOf<Long?>(null) }
     var showMergeDialogFor by remember { mutableStateOf<RelayContact?>(null) }
 
-    val bg = if (isDark) Color(0xFF09090B) else Color(0xFFF8F7F4)
-    val surface = if (isDark) Color(0xFF141418) else Color(0xFFFFFFFF)
-    val ink = if (isDark) Color(0xFFF4F4F5) else Color(0xFF18181B)
-    val meta = if (isDark) Color(0xFFA1A1AA) else Color(0xFF71717A)
-    val border = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
-
     val selectedContact = contacts.firstOrNull { it.id == selectedContactId }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(bg)
+            .background(palette.bg)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding(),
@@ -95,10 +140,7 @@ private fun RelayInboxRoot(isDark: Boolean) {
         if (selectedContact == null) {
             RelayConversationList(
                 contacts = contacts,
-                surface = surface,
-                ink = ink,
-                meta = meta,
-                border = border,
+                palette = palette,
                 onSelect = { c ->
                     RelayStore.markReadLocally(context, c.id)
                     selectedContactId = c.id
@@ -111,10 +153,7 @@ private fun RelayInboxRoot(isDark: Boolean) {
             RelayThreadView(
                 contact = selectedContact,
                 messages = messages,
-                surface = surface,
-                ink = ink,
-                meta = meta,
-                border = border,
+                palette = palette,
                 onBack = { selectedContactId = null },
                 onMarkSeenRemote = { RelayNotificationIngestor.sendMarkAsRead(context, selectedContact) },
                 onRequestMerge = { showMergeDialogFor = selectedContact },
@@ -130,13 +169,20 @@ private fun RelayInboxRoot(isDark: Boolean) {
         val candidates = contacts.filter { it.id != mergeSource.id }
         AlertDialog(
             onDismissRequest = { showMergeDialogFor = null },
-            containerColor = surface,
-            titleContentColor = ink,
-            textContentColor = meta,
-            title = { Text("Fusionner « ${mergeSource.displayName} » avec…", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            containerColor = palette.surface,
+            titleContentColor = palette.fgStrong,
+            textContentColor = palette.fgMuted,
+            title = {
+                Text(
+                    text = "Lier « ${mergeSource.displayName} » avec…",
+                    fontFamily = OrbBodyFontFamily,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
             text = {
                 if (candidates.isEmpty()) {
-                    Text("Aucun autre contact disponible à fusionner.")
+                    Text("Aucun autre contact disponible.", fontFamily = OrbBodyFontFamily, fontSize = 14.sp)
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(candidates) { target ->
@@ -144,7 +190,8 @@ private fun RelayInboxRoot(isDark: Boolean) {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .border(1.dp, border, RoundedCornerShape(12.dp))
+                                    .background(palette.surfaceHover)
+                                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
                                     .clickable {
                                         RelayStore.mergeContacts(context, mergeSource.id, target.id)
                                         selectedContactId = target.id
@@ -154,7 +201,13 @@ private fun RelayInboxRoot(isDark: Boolean) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text(target.displayName, color = ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = target.displayName,
+                                    fontFamily = OrbBodyFontFamily,
+                                    color = palette.fgStrong,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     target.identities.map { it.channel }.distinct().forEach { ch ->
                                         ChannelChip(ch)
@@ -167,7 +220,7 @@ private fun RelayInboxRoot(isDark: Boolean) {
             },
             confirmButton = {
                 TextButton(onClick = { showMergeDialogFor = null }) {
-                    Text("Annuler", color = meta)
+                    Text("Annuler", fontFamily = OrbBodyFontFamily, color = palette.fgMuted)
                 }
             },
         )
@@ -177,58 +230,188 @@ private fun RelayInboxRoot(isDark: Boolean) {
 @Composable
 private fun RelayConversationList(
     contacts: List<RelayContact>,
-    surface: Color,
-    ink: Color,
-    meta: Color,
-    border: Color,
+    palette: RelayPalette,
     onSelect: (RelayContact) -> Unit,
 ) {
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp)) {
+    var activeFilter by remember { mutableStateOf<RelayChannel?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filtered = remember(contacts, activeFilter, searchQuery) {
+        contacts.filter { c ->
+            val matchesChannel = activeFilter == null || c.identities.any { it.channel == activeFilter }
+            val q = searchQuery.trim()
+            val matchesQuery = q.isEmpty() ||
+                c.displayName.contains(q, ignoreCase = true) ||
+                c.lastMessage?.body?.contains(q, ignoreCase = true) == true
+            matchesChannel && matchesQuery
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+    ) {
+        // Calm header
         Row(
             modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
-                Text("RELAY", fontFamily = OrbMonoFontFamily, fontSize = 11.sp, letterSpacing = 1.6.sp, color = meta)
-                Text("Messages unifiés", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = ink)
+                Text(
+                    text = "RELAY",
+                    fontFamily = OrbMonoFontFamily,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 1.4.sp,
+                    color = palette.fgSubtle,
+                )
+                Text(
+                    text = "Messages",
+                    fontFamily = OrbDisplaySerifFontFamily,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = palette.fgStrong,
+                )
             }
-            Text(
-                text = "MODE FANTÔME",
-                fontFamily = OrbMonoFontFamily,
-                fontSize = 10.sp,
-                letterSpacing = 1.sp,
-                color = Color(0xFF4ADE80),
+            Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xFF4ADE80).copy(alpha = 0.12f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            )
+                    .background(palette.surface)
+                    .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(palette.green),
+                )
+                Text(
+                    text = "STEALTH · 0 VU",
+                    fontFamily = OrbMonoFontFamily,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 0.9.sp,
+                    color = palette.fgMuted,
+                )
+            }
         }
 
-        if (contacts.isEmpty()) {
+        // Search input
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.surface)
+                .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                if (searchQuery.isEmpty()) {
+                    Text(
+                        text = "Rechercher un contact ou message…",
+                        fontFamily = OrbBodyFontFamily,
+                        color = palette.fgSubtle,
+                        fontSize = 14.sp,
+                    )
+                }
+                BasicTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    textStyle = TextStyle(
+                        fontFamily = OrbBodyFontFamily,
+                        color = palette.fgStrong,
+                        fontSize = 14.sp,
+                    ),
+                    cursorBrush = SolidColor(palette.fgStrong),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (searchQuery.isNotEmpty()) {
+                Text(
+                    text = "×",
+                    color = palette.fgMuted,
+                    fontSize = 16.sp,
+                    modifier = Modifier.clickable { searchQuery = "" }.padding(start = 8.dp),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Channel filter chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            FilterPill(
+                label = "TOUS",
+                selected = activeFilter == null,
+                palette = palette,
+                onClick = { activeFilter = null },
+            )
+            RelayChannel.entries.forEach { ch ->
+                FilterPill(
+                    label = ch.label.uppercase(Locale.US),
+                    selected = activeFilter == ch,
+                    palette = palette,
+                    onClick = { activeFilter = if (activeFilter == ch) null else ch },
+                )
+            }
+        }
+
+        if (filtered.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    text = "En attente de messages WhatsApp, Signal, Telegram ou SMS.\nTes lectures ici n'envoient jamais de « Vu ».",
-                    color = meta,
+                    text = if (contacts.isEmpty()) {
+                        "En attente de messages WhatsApp, Signal, Telegram ou SMS.\nTes lectures ici n'envoient jamais de « Vu »."
+                    } else {
+                        "Aucune conversation ne correspond à ce filtre."
+                    },
+                    fontFamily = OrbBodyFontFamily,
+                    color = palette.fgMuted,
                     fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    lineHeight = 21.sp,
                 )
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(contacts, key = { it.id }) { contact ->
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(filtered, key = { it.id }) { contact ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(surface)
-                            .border(1.dp, border, RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.surface)
+                            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
                             .clickable { onSelect(contact) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 13.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        // Minimalist monogram avatar
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(palette.surfaceHover)
+                                .border(1.dp, palette.border, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = contact.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+                                fontFamily = OrbDisplaySerifFontFamily,
+                                fontSize = 16.sp,
+                                color = palette.fgStrong,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -236,8 +419,9 @@ private fun RelayConversationList(
                             ) {
                                 Text(
                                     text = contact.displayName,
-                                    color = ink,
-                                    fontSize = 15.5.sp,
+                                    fontFamily = OrbBodyFontFamily,
+                                    color = palette.fgStrong,
+                                    fontSize = 15.sp,
                                     fontWeight = if (contact.unreadLocalCount > 0) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -246,10 +430,11 @@ private fun RelayConversationList(
                                     ChannelChip(ch)
                                 }
                             }
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = contact.lastMessage?.body.orEmpty(),
-                                color = if (contact.unreadLocalCount > 0) ink.copy(alpha = 0.88f) else meta,
+                                fontFamily = OrbBodyFontFamily,
+                                color = if (contact.unreadLocalCount > 0) palette.fgStrong.copy(alpha = 0.85f) else palette.fgMuted,
                                 fontSize = 13.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -261,23 +446,23 @@ private fun RelayConversationList(
                                 Text(
                                     text = timeFmt.format(Date(m.timestamp)),
                                     fontFamily = OrbMonoFontFamily,
-                                    fontSize = 10.5.sp,
-                                    color = meta,
+                                    fontSize = 10.sp,
+                                    color = palette.fgSubtle,
                                 )
                             }
                             if (contact.unreadLocalCount > 0) {
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(5.dp))
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(Color(0xFF86AEE4))
+                                        .background(palette.blue)
                                         .padding(horizontal = 6.dp, vertical = 1.dp),
                                 ) {
                                     Text(
                                         text = contact.unreadLocalCount.toString(),
                                         fontFamily = OrbMonoFontFamily,
-                                        fontSize = 10.sp,
-                                        color = Color(0xFF09090B),
+                                        fontSize = 9.5.sp,
+                                        color = Color(0xFF141414),
                                         fontWeight = FontWeight.Bold,
                                     )
                                 }
@@ -291,13 +476,33 @@ private fun RelayConversationList(
 }
 
 @Composable
+private fun FilterPill(
+    label: String,
+    selected: Boolean,
+    palette: RelayPalette,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = label,
+        fontFamily = OrbMonoFontFamily,
+        fontSize = 10.sp,
+        letterSpacing = 0.8.sp,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (selected) palette.bg else palette.fgMuted,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (selected) palette.fgStrong else palette.surface)
+            .border(1.dp, if (selected) palette.fgStrong else palette.border, RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+    )
+}
+
+@Composable
 private fun RelayThreadView(
     contact: RelayContact,
     messages: List<RelayMessage>,
-    surface: Color,
-    ink: Color,
-    meta: Color,
-    border: Color,
+    palette: RelayPalette,
     onBack: () -> Unit,
     onMarkSeenRemote: () -> Unit,
     onRequestMerge: () -> Unit,
@@ -330,21 +535,29 @@ private fun RelayThreadView(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 Text(
                     text = "←",
-                    color = ink,
+                    color = palette.fgStrong,
                     fontSize = 20.sp,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onBack)
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Column {
-                    Text(contact.displayName, color = ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        text = if (contact.hasUnacknowledgedRemote) "Non vu par le contact" else "Synchronisé",
+                        text = contact.displayName,
+                        fontFamily = OrbDisplaySerifFontFamily,
+                        color = palette.fgStrong,
+                        fontSize = 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (contact.hasUnacknowledgedRemote) "NON VU PAR LE CONTACT" else "SYNCHRONISÉ",
                         fontFamily = OrbMonoFontFamily,
-                        fontSize = 10.sp,
-                        color = if (contact.hasUnacknowledgedRemote) Color(0xFF4ADE80) else meta,
+                        fontSize = 9.5.sp,
+                        letterSpacing = 0.8.sp,
+                        color = if (contact.hasUnacknowledgedRemote) palette.green else palette.fgSubtle,
                     )
                 }
             }
@@ -353,12 +566,12 @@ private fun RelayThreadView(
                     Text(
                         text = "VU ✓",
                         fontFamily = OrbMonoFontFamily,
-                        fontSize = 10.5.sp,
-                        color = ink,
+                        fontSize = 10.sp,
+                        color = palette.fgStrong,
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(surface)
-                            .border(1.dp, border, RoundedCornerShape(999.dp))
+                            .background(palette.surface)
+                            .border(1.dp, palette.border, RoundedCornerShape(999.dp))
                             .clickable(onClick = onMarkSeenRemote)
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     )
@@ -366,22 +579,25 @@ private fun RelayThreadView(
                 Text(
                     text = "LIER",
                     fontFamily = OrbMonoFontFamily,
-                    fontSize = 10.5.sp,
-                    color = meta,
+                    fontSize = 10.sp,
+                    color = palette.fgMuted,
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .background(surface)
-                        .border(1.dp, border, RoundedCornerShape(999.dp))
+                        .background(palette.surface)
+                        .border(1.dp, palette.border, RoundedCornerShape(999.dp))
                         .clickable(onClick = onRequestMerge)
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
         }
 
+        // Subtle hairline divider
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(palette.border))
+
         // Messages
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f).padding(horizontal = 14.dp),
+            modifier = Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(messages, key = { it.id }) { m ->
@@ -391,9 +607,9 @@ private fun RelayThreadView(
                 ) {
                     Column(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (m.isOutgoing) Color(0xFF25354D) else surface)
-                            .border(1.dp, border, RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (m.isOutgoing) palette.outgoingBubble else palette.surface)
+                            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Row(
@@ -405,15 +621,16 @@ private fun RelayThreadView(
                                 text = timeFmt.format(Date(m.timestamp)),
                                 fontFamily = OrbMonoFontFamily,
                                 fontSize = 9.5.sp,
-                                color = meta,
+                                color = palette.fgSubtle,
                             )
                         }
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = m.body,
-                            color = ink,
+                            fontFamily = OrbBodyFontFamily,
+                            color = palette.fgStrong,
                             fontSize = 15.sp,
-                            lineHeight = 21.sp,
+                            lineHeight = 22.sp,
                         )
                     }
                 }
@@ -432,14 +649,15 @@ private fun RelayThreadView(
                     contact.identities.forEach { id ->
                         val active = selectedIdentity?.id == id.id
                         Text(
-                            text = id.channel.label,
+                            text = id.channel.label.uppercase(Locale.US),
                             fontFamily = OrbMonoFontFamily,
-                            fontSize = 10.5.sp,
-                            color = if (active) Color(0xFF09090B) else meta,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.6.sp,
+                            color = if (active) palette.bg else palette.fgMuted,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(if (active) Color(id.channel.accentHex) else surface)
-                                .border(1.dp, border, RoundedCornerShape(999.dp))
+                                .background(if (active) palette.fgStrong else palette.surface)
+                                .border(1.dp, if (active) palette.fgStrong else palette.border, RoundedCornerShape(999.dp))
                                 .clickable { selectedIdentity = id }
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         )
@@ -449,25 +667,30 @@ private fun RelayThreadView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(surface)
-                    .border(1.dp, border, RoundedCornerShape(22.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.surface)
+                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(modifier = Modifier.weight(1f)) {
                     if (draft.isEmpty()) {
                         Text(
                             text = "Répondre via ${selectedIdentity?.channel?.label ?: "Relay"}…",
-                            color = meta,
+                            fontFamily = OrbBodyFontFamily,
+                            color = palette.fgSubtle,
                             fontSize = 14.5.sp,
                         )
                     }
                     BasicTextField(
                         value = draft,
                         onValueChange = { draft = it },
-                        textStyle = TextStyle(color = ink, fontSize = 14.5.sp),
-                        cursorBrush = SolidColor(ink),
+                        textStyle = TextStyle(
+                            fontFamily = OrbBodyFontFamily,
+                            color = palette.fgStrong,
+                            fontSize = 14.5.sp,
+                        ),
+                        cursorBrush = SolidColor(palette.fgStrong),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -475,11 +698,12 @@ private fun RelayThreadView(
                 Text(
                     text = "ENVOYER",
                     fontFamily = OrbMonoFontFamily,
-                    fontSize = 11.sp,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 0.8.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (draft.isNotBlank()) Color(0xFF86AEE4) else meta,
+                    color = if (draft.isNotBlank()) palette.blue else palette.fgSubtle,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(enabled = draft.isNotBlank() && selectedIdentity != null) {
                             val target = selectedIdentity ?: return@clickable
                             if (onSend(target, draft)) {
@@ -499,11 +723,11 @@ private fun ChannelChip(channel: RelayChannel) {
     Text(
         text = channel.code,
         fontFamily = OrbMonoFontFamily,
-        fontSize = 9.5.sp,
+        fontSize = 9.sp,
         fontWeight = FontWeight.SemiBold,
         color = accent,
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(5.dp))
             .background(accent.copy(alpha = 0.14f))
             .padding(horizontal = 5.dp, vertical = 1.dp),
     )
