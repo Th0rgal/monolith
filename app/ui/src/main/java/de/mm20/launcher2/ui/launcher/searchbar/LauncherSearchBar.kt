@@ -76,7 +76,7 @@ fun LauncherSearchBar(
                         // Concentric with the curved bottom corners of the display:
                         // systemBarInsets already provides bottom gesture-bar clearance (~24dp),
                         // so match horizontal inset (16dp) and avoid extra bottom padding.
-                        Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 0.dp)
+                        Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp)
                     } else {
                         Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     }
