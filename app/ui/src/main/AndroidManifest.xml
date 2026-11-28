@@ -90,6 +90,12 @@
         </activity>
 
         <activity
+            android:name=".starship.relay.SecureImageActivity"
+            android:exported="false"
+            android:taskAffinity="de.mm20.launcher2.relay"
+            android:theme="@style/LauncherTheme" />
+
+        <activity
             android:name=".starship.paloma.PalomaChatActivity"
             android:exported="true"
             android:label="Paloma"

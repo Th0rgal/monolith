@@ -281,6 +281,15 @@ object RelayStore {
         return out
     }
 
+    fun getMessageById(context: Context, msgId: Long): RelayMessage? {
+        val database = db(context)
+        val c = database.rawQuery(
+            "SELECT $MESSAGE_COLUMNS FROM messages WHERE id=? LIMIT 1",
+            arrayOf(msgId.toString()),
+        )
+        return c.use { if (it.moveToFirst()) readMessageRow(it) else null }
+    }
+
     fun updateMediaState(
         context: Context,
         msgId: Long,
@@ -306,6 +315,16 @@ object RelayStore {
         sha256: String?,
         path: String?,
     ) = updateMediaState(context, msgId, state.dbValue, sha256, path)
+
+    fun markPurged(context: Context, msgId: Long) {
+        updateMediaState(
+            context = context,
+            msgId = msgId,
+            state = RelayAttachments.State.PURGED,
+            sha256 = null,
+            path = null,
+        )
+    }
 
     fun placeholderMessages(context: Context, contactId: Long? = null): List<RelayMessage> {
         val database = db(context)

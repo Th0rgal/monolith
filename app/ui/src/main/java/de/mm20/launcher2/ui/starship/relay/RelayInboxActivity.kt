@@ -1,5 +1,6 @@
 package de.mm20.launcher2.ui.starship.relay
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -46,15 +47,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbBodyFontFamily
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbDisplaySerifFontFamily
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbMonoFontFamily
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -626,13 +632,7 @@ private fun RelayThreadView(
                             )
                         }
                         Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = m.body,
-                            fontFamily = OrbBodyFontFamily,
-                            color = palette.fgStrong,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
-                        )
+                        RelayMessageBubbleContent(message = m, palette = palette)
                     }
                 }
             }
@@ -716,6 +716,143 @@ private fun RelayThreadView(
             }
         }
     }
+}
+
+@Composable
+private fun RelayMessageBubbleContent(
+    message: RelayMessage,
+    palette: RelayPalette,
+) {
+    val mediaPath = message.mediaPath?.takeIf { it.isNotBlank() }
+    val availableImagePath = if (
+        message.kind == RelayAttachments.Kind.IMAGE &&
+        message.state != RelayAttachments.State.PLACEHOLDER &&
+        message.state != RelayAttachments.State.PURGED
+    ) {
+        mediaPath
+    } else {
+        null
+    }
+
+    when {
+        availableImagePath != null -> {
+            val context = LocalContext.current
+            val imageRequest = remember(availableImagePath) {
+                ImageRequest.Builder(context)
+                    .data(File(availableImagePath))
+                    .diskCachePolicy(CachePolicy.DISABLED)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .build()
+            }
+            Box(
+                modifier = Modifier
+                    .size(112.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.surfaceHover)
+                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                    .clickable {
+                        context.startActivity(
+                            Intent(context, SecureImageActivity::class.java)
+                                .putExtra(SecureImageActivity.EXTRA_ROW_ID, message.id),
+                        )
+                    },
+            ) {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = "pièce jointe",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (message.ephemeral == RelayAttachments.Ephemeral.VIEW_ONCE) {
+                    Text(
+                        text = "①",
+                        fontFamily = OrbMonoFontFamily,
+                        fontSize = 10.5.sp,
+                        color = Color(0xFFF4F4F5),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.Black.copy(alpha = 0.58f))
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (message.body.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = message.body,
+                    fontFamily = OrbBodyFontFamily,
+                    color = palette.fgStrong,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                )
+            }
+        }
+
+        message.state == RelayAttachments.State.PURGED -> {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.surfaceHover)
+                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "${attachmentKindLabel(message.kind)} · copie locale supprimée",
+                    fontFamily = OrbMonoFontFamily,
+                    fontSize = 10.5.sp,
+                    color = palette.fgSubtle,
+                )
+            }
+        }
+
+        message.state == RelayAttachments.State.PLACEHOLDER -> {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.surfaceHover)
+                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "①",
+                    fontFamily = OrbMonoFontFamily,
+                    fontSize = 11.sp,
+                    color = palette.fgMuted,
+                )
+                Text(
+                    text = attachmentKindLabel(message.kind),
+                    fontFamily = OrbBodyFontFamily,
+                    fontSize = 13.5.sp,
+                    color = palette.fgMuted,
+                )
+            }
+        }
+
+        else -> {
+            Text(
+                text = message.body,
+                fontFamily = OrbBodyFontFamily,
+                color = palette.fgStrong,
+                fontSize = 15.sp,
+                lineHeight = 22.sp,
+            )
+        }
+    }
+}
+
+private fun attachmentKindLabel(kind: RelayAttachments.Kind): String = when (kind) {
+    RelayAttachments.Kind.IMAGE -> "photo"
+    RelayAttachments.Kind.VIDEO -> "vidéo"
+    RelayAttachments.Kind.AUDIO -> "audio"
+    RelayAttachments.Kind.DOCUMENT -> "document"
+    RelayAttachments.Kind.TEXT -> "média"
 }
 
 @Composable
