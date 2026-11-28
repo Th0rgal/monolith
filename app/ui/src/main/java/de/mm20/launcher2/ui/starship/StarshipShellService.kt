@@ -377,11 +377,14 @@ class StarshipShellService : Service() {
                 val wm = WallpaperManager.getInstance(this@StarshipShellService)
                 // Set Main Home (FLAG_SYSTEM) and Main Lock (FLAG_LOCK) separately so Android 15
                 // replaces INITIALIZE_FALLBACK on the lockscreen, plus try Motorola CLI flags (4/8).
-                try {
-                    wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM)
-                    wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_LOCK)
-                } catch (t: Throwable) {
-                    android.util.Log.w("StarshipShell", "Main wallpaper setBitmap failed: ${t.message}")
+                val isMonolithLiveActive = wm.wallpaperInfo?.serviceName?.contains("MonolithLiveWallpaperService") == true
+                if (!isMonolithLiveActive) {
+                    try {
+                        wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM)
+                        wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_LOCK)
+                    } catch (t: Throwable) {
+                        android.util.Log.w("StarshipShell", "Main wallpaper setBitmap failed: ${t.message}")
+                    }
                 }
                 // Also keep Motorola's external cover lockscreen wallpaper (CLI flags 4/8 + /data/system/users/0/wallpaper_cli*)
                 // synced to the exact 1080x1272 bottom crop matching the main screen's 1224x2992 zoom.
