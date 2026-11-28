@@ -174,7 +174,11 @@ class MonolithCoverActivity : ComponentActivity() {
             }
         }
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER
+        )
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
 
         refreshDarkMode()
         setContent {
@@ -304,71 +308,24 @@ class MonolithCoverActivity : ComponentActivity() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black),
+                        .background(Color.Transparent),
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .alpha(fadeAlpha.value),
                     ) {
-                        androidx.compose.animation.Crossfade(
-                            targetState = useDark,
-                            animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
-                            label = "coverWallpaperCrossfade",
-                            modifier = Modifier.fillMaxSize(),
-                        ) { dark ->
-                            val bmp = remember(dark) { MonolithDesign.loadWallpaperBitmap(dark) }
-                            if (bmp != null) {
-                                // Match the exact zoom & bottom crop of the main screen's wallpaper
-                                // (instead of zooming out to fit the shorter cover screen height).
-                                val mainAspectScale = remember {
-                                    object : ContentScale {
-                                        override fun computeScaleFactor(
-                                            srcSize: androidx.compose.ui.geometry.Size,
-                                            dstSize: androidx.compose.ui.geometry.Size,
-                                        ): androidx.compose.ui.layout.ScaleFactor {
-                                            val isLandscape = dstSize.width > dstSize.height
-                                            val scale = if (isLandscape) {
-                                                maxOf(
-                                                    dstSize.width / srcSize.width,
-                                                    dstSize.height / srcSize.height,
-                                                )
-                                            } else {
-                                                val mainHeightRatio = 2992f / 1224f
-                                                val virtualMainHeight = dstSize.width * mainHeightRatio
-                                                maxOf(
-                                                    dstSize.width / srcSize.width,
-                                                    virtualMainHeight / srcSize.height,
-                                                )
-                                            }
-                                            return androidx.compose.ui.layout.ScaleFactor(scale, scale)
-                                        }
-                                    }
-                                }
-                                Image(
-                                    bitmap = bmp,
-                                    contentDescription = null,
-                                    contentScale = mainAspectScale,
-                                    alignment = Alignment.BottomCenter,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .then(if (blurRadius > 0.5.dp) Modifier.blur(blurRadius) else Modifier),
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(MaterialTheme.colorScheme.background),
-                                )
-                            }
-                        }
+                        // Let Motorola's native full-bleed cover wallpaper (FLAG_SHOW_WALLPAPER)
+                        // render continuously across both the camera strip and the cover window
+                        // with zero seam in portrait & landscape. Only paint the frosted veil on
+                        // secondary pages (Calendar/Apps/Notifications).
                         if (blurProgress > 0.01f) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .background(
                                         MaterialTheme.colorScheme.background.copy(
-                                            alpha = (if (useDark) 0.30f else 0.34f) * blurProgress,
+                                            alpha = (if (useDark) 0.72f else 0.76f) * blurProgress,
                                         )
                                     ),
                             )
