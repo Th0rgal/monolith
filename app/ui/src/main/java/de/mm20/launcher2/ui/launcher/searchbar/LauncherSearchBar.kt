@@ -47,6 +47,7 @@ fun LauncherSearchBar(
     isSearchOpen: Boolean = false,
     darkColors: Boolean = false,
     bottomSearchBar: Boolean = false,
+    drawerHazeState: dev.chrisbanes.haze.HazeState? = null,
     searchBarOffset: () -> Int = { 0 },
     onKeyboardActionGo: (KeyboardActionScope.() -> Unit)? = null
 ) {
@@ -86,6 +87,7 @@ fun LauncherSearchBar(
             },
             reverse = bottomSearchBar,
             darkColors = darkColors,
+            drawerHazeState = drawerHazeState,
             menu = {
                 AnimatedVisibility(
                     hiddenItemsButtonEnabled && isSearchOpen && hiddenItems.isNotEmpty(),
