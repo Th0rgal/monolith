@@ -173,6 +173,8 @@ class MonolithCoverActivity : ComponentActivity() {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
         }
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
 
         refreshDarkMode()
         setContent {
@@ -325,12 +327,20 @@ class MonolithCoverActivity : ComponentActivity() {
                                             srcSize: androidx.compose.ui.geometry.Size,
                                             dstSize: androidx.compose.ui.geometry.Size,
                                         ): androidx.compose.ui.layout.ScaleFactor {
-                                            val mainHeightRatio = 2992f / 1224f
-                                            val virtualMainHeight = dstSize.width * mainHeightRatio
-                                            val scale = maxOf(
-                                                dstSize.width / srcSize.width,
-                                                virtualMainHeight / srcSize.height,
-                                            )
+                                            val isLandscape = dstSize.width > dstSize.height
+                                            val scale = if (isLandscape) {
+                                                maxOf(
+                                                    dstSize.width / srcSize.width,
+                                                    dstSize.height / srcSize.height,
+                                                )
+                                            } else {
+                                                val mainHeightRatio = 2992f / 1224f
+                                                val virtualMainHeight = dstSize.width * mainHeightRatio
+                                                maxOf(
+                                                    dstSize.width / srcSize.width,
+                                                    virtualMainHeight / srcSize.height,
+                                                )
+                                            }
                                             return androidx.compose.ui.layout.ScaleFactor(scale, scale)
                                         }
                                     }
