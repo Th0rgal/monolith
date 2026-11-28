@@ -378,14 +378,7 @@ class StarshipShellService : Service() {
                 // Set Main Home (FLAG_SYSTEM) and Main Lock (FLAG_LOCK) separately so Android 15
                 // replaces INITIALIZE_FALLBACK on the lockscreen, plus try Motorola CLI flags (4/8).
                 val isMonolithLiveActive = wm.wallpaperInfo?.serviceName?.contains("MonolithLiveWallpaperService") == true
-                if (isMonolithLiveActive) {
-                    // Clear any separate static FLAG_LOCK wallpaper so Lock Screen shares MonolithLiveWallpaperService
-                    // (gets both Light/Dark theme switching AND the 3D hinge animation).
-                    try {
-                        wm.clear(WallpaperManager.FLAG_LOCK)
-                    } catch (_: Throwable) {
-                    }
-                } else {
+                if (!isMonolithLiveActive) {
                     try {
                         wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM)
                         wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_LOCK)
