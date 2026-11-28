@@ -40,9 +40,8 @@ import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbMonoFontFamily
 import java.io.File
 
 /**
- * Full-screen FLAG_SECURE viewer for locally mirrored Relay image attachments.
- * Blocks screenshots and recents thumbnails, never exposes filenames or share actions,
- * and allows purging the local copy on demand.
+ * Full-screen FLAG_SECURE viewer for locally stored Relay image attachments,
+ * with an option to remove the local copy.
  */
 class SecureImageActivity : ComponentActivity() {
     @Volatile
@@ -50,7 +49,7 @@ class SecureImageActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Must be set before setContentView (setContent) so screenshots and recents are blocked from the first frame.
+        // Set FLAG_SECURE before setContent.
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE,

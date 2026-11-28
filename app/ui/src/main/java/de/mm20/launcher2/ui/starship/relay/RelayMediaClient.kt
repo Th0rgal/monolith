@@ -2,48 +2,36 @@ package de.mm20.launcher2.ui.starship.relay
 
 import android.content.Context
 import android.util.Log
-import de.mm20.launcher2.ui.starship.paloma.PalomaConfig
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
-import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Sync client that resolves Relay media placeholder rows against the authenticated
- * media recovery archive gateway and stores verified bytes in the app's no-backup dir.
+ * Syncs media attachment placeholders from the backup gateway into the app's no-backup directory.
  */
 object RelayMediaClient {
     private const val TAG = "RelayMedia"
-    private const val DEFAULT_BASE_URL = "https://memory.thomas.md"
-    private const val CONNECT_TIMEOUT_MS = 5_000
-    private const val READ_TIMEOUT_MS = 15_000
-    private const val JITTER_MIN_MS = 250L
-    private const val JITTER_MAX_MS = 750L
-    private const val LIST_LIMIT = 200
     private const val MATCH_WINDOW_MS = 60_000L
     private const val MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
     private const val MAX_ATTEMPTS = 3
-    private const val MS_THRESHOLD = 100_000_000_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightRowIds = ConcurrentHashMap.newKeySet<Long>()
     private val inFlightArchiveIds = ConcurrentHashMap.newKeySet<String>()
-    private val attemptsByRowId = ConcurrentHashMap<Long, Int>()
-    private val attemptsByArchiveId = ConcurrentHashMap<String, Int>()
+    private val attemptsByRowId = HashMap<Long, Int>()
+    private val attemptsByArchiveId = HashMap<String, Int>()
     private val attemptLock = Any()
     private val tmpCounter = AtomicInteger(0)
 
@@ -59,7 +47,7 @@ object RelayMediaClient {
         val updatedUnix: Long,
     )
 
-    /** Fire-and-forget sync for all recent placeholder rows (e.g. after ingest). */
+    /** Syncs all recent media placeholder rows in the background. */
     fun syncPendingAsync(context: Context) {
         val appContext = context.applicationContext
         scope.launch {
@@ -68,7 +56,7 @@ object RelayMediaClient {
         }
     }
 
-    /** Fire-and-forget sync for a specific contact's placeholder rows (e.g. on thread open). */
+    /** Syncs media placeholder rows for [contactId] in the background. */
     fun syncContactAsync(context: Context, contactId: Long) {
         val appContext = context.applicationContext
         scope.launch {
@@ -78,13 +66,8 @@ object RelayMediaClient {
     }
 
     /**
-     * Pure correlation rule: strip everything from '@' (and companion ':device' suffix on JIDs),
-     * keep digits, require last 8+ digits match against chat_jid or sender_jid, require
-     * state == "available", skip items older than 7 days, require |itemTs*1000 - rowTs| <= 60_000,
-     * and return the closest item by timestamp.
-     *
-     * [tsUnix] may be provided in unix seconds or epoch milliseconds; [now] defaults to current
-     * epoch milliseconds and is injectable for deterministic tests.
+     * Matches a placeholder row against available gateway items by trailing 8 digits
+     * (against `chat_jid` or `sender_jid`), 7-day max age, and ±60 s timestamp window.
      */
     fun match(
         chatOrSender: String,
@@ -93,19 +76,18 @@ object RelayMediaClient {
         now: () -> Long = { System.currentTimeMillis() },
     ): Item? {
         val localDigits = extractUserDigits(chatOrSender)
-        if (localDigits.length < 8) return null
+        if (localDigits.length < RELAY_MIN_MATCH_DIGITS) return null
 
-        val rowTsMs = normalizeToMs(tsUnix)
-        val nowMs = normalizeToMs(now())
+        val rowTsMs = normalizeToEpochMs(tsUnix)
+        val nowMs = normalizeToEpochMs(now())
 
         var bestItem: Item? = null
         var bestDiffMs = Long.MAX_VALUE
 
         for (item in items) {
-            if (item.state != "available") continue
-            if (item.tsUnix <= 0L) continue
+            if (item.state != "available" || item.tsUnix <= 0L) continue
 
-            val itemTsMs = item.tsUnix * 1000L
+            val itemTsMs = normalizeToEpochMs(item.tsUnix)
             if (nowMs - itemTsMs > MAX_AGE_MS) continue
 
             val diffMs = abs(itemTsMs - rowTsMs)
@@ -123,29 +105,16 @@ object RelayMediaClient {
         return bestItem
     }
 
-    fun extractUserDigits(raw: String): String {
-        val beforeAt = raw.substringBefore('@')
-        val userPart = if (raw.contains('@')) beforeAt.substringBefore(':') else beforeAt
-        return userPart.filter { it.isDigit() }
-    }
+    fun extractUserDigits(raw: String): String = normalizePhoneDigits(raw)
 
-    fun digitsMatch(a: String, b: String): Boolean {
-        if (a.length < 8 || b.length < 8) return false
-        return a.takeLast(8) == b.takeLast(8)
-    }
+    fun digitsMatch(a: String, b: String): Boolean = phoneDigitsMatch(a, b)
 
-    fun sha256Hex(bytes: ByteArray): String {
-        return MessageDigest.getInstance("SHA-256").digest(bytes).toHexLower()
-    }
+    fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).toHexLower()
 
     fun verifySha256(actualHex: String, expectedHex: String?): Boolean {
         val expected = expectedHex?.trim().orEmpty()
-        if (expected.isEmpty()) return true
-        return actualHex.equals(expected, ignoreCase = true)
-    }
-
-    private fun normalizeToMs(ts: Long): Long {
-        return if (ts >= MS_THRESHOLD) ts else ts * 1000L
+        return expected.isEmpty() || actualHex.equals(expected, ignoreCase = true)
     }
 
     private suspend fun syncInternal(
@@ -153,10 +122,7 @@ object RelayMediaClient {
         contactId: Long?,
         now: () -> Long = { System.currentTimeMillis() },
     ) {
-        val secrets = PalomaConfig.load(context)
-        val token = secrets.hindsightApiKey.ifBlank { secrets.orbrouterApiKey }.trim()
-        if (token.isBlank()) return
-        val baseUrl = secrets.hindsightUrl.ifBlank { DEFAULT_BASE_URL }.trimEnd('/')
+        val config = RelayGateway.loadConfig(context) ?: return
 
         val nowMs = now()
         val placeholders = if (contactId != null) {
@@ -168,24 +134,21 @@ object RelayMediaClient {
         }
         if (placeholders.isEmpty()) return
 
-        val eligible = placeholders.filter { row ->
+        val claimedRows = placeholders.filter { row ->
             nowMs - row.timestamp <= MAX_AGE_MS &&
                 getRowAttempts(row.id) < MAX_ATTEMPTS &&
-                !inFlightRowIds.contains(row.id)
+                inFlightRowIds.add(row.id)
         }
-        if (eligible.isEmpty()) return
-
-        val claimedRows = eligible.filter { inFlightRowIds.add(it.id) }
         if (claimedRows.isEmpty()) return
 
         try {
-            delay(Random.nextLong(JITTER_MIN_MS, JITTER_MAX_MS + 1L))
+            RelayGateway.jitterDelay()
 
             val oldestRowMs = claimedRows.minOf { it.timestamp }
             val sinceMs = maxOf(oldestRowMs - MATCH_WINDOW_MS, nowMs - MAX_AGE_MS)
             val sinceUnix = (sinceMs / 1000L).coerceAtLeast(0L)
 
-            val items = fetchItems(baseUrl, token, sinceUnix)
+            val items = fetchItems(config, sinceUnix)
             if (items == null) {
                 claimedRows.forEach { incrementRowAttempts(it.id) }
                 return
@@ -204,21 +167,24 @@ object RelayMediaClient {
                     continue
                 }
 
-                if (!inFlightArchiveIds.add(matched.msgId)) {
-                    continue
-                }
+                if (!inFlightArchiveIds.add(matched.msgId)) continue
 
                 try {
-                    val stored = downloadAndVerify(context, baseUrl, token, matched)
+                    val stored = downloadAndVerify(context, config, matched)
                     if (stored == null) {
                         incrementRowAttempts(row.id)
                         incrementArchiveAttempts(matched.msgId)
                     } else {
                         val (sha256, path) = stored
                         usedArchiveIds.add(matched.msgId)
-                        RelayStore.updateMediaState(context, row.id, "available", sha256, path)
-                        attemptsByRowId.remove(row.id)
-                        attemptsByArchiveId.remove(matched.msgId)
+                        RelayStore.updateMediaState(
+                            context = context,
+                            msgId = row.id,
+                            state = RelayAttachments.State.AVAILABLE,
+                            sha256 = sha256,
+                            path = path,
+                        )
+                        clearAttempts(row.id, matched.msgId)
                     }
                 } finally {
                     inFlightArchiveIds.remove(matched.msgId)
@@ -229,17 +195,14 @@ object RelayMediaClient {
         }
     }
 
-    private fun fetchItems(baseUrl: String, token: String, sinceUnix: Long): List<Item>? {
+    private fun fetchItems(config: RelayGatewayConfig, sinceUnix: Long): List<Item>? {
         var conn: HttpURLConnection? = null
         return try {
-            val url = URL("$baseUrl/api/media-archive/items?since=$sinceUnix&limit=$LIST_LIMIT")
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("Authorization", "Bearer $token")
-                setRequestProperty("Accept", "application/json")
-            }
+            conn = RelayGateway.openGet(
+                url = "${config.baseUrl}/api/media-archive/items?since=$sinceUnix&limit=$RELAY_SYNC_LIST_LIMIT",
+                token = config.token,
+                acceptJson = true,
+            )
             val code = conn.responseCode
             if (code !in 200..299) {
                 Log.d(TAG, "list items HTTP $code")
@@ -318,13 +281,8 @@ object RelayMediaClient {
             }
 
             val finalFile = File(targetDir, computedSha)
-            val renamed = if (tmpFile.renameTo(finalFile)) {
-                true
-            } else if (finalFile.exists() && finalFile.delete()) {
-                tmpFile.renameTo(finalFile)
-            } else {
-                false
-            }
+            val renamed = tmpFile.renameTo(finalFile) ||
+                (finalFile.exists() && finalFile.delete() && tmpFile.renameTo(finalFile))
             if (!renamed) {
                 tmpFile.delete()
                 return null
@@ -338,21 +296,17 @@ object RelayMediaClient {
 
     private fun downloadAndVerify(
         context: Context,
-        baseUrl: String,
-        token: String,
+        config: RelayGatewayConfig,
         item: Item,
     ): Pair<String, String>? {
         val targetDir = context.noBackupFilesDir ?: return null
         val encodedId = URLEncoder.encode(item.msgId, "UTF-8").replace("+", "%20")
         var conn: HttpURLConnection? = null
         return try {
-            val url = URL("$baseUrl/api/media-archive/items/$encodedId/bytes")
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("Authorization", "Bearer $token")
-            }
+            conn = RelayGateway.openGet(
+                url = "${config.baseUrl}/api/media-archive/items/$encodedId/bytes",
+                token = config.token,
+            )
             val code = conn.responseCode
             if (code !in 200..299) {
                 Log.d(TAG, "download msg_id=${item.msgId} HTTP $code")
@@ -393,8 +347,9 @@ object RelayMediaClient {
         attemptsByArchiveId[archiveMsgId] = (attemptsByArchiveId[archiveMsgId] ?: 0) + 1
     }
 
-    private fun JSONObject.optNonNullString(key: String): String {
-        return if (isNull(key)) "" else optString(key, "")
+    private fun clearAttempts(rowId: Long, archiveMsgId: String) = synchronized(attemptLock) {
+        attemptsByRowId.remove(rowId)
+        attemptsByArchiveId.remove(archiveMsgId)
     }
 
     private fun ByteArray.toHexLower(): String {

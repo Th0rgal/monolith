@@ -14,8 +14,8 @@ import androidx.core.app.NotificationCompat
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Intercepts WhatsApp, Signal, Telegram, and SMS notifications for stealth reading
- * (zero read receipts) and caches RemoteInput / Mark-As-Read PendingIntents for instant replies.
+ * Mirrors incoming WhatsApp, Signal, Telegram, and SMS notifications into [RelayStore]
+ * and caches their Reply and Mark-as-Read actions for the inbox UI.
  */
 object RelayNotificationIngestor {
     private const val TAG = "RelayIngestor"
@@ -43,7 +43,7 @@ object RelayNotificationIngestor {
 
         val conversationKey = sbn.tag?.takeIf { it.isNotBlank() } ?: rawTitle
 
-        // Cache Reply (RemoteInput) and Mark-as-Read actions without triggering them
+        // Cache Reply and Mark-as-Read actions
         var replyAct: Notification.Action? = null
         var replyInput: RemoteInput? = null
         var markReadPi: PendingIntent? = null
@@ -63,53 +63,40 @@ object RelayNotificationIngestor {
         }
 
         var hasWhatsappPlaceholder = false
-        // Extract full MessagingStyle if present, otherwise fallback to EXTRA_TEXT
+        fun ingestMessage(sender: String, body: String, timestamp: Long) {
+            RelayStore.ingestIncomingMessage(
+                context = context,
+                channel = channel,
+                conversationKey = conversationKey,
+                rawTitle = rawTitle,
+                sender = sender,
+                body = body,
+                timestamp = timestamp,
+            )
+            if (channel == RelayChannel.WHATSAPP &&
+                RelayAttachments.classify(channel, body).state == RelayAttachments.State.PLACEHOLDER
+            ) {
+                hasWhatsappPlaceholder = true
+            }
+        }
+
+        // Extract MessagingStyle messages when present, otherwise fall back to EXTRA_TEXT
         val messagingStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notif)
         if (messagingStyle != null && messagingStyle.messages.isNotEmpty()) {
             for (m in messagingStyle.messages) {
                 val text = m.text?.toString()?.trim().orEmpty()
                 if (text.isBlank()) continue
                 val sender = m.person?.name?.toString()?.trim().orEmpty().ifBlank { rawTitle }
-                RelayStore.ingestIncomingMessage(
-                    context = context,
-                    channel = channel,
-                    conversationKey = conversationKey,
-                    rawTitle = rawTitle,
-                    sender = sender,
-                    body = text,
-                    timestamp = if (m.timestamp > 0L) m.timestamp else sbn.postTime,
-                )
-                if (channel == RelayChannel.WHATSAPP &&
-                    RelayAttachments.classify(channel = channel, text = text, hasNotificationImage = false).state.dbValue == "placeholder"
-                ) {
-                    hasWhatsappPlaceholder = true
-                }
+                ingestMessage(sender, text, if (m.timestamp > 0L) m.timestamp else sbn.postTime)
             }
         } else {
             val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
             if (text.isNotBlank()) {
-                RelayStore.ingestIncomingMessage(
-                    context = context,
-                    channel = channel,
-                    conversationKey = conversationKey,
-                    rawTitle = rawTitle,
-                    sender = rawTitle,
-                    body = text,
-                    timestamp = sbn.postTime,
-                )
-                if (channel == RelayChannel.WHATSAPP &&
-                    RelayAttachments.classify(channel = channel, text = text, hasNotificationImage = false).state.dbValue == "placeholder"
-                ) {
-                    hasWhatsappPlaceholder = true
-                }
+                ingestMessage(rawTitle, text, sbn.postTime)
             }
         }
         if (hasWhatsappPlaceholder) RelayMediaClient.syncPendingAsync(context)
         if (channel == RelayChannel.WHATSAPP) RelayTextSync.syncAsync(context)
-    }
-
-    fun hasQuickReply(channel: RelayChannel, conversationKey: String): Boolean {
-        return actionCache[cacheKey(channel, conversationKey)]?.replyAction != null
     }
 
     fun sendReply(
@@ -121,7 +108,7 @@ object RelayNotificationIngestor {
         val clean = text.trim()
         if (clean.isEmpty()) return false
 
-        // 1. Try cached RemoteInput first (zero app switch, instant)
+        // Prefer cached RemoteInput reply
         val cached = actionCache[cacheKey(identity.channel, identity.conversationKey)]
         if (cached?.replyAction != null && cached.replyRemoteInput != null) {
             return try {
@@ -139,7 +126,7 @@ object RelayNotificationIngestor {
             }
         }
 
-        // 2. Cold-send fallback: SMS via SmsManager, or deep-link for WA/SG/TG
+        // Fallback: SMS via SmsManager, or deep-link for messaging apps
         return sendColdFallback(context, contactId, identity, clean)
     }
 

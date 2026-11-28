@@ -2,33 +2,20 @@ package de.mm20.launcher2.ui.starship.relay
 
 import android.content.Context
 import android.util.Log
-import de.mm20.launcher2.ui.starship.paloma.PalomaConfig
 import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Read-only sync client that mirrors the user's own outgoing WhatsApp text messages
- * from the backup-pipeline gateway into [RelayStore].
- *
- * Zero read receipts, zero mark-as-read, zero presence calls.
+ * Mirrors outgoing WhatsApp texts from the backup pipeline into [RelayStore].
  */
 object RelayTextSync {
     private const val TAG = "RelayTextSync"
-    private const val DEFAULT_BASE_URL = "https://memory.thomas.md"
-    private const val CONNECT_TIMEOUT_MS = 5_000
-    private const val READ_TIMEOUT_MS = 15_000
-    private const val JITTER_MIN_MS = 250L
-    private const val JITTER_MAX_MS = 750L
-    private const val LIST_LIMIT = 200
     private const val SINCE_OVERLAP_SEC = 5L
     private const val BASE_BACKOFF_MS = 2_000L
     private const val MAX_BACKOFF_MS = 60_000L
@@ -53,7 +40,7 @@ object RelayTextSync {
         val fromMe: Boolean,
     )
 
-    /** Fire-and-forget sync for outgoing WhatsApp text messages. */
+    /** Triggers a background sync of outgoing WhatsApp text messages. */
     fun syncAsync(context: Context) {
         val appContext = context.applicationContext
         scope.launch {
@@ -62,10 +49,7 @@ object RelayTextSync {
         }
     }
 
-    /**
-     * Parses the gateway response (top-level JSON array of message objects).
-     * Tolerates missing/null fields and malformed payloads without throwing.
-     */
+    /** Parses the gateway JSON response, tolerating missing fields and malformed payloads. */
     fun parseMessagesJson(raw: String): List<RemoteMessage> {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return emptyList()
@@ -79,13 +63,14 @@ object RelayTextSync {
             val out = ArrayList<RemoteMessage>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
+                val rawTs = obj.optFlexibleLong("ts_unix")
                 out.add(
                     RemoteMessage(
                         msgId = obj.optNonNullString("msg_id"),
                         chatJid = obj.optNonNullString("chat_jid"),
                         sender = obj.optNonNullString("sender"),
                         text = obj.optNonNullString("text"),
-                        tsUnix = obj.optFlexibleLong("ts_unix"),
+                        tsUnix = if (rawTs > 0L) normalizeToUnixSeconds(rawTs) else 0L,
                         fromMe = obj.optFlexibleBoolean("from_me"),
                     )
                 )
@@ -96,11 +81,9 @@ object RelayTextSync {
         }
     }
 
-    /**
-     * Advances the `since` watermark as `(max ts_unix seen) - 5s`, never moving backwards.
-     */
+    /** Advances the `since` watermark as `(max ts_unix seen) - 5s`, never moving backwards. */
     fun computeNextSince(currentSince: Long, messages: List<RemoteMessage>): Long {
-        val maxTs = messages.maxOfOrNull { it.tsUnix } ?: 0L
+        val maxTs = messages.maxOfOrNull { normalizeToUnixSeconds(it.tsUnix) } ?: 0L
         if (maxTs <= 0L) return currentSince
         val candidate = (maxTs - SINCE_OVERLAP_SEC).coerceAtLeast(0L)
         return maxOf(currentSince, candidate)
@@ -115,22 +98,17 @@ object RelayTextSync {
         context: Context,
         now: () -> Long = { System.currentTimeMillis() },
     ) {
-        val secrets = PalomaConfig.load(context)
-        val token = secrets.hindsightApiKey.ifBlank { secrets.orbrouterApiKey }.trim()
-        if (token.isBlank()) return
-        val baseUrl = secrets.hindsightUrl.ifBlank { DEFAULT_BASE_URL }.trimEnd('/')
-
-        val nowMs = now()
-        if (nowMs < nextRetryAfterMs) return
+        if (now() < nextRetryAfterMs) return
+        val config = RelayGateway.loadConfig(context) ?: return
         if (!inFlight.compareAndSet(false, true)) return
 
         try {
-            delay(Random.nextLong(JITTER_MIN_MS, JITTER_MAX_MS + 1L))
+            RelayGateway.jitterDelay()
 
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val currentSince = prefs.getLong(KEY_SINCE, 0L).coerceAtLeast(0L)
 
-            val messages = fetchMessages(baseUrl, token, currentSince)
+            val messages = fetchMessages(config, currentSince)
             if (messages == null) {
                 val failures = ++consecutiveFailures
                 nextRetryAfterMs = now() + backoffMs(failures)
@@ -140,17 +118,23 @@ object RelayTextSync {
             consecutiveFailures = 0
             nextRetryAfterMs = 0L
 
+            var insertedAny = false
             for (msg in messages) {
                 if (!msg.fromMe) continue
                 if (msg.text.isBlank() || msg.chatJid.isBlank() || msg.tsUnix <= 0L) continue
-                RelayStore.insertOutgoingMessage(
+                val inserted = RelayStore.insertOutgoingMessage(
                     context = context,
                     channel = RelayChannel.WHATSAPP,
                     chatJid = msg.chatJid,
                     sender = msg.sender,
                     body = msg.text,
-                    timestampMs = msg.tsUnix * 1000L,
+                    timestampMs = normalizeToEpochMs(msg.tsUnix),
+                    refresh = false,
                 )
+                if (inserted) insertedAny = true
+            }
+            if (insertedAny) {
+                RelayStore.notifyMessagesChanged()
             }
 
             val nextSince = computeNextSince(currentSince, messages)
@@ -162,17 +146,14 @@ object RelayTextSync {
         }
     }
 
-    private fun fetchMessages(baseUrl: String, token: String, sinceUnix: Long): List<RemoteMessage>? {
+    private fun fetchMessages(config: RelayGatewayConfig, sinceUnix: Long): List<RemoteMessage>? {
         var conn: HttpURLConnection? = null
         return try {
-            val url = URL("$baseUrl/api/relay/messages?since=$sinceUnix&limit=$LIST_LIMIT")
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("Authorization", "Bearer $token")
-                setRequestProperty("Accept", "application/json")
-            }
+            conn = RelayGateway.openGet(
+                url = "${config.baseUrl}/api/relay/messages?since=$sinceUnix&limit=$RELAY_SYNC_LIST_LIMIT",
+                token = config.token,
+                acceptJson = true,
+            )
             val code = conn.responseCode
             if (code !in 200..299) {
                 Log.d(TAG, "list messages HTTP $code")
@@ -188,15 +169,11 @@ object RelayTextSync {
         }
     }
 
-    private fun JSONObject.optNonNullString(key: String): String {
-        return if (isNull(key)) "" else optString(key, "")
-    }
-
     private fun JSONObject.optFlexibleLong(key: String): Long {
         if (isNull(key)) return 0L
         return when (val v = opt(key)) {
             is Number -> v.toLong()
-            is String -> v.trim().toLongOrNull() ?: 0L
+            is String -> v.trim().let { s -> s.toLongOrNull() ?: s.toDoubleOrNull()?.toLong() ?: 0L }
             else -> 0L
         }
     }

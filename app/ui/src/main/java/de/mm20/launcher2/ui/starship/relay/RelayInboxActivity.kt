@@ -41,7 +41,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -113,8 +112,7 @@ private fun relayPalette(isDark: Boolean): RelayPalette = if (isDark) {
 }
 
 /**
- * Relay — Unified stealth-read messaging inbox (WhatsApp, Signal, Telegram, SMS).
- * Styled with Thomas's Obsidian/Alabaster design language & Orb font stack.
+ * Unified messaging inbox for WhatsApp, Signal, Telegram, and SMS notifications.
  */
 class RelayInboxActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -274,7 +272,7 @@ private fun RelayConversationList(
             .fillMaxSize()
             .padding(horizontal = 18.dp, vertical = 14.dp),
     ) {
-        // Calm header
+        // Header
         val unackCount = contacts.count { it.hasUnacknowledgedRemote }
         val viewLabel = if (unackCount > 0) "view $unackCount" else "view"
         Column(
@@ -355,6 +353,7 @@ private fun RelayConversationList(
             if (searchQuery.isNotEmpty()) {
                 Text(
                     text = "×",
+                    fontFamily = OrbBodyFontFamily,
                     color = palette.fgMuted,
                     fontSize = 16.sp,
                     modifier = Modifier.clickable { searchQuery = "" }.padding(start = 8.dp),
@@ -392,7 +391,7 @@ private fun RelayConversationList(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = if (contacts.isEmpty()) {
-                        "En attente de messages WhatsApp, Signal, Telegram ou SMS.\nTes lectures ici n'envoient jamais de « Vu »."
+                        "En attente de messages WhatsApp, Signal, Telegram ou SMS.\nLa lecture ici n'envoie pas d'accusé de lecture."
                     } else {
                         "Aucune conversation ne correspond à ce filtre."
                     },
@@ -545,6 +544,7 @@ private fun RelayThreadView(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 Text(
                     text = "←",
+                    fontFamily = OrbBodyFontFamily,
                     color = palette.fgStrong,
                     fontSize = 20.sp,
                     modifier = Modifier
@@ -571,7 +571,7 @@ private fun RelayThreadView(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (contact.hasUnacknowledgedRemote) "NON VU PAR LE CONTACT" else "SYNCHRONISÉ",
+                        text = if (contact.hasUnacknowledgedRemote) "NON MARQUÉ LU" else "SYNCHRONISÉ",
                         fontFamily = OrbMonoFontFamily,
                         fontSize = 9.5.sp,
                         letterSpacing = 0.8.sp,
@@ -609,7 +609,7 @@ private fun RelayThreadView(
             }
         }
 
-        // Subtle hairline divider
+        // Divider
         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(palette.border))
 
         // Messages
@@ -874,13 +874,12 @@ private fun RelayContactAvatar(
     palette: RelayPalette,
 ) {
     val context = LocalContext.current
-    val photoUri by produceState<Uri?>(
-        initialValue = RelayAvatars.peekCachedForContact(contact),
-        key1 = contact.id,
-        key2 = contact.identities,
-    ) {
-        if (value == null) {
-            value = withContext(Dispatchers.IO) {
+    var photoUri by remember(contact.id, contact.identities) {
+        mutableStateOf<Uri?>(RelayAvatars.peekCachedForContact(contact))
+    }
+    LaunchedEffect(contact.id, contact.identities) {
+        if (photoUri == null) {
+            photoUri = withContext(Dispatchers.IO) {
                 RelayAvatars.resolveForContact(context, contact)
             }
         }
@@ -896,7 +895,7 @@ private fun RelayContactAvatar(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = contact.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+            text = contact.displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?",
             fontFamily = OrbBodyFontFamily,
             fontSize = fontSize,
             fontWeight = FontWeight.Medium,

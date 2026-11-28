@@ -6,14 +6,10 @@ import android.provider.ContactsContract
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * In-memory cached contact thumbnail lookup by phone/handle using Android's
- * [ContactsContract.PhoneLookup.CONTENT_FILTER_URI].
- *
- * Privacy: never logs contact names, phone numbers, or photo URIs.
+ * In-memory cached contact thumbnail lookup via [ContactsContract.PhoneLookup].
+ * Call resolution methods off the main thread.
  */
 object RelayAvatars {
-    private const val MIN_MATCH_DIGITS = 8
-
     private sealed interface CacheEntry {
         data class Hit(val uri: Uri) : CacheEntry
         data object Miss : CacheEntry
@@ -21,52 +17,25 @@ object RelayAvatars {
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
 
-    /**
-     * Digits-normalizes a phone number or JID (strips any `@domain` and `:device` suffix first,
-     * then keeps only ASCII/Unicode digits).
-     */
-    fun normalizeDigits(raw: String): String {
-        val beforeAt = raw.substringBefore('@')
-        val userPart = if (raw.contains('@')) beforeAt.substringBefore(':') else beforeAt
-        return userPart.filter { it.isDigit() }
-    }
+    fun normalizeDigits(raw: String): String = normalizePhoneDigits(raw)
 
-    /**
-     * Compares two digits-normalized strings on their trailing [MIN_MATCH_DIGITS] digits
-     * so international and local variants (e.g. `+336…`, `336…`, `06…`) match.
-     */
-    fun digitsMatch(a: String, b: String): Boolean {
-        if (a.length < MIN_MATCH_DIGITS || b.length < MIN_MATCH_DIGITS) return false
-        return a.takeLast(MIN_MATCH_DIGITS) == b.takeLast(MIN_MATCH_DIGITS)
-    }
+    fun digitsMatch(a: String, b: String): Boolean = phoneDigitsMatch(a, b)
 
-    /**
-     * Non-blocking cache peek for UI initial state; performs zero I/O.
-     */
+    /** Non-blocking cache lookup for initial UI state. */
     fun peekCached(phoneOrHandle: String): Uri? {
         val digits = normalizeDigits(phoneOrHandle)
-        if (digits.length < MIN_MATCH_DIGITS) return null
+        if (digits.length < RELAY_MIN_MATCH_DIGITS) return null
         return (cache[digits] as? CacheEntry.Hit)?.uri
     }
 
-    /**
-     * Non-blocking cache peek across a contact's known identities; performs zero I/O.
-     */
-    fun peekCachedForContact(contact: RelayContact): Uri? {
-        for (candidate in candidateHandles(contact)) {
-            val hit = peekCached(candidate)
-            if (hit != null) return hit
-        }
-        return null
-    }
+    /** Non-blocking cache lookup across a contact's known identities. */
+    fun peekCachedForContact(contact: RelayContact): Uri? =
+        candidateHandles(contact).firstNotNullOfOrNull(::peekCached)
 
-    /**
-     * Resolves a contact thumbnail [Uri] for [phoneOrHandle], using the in-memory cache first.
-     * Call off the main thread. Returns `null` when unavailable so callers render a monogram.
-     */
+    /** Resolves a contact thumbnail [Uri] for [phoneOrHandle] off the main thread. */
     fun resolvePhotoUri(context: Context, phoneOrHandle: String): Uri? {
         val queryDigits = normalizeDigits(phoneOrHandle)
-        if (queryDigits.length < MIN_MATCH_DIGITS) return null
+        if (queryDigits.length < RELAY_MIN_MATCH_DIGITS) return null
 
         cache[queryDigits]?.let { entry ->
             return (entry as? CacheEntry.Hit)?.uri
@@ -84,31 +53,22 @@ object RelayAvatars {
         return resolved
     }
 
-    /**
-     * Resolves a contact thumbnail [Uri] across all identities of [contact].
-     * Call off the main thread.
-     */
-    fun resolveForContact(context: Context, contact: RelayContact): Uri? {
-        for (candidate in candidateHandles(contact)) {
-            val uri = resolvePhotoUri(context, candidate)
-            if (uri != null) return uri
-        }
-        return null
-    }
+    /** Resolves a contact thumbnail [Uri] across all identities of [contact] off the main thread. */
+    fun resolveForContact(context: Context, contact: RelayContact): Uri? =
+        candidateHandles(contact).firstNotNullOfOrNull { resolvePhotoUri(context, it) }
 
-    private fun candidateHandles(contact: RelayContact): List<String> {
-        val out = ArrayList<String>(contact.identities.size * 3)
-        for (id in contact.identities) {
-            if (id.phoneOrHandle.isNotBlank()) out.add(id.phoneOrHandle)
+    private fun candidateHandles(contact: RelayContact): List<String> =
+        buildList(contact.identities.size * 3) {
+            for (id in contact.identities) {
+                if (id.phoneOrHandle.isNotBlank()) add(id.phoneOrHandle)
+            }
+            for (id in contact.identities) {
+                if (id.conversationKey.isNotBlank()) add(id.conversationKey)
+            }
+            for (id in contact.identities) {
+                if (id.rawTitle.isNotBlank()) add(id.rawTitle)
+            }
         }
-        for (id in contact.identities) {
-            if (id.conversationKey.isNotBlank()) out.add(id.conversationKey)
-        }
-        for (id in contact.identities) {
-            if (id.rawTitle.isNotBlank()) out.add(id.rawTitle)
-        }
-        return out
-    }
 
     private fun queryPhoneLookup(
         context: Context,
@@ -135,8 +95,6 @@ object RelayAvatars {
                 }
                 null
             }
-        } catch (_: SecurityException) {
-            null
         } catch (_: Throwable) {
             null
         }
