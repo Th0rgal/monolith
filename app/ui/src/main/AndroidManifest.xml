@@ -110,6 +110,17 @@
                 android:resource="@xml/monolith_cover_redirect_service" />
         </service>
 
+        <service
+            android:name=".starship.MonolithStayAwakeTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_lock_idle_lock"
+            android:label="Stay Awake"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <activity
             android:name=".assistant.AssistantActivity"
             android:excludeFromRecents="true"
