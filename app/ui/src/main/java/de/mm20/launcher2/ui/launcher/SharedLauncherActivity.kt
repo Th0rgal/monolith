@@ -506,6 +506,7 @@ abstract class SharedLauncherActivity(
                                     androidx.compose.foundation.layout.Box(
                                         modifier = Modifier
                                             .fillMaxSize()
+                                            .hazeSource(state = wallpaperHazeState)
                                     ) {
                                         androidx.compose.animation.Crossfade(
                                             targetState = LocalDarkTheme.current,

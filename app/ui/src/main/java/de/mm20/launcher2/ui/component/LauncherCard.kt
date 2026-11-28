@@ -56,14 +56,27 @@ fun LauncherCard(
     } else {
         null
     }
-    // Rely on SurfaceFlinger's hardware WallpaperBlur instead of per-card Compose Haze
-    // RenderNode blur passes, keeping horizontal launcher swipes locked at 120-165fps.
+    val wallHaze = LocalWallpaperHazeState.current
+    val useWallHaze = wallHaze != null && backgroundOpacity in 0.05f..0.95f
     Surface(
-        modifier = modifier,
+        modifier = if (useWallHaze) {
+            modifier
+                .clip(shape)
+                .hazeEffect(
+                    state = wallHaze!!,
+                    style = dev.chrisbanes.haze.HazeStyle(
+                        backgroundColor = color,
+                        blurRadius = 20.dp,
+                        tint = dev.chrisbanes.haze.HazeTint(color),
+                    ),
+                )
+        } else {
+            modifier
+        },
         shape = shape,
         content = content,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        color = color,
+        color = if (useWallHaze) Color.Transparent else color,
         border = glassBorder,
         shadowElevation = if (backgroundOpacity == 1f) elevation else 0.dp,
         tonalElevation = if (backgroundOpacity == 1f) elevation else 0.dp,
