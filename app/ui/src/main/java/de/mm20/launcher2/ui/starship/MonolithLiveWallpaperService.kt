@@ -58,6 +58,9 @@ class MonolithLiveWallpaperService : WallpaperService() {
         private val blurNode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) RenderNode("wallBlur3d") else null
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+        }
         private val drawMatrix = Matrix()
         private val projMatrix = Matrix()
         private val camera3d = Camera()
@@ -185,7 +188,8 @@ class MonolithLiveWallpaperService : WallpaperService() {
                 canvas.drawBitmap(bmp, drawMatrix, paint)
                 canvas.restore()
 
-                // 2. Upper half: true trapezoid perspective homography anchored at the hinge + GPU blur
+                // 2. Upper half: true trapezoid perspective homography anchored at the hinge
+                //    + depth-of-field tilt-shift blur proportional to distance from hingeY
                 val insetX = w * 0.16f * p
                 val dropY = hingeY * 0.28f * p
                 projMatrix.reset()
@@ -195,20 +199,25 @@ class MonolithLiveWallpaperService : WallpaperService() {
                     4,
                 )
 
+                // 2a. Sharp upper trapezoid base (100% sharp at hingeY -> zero center seam)
+                canvas.save()
+                canvas.clipRect(0f, 0f, w, hingeY)
+                canvas.concat(projMatrix)
+                canvas.clipRect(0f, 0f, w, hingeY)
+                canvas.drawBitmap(bmp, drawMatrix, paint)
+                canvas.restore()
+
+                // 2b. Deep GPU Gaussian blur blended proportionally to distance from hingeY
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurNode != null) {
                     val blurPx = (72f * p).coerceAtLeast(1f)
                     blurNode.setPosition(0, 0, surfaceW, surfaceH)
                     blurNode.setRenderEffect(RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP))
                     val rec = blurNode.beginRecording(surfaceW, surfaceH)
                     rec.drawColor(Color.BLACK)
-                    // Draw lower half below hingeY inside blurNode so the Gaussian kernel at y=hingeY
-                    // samples real wallpaper pixels instead of bleeding Color.BLACK into the center seam.
                     rec.save()
                     rec.clipRect(0f, hingeY, w, h)
                     rec.drawBitmap(bmp, drawMatrix, paint)
                     rec.restore()
-                    // Draw upper half with 3D trapezoid perspective; clip in local plane space so
-                    // left/right edges outside the trapezoid stay pure OLED black.
                     rec.save()
                     rec.concat(projMatrix)
                     rec.clipRect(0f, 0f, w, hingeY)
@@ -216,17 +225,22 @@ class MonolithLiveWallpaperService : WallpaperService() {
                     rec.restore()
                     blurNode.endRecording()
 
-                    canvas.save()
+                    val layer = canvas.saveLayer(0f, 0f, w, hingeY, null)
                     canvas.clipRect(0f, 0f, w, hingeY)
                     canvas.drawRenderNode(blurNode)
-                    canvas.restore()
-                } else {
-                    canvas.save()
-                    canvas.clipRect(0f, 0f, w, hingeY)
-                    canvas.concat(projMatrix)
-                    canvas.clipRect(0f, 0f, w, hingeY)
-                    canvas.drawBitmap(bmp, drawMatrix, paint)
-                    canvas.restore()
+                    maskPaint.shader = LinearGradient(
+                        0f, dropY, 0f, hingeY,
+                        intArrayOf(
+                            Color.BLACK,
+                            Color.argb(230, 0, 0, 0),
+                            Color.argb(95, 0, 0, 0),
+                            Color.TRANSPARENT,
+                        ),
+                        floatArrayOf(0f, 0.42f, 0.78f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                    canvas.drawRect(0f, 0f, w, hingeY, maskPaint)
+                    canvas.restoreToCount(layer)
                 }
 
                 // 3. Soft ambient dimming on the receding upper plane (no harsh black line at hingeY)
