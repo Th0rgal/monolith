@@ -267,6 +267,77 @@ class MonolithCoverRedirectService : AccessibilityService() {
         }
     }
 
+    /**
+     * GPU-accelerated display screenshot via SurfaceFlinger HardwareBuffer (API 30+, ~50ms, zero su/disk).
+     */
+    fun captureDisplayScreenshotJpeg(displayId: Int, targetWidth: Int = 540): ByteArray? {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return null
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var jpeg: ByteArray? = null
+        try {
+            takeScreenshot(
+                displayId,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hwBuf = screenshot.hardwareBuffer
+                            val cs = screenshot.colorSpace
+                            val hwBmp = android.graphics.Bitmap.wrapHardwareBuffer(hwBuf, cs)
+                            if (hwBmp != null) {
+                                val swBmp = hwBmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                                hwBmp.recycle()
+                                hwBuf.close()
+                                if (swBmp != null) {
+                                    val scale = targetWidth.toFloat() / swBmp.width.coerceAtLeast(1)
+                                    val targetH = (swBmp.height * scale).toInt().coerceAtLeast(1)
+                                    val scaled = android.graphics.Bitmap.createScaledBitmap(swBmp, targetWidth, targetH, true)
+                                    val out = java.io.ByteArrayOutputStream()
+                                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, out)
+                                    if (scaled !== swBmp) scaled.recycle()
+                                    swBmp.recycle()
+                                    jpeg = out.toByteArray()
+                                }
+                            } else {
+                                hwBuf.close()
+                            }
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "takeScreenshot decode error: ${t.message}")
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        Log.w(TAG, "takeScreenshot failed errorCode=$errorCode display=$displayId")
+                        latch.countDown()
+                    }
+                },
+            )
+            latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (t: Throwable) {
+            Log.w(TAG, "takeScreenshot exception: ${t.message}")
+        }
+        return jpeg
+    }
+
+    /**
+     * Zero-su global navigation key (< 2ms).
+     */
+    fun performKeyAction(key: String): Boolean {
+        val action = when (key) {
+            "back" -> GLOBAL_ACTION_BACK
+            "home" -> GLOBAL_ACTION_HOME
+            "recent" -> GLOBAL_ACTION_RECENTS
+            else -> return false
+        }
+        return try {
+            performGlobalAction(action)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     override fun onInterrupt() {}
 
     companion object {

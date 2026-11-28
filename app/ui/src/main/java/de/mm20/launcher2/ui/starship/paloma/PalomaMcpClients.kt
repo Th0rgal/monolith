@@ -367,16 +367,23 @@ object PalomaMcpClients {
             }
             "key" -> {
                 val key = args.optString("key", "back").lowercase(Locale.US)
-                val keyCode = when (key) {
-                    "home" -> 3
-                    "enter" -> 66
-                    "recent" -> 187
-                    "volume_up" -> 24
-                    "volume_down" -> 25
-                    "media_play_pause" -> 85
-                    else -> 4
+                val t0 = android.os.SystemClock.elapsedRealtime()
+                val a11yOk = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
+                    ?.performKeyAction(key) == true
+                if (!a11yOk) {
+                    val keyCode = when (key) {
+                        "home" -> 3
+                        "enter" -> 66
+                        "recent" -> 187
+                        "volume_up" -> 24
+                        "volume_down" -> 25
+                        "media_play_pause" -> 85
+                        else -> 4
+                    }
+                    runRoot("input -d $d keyevent $keyCode")
                 }
-                runRoot("input -d $d keyevent $keyCode")
+                val ms = android.os.SystemClock.elapsedRealtime() - t0
+                android.util.Log.d("PalomaBench", "key($key) via=${if (a11yOk) "a11y" else "su"} ${ms}ms")
                 PalomaToolOutcome("Pressed $key on display $d.", triggeredPhoneControl = true)
             }
             "wait" -> {
@@ -605,7 +612,19 @@ object PalomaMcpClients {
 
     private fun captureScreenDataUrl(context: Context): String? {
         return try {
+            val t0 = android.os.SystemClock.elapsedRealtime()
             val d = activeDisplayId(context)
+            // Primary (~50-90ms): GPU HardwareBuffer capture via AccessibilityService (zero su, zero PNG, zero disk)
+            val gpuJpeg = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
+                ?.captureDisplayScreenshotJpeg(d, 540)
+            if (gpuJpeg != null && gpuJpeg.size > 1000) {
+                val ms = android.os.SystemClock.elapsedRealtime() - t0
+                android.util.Log.d("PalomaBench", "captureScreenDataUrl GPU a11y display=$d ${ms}ms (${gpuJpeg.size}B)")
+                val b64 = android.util.Base64.encodeToString(gpuJpeg, android.util.Base64.NO_WRAP)
+                return "data:image/jpeg;base64,$b64"
+            }
+
+            // Fallback: rooted screencap
             val tmpFile = File(context.cacheDir, "paloma_see_screen.png")
             if (d != 0) {
                 val physIds = runRootCapture("dumpsys SurfaceFlinger --display-id | awk '/Display / {print \$2}'")
