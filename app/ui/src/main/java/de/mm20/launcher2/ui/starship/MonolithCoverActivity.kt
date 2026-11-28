@@ -187,8 +187,8 @@ class MonolithCoverActivity : ComponentActivity() {
             val useDark = isDarkMode
             SideEffect {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    window.setBackgroundBlurRadius(24)
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                    window.setBackgroundBlurRadius(0)
                 }
                 enableEdgeToEdge(
                     statusBarStyle = if (useDark) {

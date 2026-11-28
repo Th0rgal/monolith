@@ -378,7 +378,14 @@ class StarshipShellService : Service() {
                 // Set Main Home (FLAG_SYSTEM) and Main Lock (FLAG_LOCK) separately so Android 15
                 // replaces INITIALIZE_FALLBACK on the lockscreen, plus try Motorola CLI flags (4/8).
                 val isMonolithLiveActive = wm.wallpaperInfo?.serviceName?.contains("MonolithLiveWallpaperService") == true
-                if (!isMonolithLiveActive) {
+                if (isMonolithLiveActive) {
+                    // Clear any separate static FLAG_LOCK wallpaper so Lock Screen shares MonolithLiveWallpaperService
+                    // (gets both Light/Dark theme switching AND the 3D hinge animation).
+                    try {
+                        wm.clear(WallpaperManager.FLAG_LOCK)
+                    } catch (_: Throwable) {
+                    }
+                } else {
                     try {
                         wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM)
                         wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_LOCK)
@@ -386,47 +393,9 @@ class StarshipShellService : Service() {
                         android.util.Log.w("StarshipShell", "Main wallpaper setBitmap failed: ${t.message}")
                     }
                 }
-                // Also keep Motorola's external cover lockscreen wallpaper (CLI flags 4/8 + /data/system/users/0/wallpaper_cli*)
-                // synced to the exact 1080x1272 bottom crop matching the main screen's 1224x2992 zoom.
+                // Keep Motorola's external cover wallpaper synced using user's saved framing from CoverWallpaperConfigActivity
                 try {
-                    val cliTmp = File(cacheDir, if (isDark) "wallpaper_cli_dark_v3.jpg" else "wallpaper_cli_light_v3.jpg")
-                    val targetW = 1080
-                    val targetH = 1272
-                    val cliBmp: android.graphics.Bitmap = if (!cliTmp.exists() || cliTmp.lastModified() < file.lastModified()) {
-                        val virtualMainH = targetW * (2992f / 1224f)
-                        val scale = maxOf(targetW.toFloat() / bmp.width, virtualMainH / bmp.height)
-                        val sw = (bmp.width * scale).toInt().coerceAtLeast(targetW)
-                        val sh = (bmp.height * scale).toInt().coerceAtLeast(targetH)
-                        val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, sw, sh, true)
-                        val cropX = ((sw - targetW) / 2).coerceAtLeast(0)
-                        // Dark mode uses bottom crop; Light mode uses top crop
-                        val cropY = if (isDark) (sh - targetH).coerceAtLeast(0) else 0
-                        val cropped = android.graphics.Bitmap.createBitmap(scaled, cropX, cropY, targetW, targetH)
-                        cliTmp.outputStream().use { out ->
-                            cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
-                        }
-                        if (scaled !== bmp) scaled.recycle()
-                        cropped
-                    } else {
-                        BitmapFactory.decodeFile(cliTmp.absolutePath) ?: bmp
-                    }
-                    try {
-                        wm.setBitmap(cliBmp, null, true, 4)
-                        wm.setBitmap(cliBmp, null, true, 8)
-                    } catch (_: Throwable) {
-                    }
-                    if (cliBmp !== bmp) cliBmp.recycle()
-                    Runtime.getRuntime().exec(
-                        arrayOf(
-                            "su", "-c",
-                            "for f in wallpaper_cli wallpaper_cli_orig wallpaper_cli_lock wallpaper_cli_lock_orig; do " +
-                                "if [ -f /data/system/users/0/\$f ]; then " +
-                                "cp '${cliTmp.absolutePath}' /data/system/users/0/\$f && " +
-                                "chown system:system /data/system/users/0/\$f && " +
-                                "restorecon /data/system/users/0/\$f 2>/dev/null || true; " +
-                                "fi; done"
-                        )
-                    ).waitFor()
+                    CoverWallpaperPrefs.renderAndApply(this@StarshipShellService, isDark, forceRegenerate = false)
                 } catch (_: Throwable) {
                 }
 

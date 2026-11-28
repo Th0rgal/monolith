@@ -32,17 +32,17 @@ import java.io.File
  */
 class MonolithLiveWallpaperService : WallpaperService() {
 
-    private var activeEngine: MonolithWallpaperEngine? = null
+    private val engines = java.util.concurrent.CopyOnWriteArraySet<MonolithWallpaperEngine>()
 
     override fun onCreateEngine(): Engine {
         val engine = MonolithWallpaperEngine()
-        activeEngine = engine
+        engines.add(engine)
         return engine
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        activeEngine?.onThemeConfigChanged(newConfig)
+        engines.forEach { it.onThemeConfigChanged(newConfig) }
     }
 
     inner class MonolithWallpaperEngine : Engine(), SensorEventListener {
@@ -98,7 +98,7 @@ class MonolithLiveWallpaperService : WallpaperService() {
             sensorManager?.unregisterListener(this)
             bitmap?.recycle()
             bitmap = null
-            if (activeEngine === this) activeEngine = null
+            engines.remove(this)
             super.onDestroy()
         }
 
