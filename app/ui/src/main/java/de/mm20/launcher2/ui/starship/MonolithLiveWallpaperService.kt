@@ -196,15 +196,21 @@ class MonolithLiveWallpaperService : WallpaperService() {
                 )
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurNode != null) {
-                    val blurPx = (24f * p).coerceAtLeast(1f)
+                    val blurPx = (72f * p).coerceAtLeast(1f)
                     blurNode.setPosition(0, 0, surfaceW, surfaceH)
                     blurNode.setRenderEffect(RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP))
                     val rec = blurNode.beginRecording(surfaceW, surfaceH)
                     rec.drawColor(Color.BLACK)
+                    // Draw lower half below hingeY inside blurNode so the Gaussian kernel at y=hingeY
+                    // samples real wallpaper pixels instead of bleeding Color.BLACK into the center seam.
+                    rec.save()
+                    rec.clipRect(0f, hingeY, w, h)
+                    rec.drawBitmap(bmp, drawMatrix, paint)
+                    rec.restore()
+                    // Draw upper half with 3D trapezoid perspective; clip in local plane space so
+                    // left/right edges outside the trapezoid stay pure OLED black.
                     rec.save()
                     rec.concat(projMatrix)
-                    // CRITICAL: clip in local plane space BEFORE drawing the oversized bitmap
-                    // so the left/right edges outside the trapezoid stay pure OLED black!
                     rec.clipRect(0f, 0f, w, hingeY)
                     rec.drawBitmap(bmp, drawMatrix, paint)
                     rec.restore()
@@ -223,30 +229,19 @@ class MonolithLiveWallpaperService : WallpaperService() {
                     canvas.restore()
                 }
 
-                // 3. Realistic black fold shadow deepening toward the hinge line
-                val upperDarkAlpha = (145 * p).toInt().coerceIn(0, 255)
-                val creaseAlpha = (175 * p).toInt().coerceIn(0, 255)
+                // 3. Soft ambient dimming on the receding upper plane (no harsh black line at hingeY)
+                val upperDarkAlpha = (95 * p).toInt().coerceIn(0, 255)
                 shadowPaint.shader = LinearGradient(
                     0f, 0f, 0f, hingeY,
                     intArrayOf(
-                        Color.argb((upperDarkAlpha * 0.55f).toInt(), 0, 0, 0),
                         Color.argb(upperDarkAlpha, 0, 0, 0),
-                        Color.argb(creaseAlpha, 0, 0, 0),
+                        Color.argb((upperDarkAlpha * 0.45f).toInt(), 0, 0, 0),
+                        Color.TRANSPARENT,
                     ),
-                    floatArrayOf(0f, 0.72f, 1f),
+                    floatArrayOf(0f, 0.7f, 1f),
                     Shader.TileMode.CLAMP,
                 )
                 canvas.drawRect(0f, 0f, w, hingeY, shadowPaint)
-
-                // Soft cast shadow just below the hinge onto the lower half
-                val lowerShadowH = h * 0.08f
-                shadowPaint.shader = LinearGradient(
-                    0f, hingeY, 0f, hingeY + lowerShadowH,
-                    intArrayOf(Color.argb((creaseAlpha * 0.75f).toInt(), 0, 0, 0), Color.TRANSPARENT),
-                    floatArrayOf(0f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-                canvas.drawRect(0f, hingeY, w, hingeY + lowerShadowH, shadowPaint)
             } finally {
                 try {
                     holder.unlockCanvasAndPost(canvas)
