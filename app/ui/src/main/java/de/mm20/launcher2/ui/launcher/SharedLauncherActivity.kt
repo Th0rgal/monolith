@@ -502,7 +502,7 @@ abstract class SharedLauncherActivity(
                                         blurEnabled = isAtLeastApiLevel(33)
                                     )
                                     val homeBlurProgress by de.mm20.launcher2.ui.starship.MonolithDesign.homeBlurProgress.collectAsState()
-                                    var hingeFoldProgress by remember { mutableFloatStateOf(0f) }
+                                    var hingeFoldProgress by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
                                     androidx.compose.runtime.DisposableEffect(this@SharedLauncherActivity) {
                                         val sm = getSystemService(android.content.Context.SENSOR_SERVICE) as? android.hardware.SensorManager
                                         val hingeSensor = sm?.getDefaultSensor(android.hardware.Sensor.TYPE_HINGE_ANGLE)
