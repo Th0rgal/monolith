@@ -141,6 +141,18 @@ class MonolithLiveWallpaperService : WallpaperService() {
             drawMatrix.postTranslate(dx, dy)
         }
 
+        private fun readSimulatedFold(): Float? {
+            return try {
+                val p = Runtime.getRuntime().exec(arrayOf("getprop", "debug.monolith.hinge_sim"))
+                val raw = p.inputStream.bufferedReader().readText().trim()
+                p.waitFor()
+                val angle = raw.toFloatOrNull() ?: return null
+                ((170f - angle) / 75f).coerceIn(0f, 1f)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
         private fun renderFrame() {
             if (!isEngineVisible || surfaceW <= 0 || surfaceH <= 0) return
             val bmp = bitmap ?: return
@@ -154,10 +166,10 @@ class MonolithLiveWallpaperService : WallpaperService() {
             try {
                 val w = surfaceW.toFloat()
                 val h = surfaceH.toFloat()
-                val p = foldProgress
+                val p = readSimulatedFold() ?: foldProgress
                 val hingeY = h * 0.5f
 
-                // Pure OLED black backdrop so 3D perspective foreshortening reveals deep black edges
+                // Pure OLED black backdrop so 3D trapezoid foreshortening reveals deep black edges
                 canvas.drawColor(Color.BLACK)
 
                 computeCenterCropMatrix(bmp, w, h)
@@ -174,8 +186,8 @@ class MonolithLiveWallpaperService : WallpaperService() {
                 canvas.restore()
 
                 // 2. Upper half: true trapezoid perspective homography anchored at the hinge + GPU blur
-                val insetX = w * 0.14f * p
-                val dropY = hingeY * 0.24f * p
+                val insetX = w * 0.16f * p
+                val dropY = hingeY * 0.28f * p
                 projMatrix.reset()
                 projMatrix.setPolyToPoly(
                     floatArrayOf(0f, 0f, w, 0f, w, hingeY, 0f, hingeY), 0,
@@ -191,6 +203,9 @@ class MonolithLiveWallpaperService : WallpaperService() {
                     rec.drawColor(Color.BLACK)
                     rec.save()
                     rec.concat(projMatrix)
+                    // CRITICAL: clip in local plane space BEFORE drawing the oversized bitmap
+                    // so the left/right edges outside the trapezoid stay pure OLED black!
+                    rec.clipRect(0f, 0f, w, hingeY)
                     rec.drawBitmap(bmp, drawMatrix, paint)
                     rec.restore()
                     blurNode.endRecording()
@@ -203,6 +218,7 @@ class MonolithLiveWallpaperService : WallpaperService() {
                     canvas.save()
                     canvas.clipRect(0f, 0f, w, hingeY)
                     canvas.concat(projMatrix)
+                    canvas.clipRect(0f, 0f, w, hingeY)
                     canvas.drawBitmap(bmp, drawMatrix, paint)
                     canvas.restore()
                 }
