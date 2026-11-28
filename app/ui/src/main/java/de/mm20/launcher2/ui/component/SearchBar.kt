@@ -108,7 +108,7 @@ fun SearchBar(
         when {
             it == SearchBarLevel.Active -> 0.94f
             style != SearchBarStyle.Transparent -> 1f
-            it == SearchBarLevel.Resting -> 0.34f
+            it == SearchBarLevel.Resting -> 0.42f
             else -> 0.92f
         }
     }
@@ -148,18 +148,18 @@ fun SearchBar(
                     Modifier
                         .clip(RoundedCornerShape(24.dp))
                         .hazeEffect(
-                            state = drawerHazeState!!,
+                            state = drawerHazeState,
                             style = dev.chrisbanes.haze.HazeStyle(
                                 backgroundColor = blurTintBase,
                                 blurRadius = 36.dp,
-                                tint = dev.chrisbanes.haze.HazeTint(blurTintBase.copy(alpha = 0.66f)),
+                                tint = dev.chrisbanes.haze.HazeTint(blurTintBase.copy(alpha = 0.56f)),
                             )
                         )
                 } else {
                     Modifier
                 }
             ),
-        backgroundOpacity = if (useDrawerBlur) 0f else backgroundOpacity,
+        backgroundOpacity = if (useDrawerBlur) 0.22f else backgroundOpacity,
         elevation = elevation,
         shape = RoundedCornerShape(24.dp),
     ) {

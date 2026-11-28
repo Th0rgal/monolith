@@ -78,6 +78,7 @@ object PalomaHarness {
                 "phone_screen(mode='tree'|'vision'|'both') to inspect UI with numbered [1],[2] elements, phone_tap(index/query/x,y,long_press) to tap, " +
                 "phone_type(text, submit='true'|'false'), phone_gesture(scroll|swipe|key|wait), phone_take_photo for camera, " +
                 "phone_context(notifications|calendar|contacts|clipboard|recent_files), and phone_system(timer|alarm|flashlight|volume|brightness|wifi|bluetooth|dnd|clipboard_set|compose_email|share_file) for instant native actions. " +
+                "MESSAGING RULE (CRITICAL): In WhatsApp, Telegram, or Signal, NEVER assume Enter sends the message — always pass submit='false' to phone_type, then call phone_screen and tap the Send/Envoyer button, and verify the message appears in the chat before saying it was sent! " +
             "Always pass a brief 'comment' (3-6 words, e.g. 'Opening DirtyBiology channel') on phone_* tool calls so Thomas sees your live progress. " +
             "Never narrate raw JSON or tool call syntax in your reply."
 
