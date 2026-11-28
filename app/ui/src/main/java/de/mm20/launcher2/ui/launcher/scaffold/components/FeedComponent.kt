@@ -181,27 +181,6 @@ internal object FeedComponent : ScaffoldComponent() {
                 .fillMaxSize()
                 .background(MonolithDesign.pageFrostVeil(isDark))
                 .padding(insets)
-                .imePadding()
-                .pointerInput(focusManager, keyboardController) {
-                    var lastTapMs = 0L
-                    var lastTapPos = Offset.Zero
-                    val maxDistPx = 56.dp.toPx()
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        val up = waitForUpOrCancellation(pass = PointerEventPass.Initial)
-                        if (up != null) {
-                            val now = System.currentTimeMillis()
-                            val dist = (up.position - lastTapPos).getDistance()
-                            if (now - lastTapMs <= 340L && dist <= maxDistPx) {
-                                dismissNoteFocus()
-                                lastTapMs = 0L
-                            } else {
-                                lastTapMs = now
-                                lastTapPos = up.position
-                            }
-                        }
-                    }
-                }
         ) {
             val isWide = maxWidth > maxHeight || maxWidth >= 600.dp
             if (isWide) {
@@ -218,29 +197,13 @@ internal object FeedComponent : ScaffoldComponent() {
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        AnimatedVisibility(
-                            visible = !isNoteFocused,
-                            enter = fadeIn(tween(150)) + expandVertically(tween(170)),
-                            exit = fadeOut(tween(110)) + shrinkVertically(tween(140)),
-                        ) {
-                            EditorialHeader(dateHeader, weatherBrief, wallInk, wallEyebrow, ruleColor, compactBelow = true)
-                        }
-                        QuickNoteCard(
-                            value = scratchNote,
-                            isFocused = isNoteFocused,
-                            minHeightDp = if (isNoteFocused) 200 else 104,
-                            maxHeightDp = if (isNoteFocused) 300 else 160,
-                            eyebrowColor = wallEyebrow,
+                        EditorialHeader(dateHeader, weatherBrief, wallInk, wallEyebrow, ruleColor, compactBelow = true)
+                        ScribeLauncherCard(
                             inkColor = cardInk,
                             metaColor = cardMeta,
                             paperAlpha = paperAlpha,
                             paperColor = paperSurface,
-                            onFocusChanged = { isNoteFocused = it },
-                            onDone = dismissNoteFocus,
-                            onValueChange = {
-                                scratchNote = it
-                                prefs.edit().putString("scratch_note", it).apply()
-                            },
+                            context = context,
                         )
                     }
                     Column(
@@ -258,39 +221,79 @@ internal object FeedComponent : ScaffoldComponent() {
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 24.dp, vertical = if (isNoteFocused) 16.dp else 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                        .padding(horizontal = 24.dp, vertical = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    AnimatedVisibility(
-                        visible = !isNoteFocused,
-                        enter = fadeIn(tween(150)) + expandVertically(tween(180)),
-                        exit = fadeOut(tween(110)) + shrinkVertically(tween(150)),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                            EditorialHeader(dateHeader, weatherBrief, wallInk, wallEyebrow, ruleColor, compactBelow = false)
-                            EditorialWeatherCard(forecasts, cardInk, cardMeta, ruleColor, paperAlpha, paperSurface, context)
-                            TodayCalendarCard(todayEvents, blue, wallEyebrow, cardInk, cardMeta, paperAlpha, paperSurface, context)
-                        }
-                    }
-                    QuickNoteCard(
-                        value = scratchNote,
-                        isFocused = isNoteFocused,
-                        minHeightDp = if (isNoteFocused) 260 else 96,
-                        maxHeightDp = if (isNoteFocused) 420 else 180,
-                        eyebrowColor = wallEyebrow,
+                    EditorialHeader(dateHeader, weatherBrief, wallInk, wallEyebrow, ruleColor, compactBelow = false)
+                    EditorialWeatherCard(forecasts, cardInk, cardMeta, ruleColor, paperAlpha, paperSurface, context)
+                    TodayCalendarCard(todayEvents, blue, wallEyebrow, cardInk, cardMeta, paperAlpha, paperSurface, context)
+                    ScribeLauncherCard(
                         inkColor = cardInk,
                         metaColor = cardMeta,
                         paperAlpha = paperAlpha,
                         paperColor = paperSurface,
-                        onFocusChanged = { isNoteFocused = it },
-                        onDone = dismissNoteFocus,
-                        onValueChange = {
-                            scratchNote = it
-                            prefs.edit().putString("scratch_note", it).apply()
-                        },
+                        context = context,
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun ScribeLauncherCard(
+        inkColor: Color,
+        metaColor: Color,
+        paperAlpha: Float,
+        paperColor: Color,
+        context: Context,
+    ) {
+        LauncherCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    val launch = context.packageManager.getLaunchIntentForPackage("com.th0rgal.orbvoice")
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(launch)
+                    }
+                },
+            color = paperColor,
+            backgroundOpacity = paperAlpha,
+            shape = RoundedCornerShape(20.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = "SCRIBE",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = OrbMonoFontFamily,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        letterSpacing = 1.1.sp,
+                        color = metaColor,
+                    )
+                    Text(
+                        text = "Voice notes & transcripts",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = inkColor,
+                    )
+                }
+                Text(
+                    text = "↗",
+                    fontSize = 18.sp,
+                    color = metaColor,
+                )
             }
         }
     }

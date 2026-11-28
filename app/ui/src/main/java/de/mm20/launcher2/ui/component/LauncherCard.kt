@@ -56,19 +56,10 @@ fun LauncherCard(
     } else {
         null
     }
-    val wallpaperHazeState = LocalWallpaperHazeState.current
-    val frostedModifier = if (wallpaperHazeState != null && backgroundOpacity in 0.05f..0.95f) {
-        modifier
-            .clip(shape)
-            .hazeEffect(state = wallpaperHazeState) {
-                blurRadius = 22.dp
-                noiseFactor = 0.02f
-            }
-    } else {
-        modifier
-    }
+    // Rely on SurfaceFlinger's hardware WallpaperBlur instead of per-card Compose Haze
+    // RenderNode blur passes, keeping horizontal launcher swipes locked at 120-165fps.
     Surface(
-        modifier = frostedModifier,
+        modifier = modifier,
         shape = shape,
         content = content,
         contentColor = MaterialTheme.colorScheme.onSurface,
