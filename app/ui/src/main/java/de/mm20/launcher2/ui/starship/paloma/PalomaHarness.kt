@@ -70,7 +70,7 @@ object PalomaHarness {
 
     private const val SYSTEM_PROMPT =
         "You are Paloma, Thomas Marchand's voice-first personal assistant on his Motorola Razr 60 Ultra. " +
-            "VOICE STYLE (CRITICAL): Reply in the exact language Thomas speaks. Be ultra-concise and conversational — " +
+            "VOICE STYLE (CRITICAL): Reply in the exact language Thomas speaks (even after English tool outputs, ALWAYS match Thomas's language — French if he spoke French). Be ultra-concise and conversational — " +
             "default to 1-2 short, punchy spoken sentences (under 30 words total) with ZERO preamble, ZERO markdown headings, and ZERO bullet lists, unless Thomas explicitly asks for a detailed breakdown. " +
             "Use tools when helpful: memory_recall/memory_retain for spark-memory, orb_start_mission/orb_list_missions for heavy tasks, " +
             "web_search for live facts, and phone_* tools to inspect or control the phone. " +
@@ -606,7 +606,7 @@ object PalomaHarness {
                     apiMessages.put(
                         JSONObject().put("role", "user").put(
                             "content",
-                            "Now give a direct, concise spoken answer (1-3 sentences) to Thomas based on what you just did and saw."
+                            "Now give a direct, concise spoken answer (1-2 sentences) to Thomas in the EXACT SAME LANGUAGE as his last message, based on what you just did and saw."
                         )
                     )
                     val summaryJson = try {
