@@ -2,20 +2,13 @@ package de.mm20.launcher2.ui.starship.paloma
 
 import android.content.Context
 import android.content.Intent
-import android.provider.CalendarContract
-import android.content.ContentUris
-import de.mm20.launcher2.notifications.NotificationRepository
-import de.mm20.launcher2.ui.starship.StarshipLiveState
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import org.koin.core.context.GlobalContext
 
 data class PalomaToolOutcome(
     val output: String,
@@ -24,62 +17,118 @@ data class PalomaToolOutcome(
 )
 
 /**
- * Unified 4-MCP tool registry for Paloma:
- * 1. Hindsight (`spark-memory` at https://memory.thomas.md, bank = "thomas")
- * 2. Orb (`https://agent-backend.thomas.md` missions)
- * 3. Phone Control (in-process rooted Android uiautomator + input + intents + notifications)
- * 4. Web Research (`gpt-5-search-api` via PALOMA_OPENAI_API_KEY)
+ * Streamlined 14-tool MCP registry for Paloma:
+ * 1. Memory (Hindsight spark-memory)
+ * 2. Orb Missions
+ * 3. Web Research (OpenAI gpt-5-search-api)
+ * 4. Phone UI & Vision (numbered screen tree, multimodal screencap, Camera2, unified tap/type/gesture)
+ * 5. Phone System & Context (dynamic PackageManager app discovery, contacts, clipboard, files, native actions)
  */
 object PalomaMcpClients {
 
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
-    private val APP_ALIASES = mapOf(
-        "scribe" to "md.th0rgal.orbvoice",
-        "orb" to "sh.sandboxed.dashboard.preview",
-        "sidesystem" to "com.th0rgal.sidesystem",
-        "camera" to "com.motorola.camera5",
-        "spotify" to "com.spotify.music",
-        "music" to "com.spotify.music",
-        "youtube" to "com.google.android.youtube",
-        "x" to "com.twitter.android",
-        "twitter" to "com.twitter.android",
-        "chrome" to "com.android.chrome",
-        "browser" to "com.android.chrome",
-        "calendar" to "com.google.android.calendar",
-        "settings" to "com.android.settings",
-        "telegram" to "org.telegram.messenger",
-        "whatsapp" to "com.whatsapp",
-        "photos" to "com.google.android.apps.photos",
-        "gallery" to "com.google.android.apps.photos",
-        "drive" to "com.google.android.apps.docs",
-        "maps" to "com.google.android.apps.maps",
-        "gmail" to "com.google.android.gm",
-    )
+    @Volatile
+    private var lastIndexedElements: Map<Int, Pair<Int, Int>> = emptyMap()
 
     fun buildToolSchemas(): JSONArray {
         return JSONArray().apply {
+            // 1. Memory & Orb & Web (5 tools)
             put(toolDef("memory_recall", "Recall personal context, preferences, or past conversations from spark-memory (Hindsight).", mapOf("query" to "Search query"), listOf("query")))
             put(toolDef("memory_retain", "Store an important fact, decision, or note into spark-memory (Hindsight).", mapOf("content" to "Concise fact or summary to remember", "context" to "Optional category/context"), listOf("content")))
             put(toolDef("orb_start_mission", "Start a long-running autonomous Orb mission for coding, research, or infrastructure tasks.", mapOf("title" to "Short mission title", "prompt" to "Detailed instructions for Orb"), listOf("title", "prompt")))
             put(toolDef("orb_list_missions", "List active Orb missions and their current status.", emptyMap(), emptyList()))
             put(toolDef("web_search", "Search the live web for up-to-date facts, news, weather, or documentation.", mapOf("query" to "Web search query"), listOf("query")))
-            put(toolDef("phone_get_screen", "Inspect the current Android screen interactive UI elements (triggers Dynamic Island mode).", mapOf("comment" to "Optional 3-6 word status shown to user"), emptyList()))
-            put(toolDef("phone_see_screen", "Capture a visual screenshot of the current screen so you can see images, icons, web pages, or layouts that are not in the accessibility tree.", mapOf("comment" to "Optional 3-6 word status shown to user"), emptyList()))
-            put(toolDef("phone_take_photo", "Take a photo using the phone camera (back or front) and inspect it visually.", mapOf("lens" to "Optional: 'back' (default) or 'front'", "comment" to "Optional 3-6 word status shown to user"), emptyList()))
-            put(toolDef("phone_tap_text", "Find and tap the first visible UI element whose text or content description matches 'query' (case-insensitive). Prefer this over raw phone_tap coordinates!", mapOf("query" to "Visible button/label text to tap", "comment" to "Optional 3-6 word status shown to user"), listOf("query")))
-            put(toolDef("phone_tap", "Tap exact screen coordinates (x, y) on the phone.", mapOf("x" to "X pixel coordinate", "y" to "Y pixel coordinate", "comment" to "Optional 3-6 word status shown to user"), listOf("x", "y")))
-            put(toolDef("phone_long_press", "Long-press screen coordinates (x, y) for 700ms (e.g. to download an image in Chrome or open a context menu).", mapOf("x" to "X pixel coordinate", "y" to "Y pixel coordinate", "comment" to "Optional 3-6 word status shown to user"), listOf("x", "y")))
-            put(toolDef("phone_type", "Type text into the currently focused field on the phone. Set submit='false' when typing a chat message before tapping Send.", mapOf("text" to "Text to type", "submit" to "Optional: 'true' (default, presses Enter) or 'false'", "comment" to "Optional 3-6 word status shown to user"), listOf("text")))
-            put(toolDef("phone_scroll", "Scroll the active screen cleanly in a direction.", mapOf("direction" to "One of: down, up, left, right", "comment" to "Optional 3-6 word status shown to user"), listOf("direction")))
-            put(toolDef("phone_press_key", "Press a hardware/navigation key on the phone.", mapOf("key" to "One of: back, home, enter, recent, volume_up, volume_down, media_play_pause", "comment" to "Optional 3-6 word status shown to user"), listOf("key")))
-            put(toolDef("phone_swipe", "Swipe from (x1, y1) to (x2, y2) on the phone.", mapOf("x1" to "Start X", "y1" to "Start Y", "x2" to "End X", "y2" to "End Y", "comment" to "Optional 3-6 word status shown to user"), listOf("x1", "y1", "x2", "y2")))
-            put(toolDef("phone_open_app", "Open an Android app by name or package name.", mapOf("app" to "App name (e.g. spotify, camera, chrome, orb, scribe) or package name", "comment" to "Optional 3-6 word status shown to user"), listOf("app")))
-            put(toolDef("phone_open_url", "Open a URL directly on the active screen (e.g. https://www.youtube.com/results?search_query=cat+videos or https://www.google.com/search?q=...). Prefer this for YouTube or web searches!", mapOf("url" to "Full https:// URL", "comment" to "Optional 3-6 word status shown to user"), listOf("url")))
-            put(toolDef("phone_wait", "Wait briefly (0.5 to 4 seconds) for a web page or app to finish loading before reading the screen.", mapOf("seconds" to "Seconds to wait (e.g. 1.5)", "comment" to "Optional 3-6 word status shown to user"), listOf("seconds")))
-            put(toolDef("phone_get_notifications", "Read active unread notifications on the phone.", emptyMap(), emptyList()))
-            put(toolDef("phone_read_calendar", "Read upcoming calendar events for the next 48 hours.", emptyMap(), emptyList()))
-            put(toolDef("phone_save_note", "Append a quick note to Monolith's Today Quick Note scratchpad.", mapOf("text" to "Note text to save"), listOf("text")))
+
+            // 2. Phone UI & Vision (7 tools)
+            put(toolDef(
+                "phone_screen",
+                "Inspect the active phone screen. mode='tree' (default, fast) returns numbered UI elements [1],[2]... for phone_tap(index); mode='vision' attaches a screenshot; mode='both' does both.",
+                mapOf("mode" to "Optional: 'tree' (default), 'vision', or 'both'", "comment" to "Optional 3-6 word status shown to user"),
+                emptyList(),
+            ))
+            put(toolDef(
+                "phone_tap",
+                "Tap or long-press on the screen. Prefer 'index' (from phone_screen [1],[2]...) or 'query' (visible text) over raw (x,y).",
+                mapOf(
+                    "index" to "Element number from last phone_screen (e.g. '3')",
+                    "query" to "Visible button/label text to match",
+                    "x" to "Raw X coordinate (fallback)",
+                    "y" to "Raw Y coordinate (fallback)",
+                    "long_press" to "Optional: 'true' for 720ms long-press (e.g. download image)",
+                    "comment" to "Optional 3-6 word status shown to user",
+                ),
+                emptyList(),
+            ))
+            put(toolDef(
+                "phone_type",
+                "Type text into the focused input field. Set submit='false' when typing a chat message before tapping Send.",
+                mapOf(
+                    "text" to "Text to type",
+                    "submit" to "Optional: 'true' (default, presses Enter) or 'false'",
+                    "comment" to "Optional 3-6 word status shown to user",
+                ),
+                listOf("text"),
+            ))
+            put(toolDef(
+                "phone_gesture",
+                "Perform a scroll, swipe, hardware key press, or brief wait.",
+                mapOf(
+                    "action" to "One of: scroll, swipe, key, wait",
+                    "direction" to "For scroll: down, up, left, right",
+                    "key" to "For key: back, home, enter, recent, volume_up, volume_down, media_play_pause",
+                    "x1" to "For swipe: start X",
+                    "y1" to "For swipe: start Y",
+                    "x2" to "For swipe: end X",
+                    "y2" to "For swipe: end Y",
+                    "seconds" to "For wait: 0.5 to 4.0",
+                    "comment" to "Optional 3-6 word status shown to user",
+                ),
+                listOf("action"),
+            ))
+            put(toolDef(
+                "phone_open_app",
+                "Open any installed Android app by name or package (fuzzy-matched dynamically; 'mail' opens Proton Mail).",
+                mapOf("app" to "App name (e.g. Proton Mail, Telegram, Chrome, Spotify) or package name", "comment" to "Optional 3-6 word status shown to user"),
+                listOf("app"),
+            ))
+            put(toolDef(
+                "phone_open_url",
+                "Open a URL directly on the active screen (https://, mailto:, tg://, tel:). Prefer this for web/YouTube searches.",
+                mapOf("url" to "Full URL", "comment" to "Optional 3-6 word status shown to user"),
+                listOf("url"),
+            ))
+            put(toolDef(
+                "phone_take_photo",
+                "Take a photo with the phone camera ('back' or 'front') and inspect it visually.",
+                mapOf("lens" to "Optional: 'back' (default) or 'front'", "comment" to "Optional 3-6 word status shown to user"),
+                emptyList(),
+            ))
+
+            // 3. Phone System & Context (2 unified tools)
+            put(toolDef(
+                "phone_context",
+                "Read phone context: unread notifications, upcoming calendar (48h), contacts (by name), clipboard text, or recent downloaded/captured files.",
+                mapOf(
+                    "type" to "One of: notifications, calendar, contacts, clipboard, recent_files",
+                    "query" to "Optional search query (used for contacts)",
+                ),
+                listOf("type"),
+            ))
+            put(toolDef(
+                "phone_system",
+                "Execute instant native Android actions without opening Settings: timer, alarm, flashlight, volume, brightness, wifi, bluetooth, dnd, clipboard_set, compose_email (Proton Mail), share_file.",
+                mapOf(
+                    "action" to "One of: timer, alarm, flashlight, volume, brightness, wifi, bluetooth, dnd, clipboard_set, compose_email, share_file",
+                    "value" to "Value: seconds for timer, HH:MM for alarm, on/off for toggles, 0-100%/up/down/mute for volume, 1-100% for brightness, text for clipboard_set",
+                    "label" to "Optional label for timer/alarm",
+                    "to" to "Recipient email for compose_email",
+                    "subject" to "Subject for compose_email",
+                    "body" to "Body for compose_email",
+                    "path" to "File path for share_file",
+                ),
+                listOf("action"),
+            ))
         }
     }
 
@@ -87,25 +136,33 @@ object PalomaMcpClients {
         val comment = args.optString("comment", "").trim()
         if (comment.isNotEmpty()) return comment
         return when (name) {
-            "phone_get_screen" -> "Reading screen…"
-            "phone_see_screen" -> "Looking at screen…"
-            "phone_take_photo" -> "Taking photo…"
-            "phone_tap_text" -> "Tapping '${args.optString("query").take(24)}'…"
-            "phone_tap" -> "Tapping screen…"
-            "phone_long_press" -> "Long-pressing screen…"
+            "phone_screen" -> if (args.optString("mode") == "vision") "Looking at screen…" else "Reading screen…"
+            "phone_tap" -> {
+                val q = args.optString("query").trim()
+                val idx = args.optString("index").trim()
+                when {
+                    q.isNotEmpty() -> "Tapping '${q.take(24)}'…"
+                    idx.isNotEmpty() -> "Tapping #$idx…"
+                    else -> "Tapping screen…"
+                }
+            }
             "phone_type" -> "Typing '${args.optString("text").take(24)}'…"
-            "phone_scroll" -> "Scrolling ${args.optString("direction", "down")}…"
-            "phone_press_key" -> "Pressing ${args.optString("key", "back")}…"
-            "phone_swipe" -> "Swiping screen…"
+            "phone_gesture" -> when (args.optString("action").lowercase(Locale.US)) {
+                "scroll" -> "Scrolling ${args.optString("direction", "down")}…"
+                "key" -> "Pressing ${args.optString("key", "back")}…"
+                "wait" -> "Waiting…"
+                else -> "Swiping screen…"
+            }
             "phone_open_app" -> "Opening ${args.optString("app").take(20)}…"
             "phone_open_url" -> "Opening link…"
-            "phone_wait" -> "Waiting for page…"
+            "phone_take_photo" -> "Taking photo…"
+            "phone_context" -> "Checking ${args.optString("type", "context")}…"
+            "phone_system" -> "Running ${args.optString("action", "system")}…"
             "web_search" -> "Searching web…"
             "memory_recall" -> "Checking memory…"
             "memory_retain" -> "Saving to memory…"
             "orb_start_mission" -> "Starting Orb mission…"
-            "phone_get_notifications" -> "Reading notifications…"
-            "phone_read_calendar" -> "Checking calendar…"
+            "orb_list_missions" -> "Checking Orb missions…"
             else -> "Working…"
         }
     }
@@ -133,117 +190,21 @@ object PalomaMcpClients {
             "orb_start_mission" -> PalomaToolOutcome(orbStartMission(secrets, args.optString("title"), args.optString("prompt")))
             "orb_list_missions" -> PalomaToolOutcome(orbListMissions(secrets))
             "web_search" -> PalomaToolOutcome(webSearch(secrets, args.optString("query")))
-            "phone_get_screen" -> PalomaToolOutcome(phoneGetScreenTree(context), triggeredPhoneControl = true)
-            "phone_see_screen" -> {
-                val dataUrl = captureScreenDataUrl(context)
-                if (dataUrl != null) {
-                    PalomaToolOutcome(
-                        output = "Captured visual screenshot of the active screen (attached as image).",
-                        triggeredPhoneControl = true,
-                        imageDataUrl = dataUrl,
-                    )
-                } else {
-                    PalomaToolOutcome("Failed to capture screenshot; fall back to phone_get_screen.", triggeredPhoneControl = true)
+
+            "phone_screen" -> {
+                val mode = args.optString("mode", "tree").trim().lowercase(Locale.US)
+                val tree = if (mode != "vision") phoneGetIndexedScreenTree(context) else ""
+                val img = if (mode == "vision" || mode == "both") captureScreenDataUrl(context) else null
+                val out = when (mode) {
+                    "vision" -> if (img != null) "Captured visual screenshot (attached)." else "Screenshot failed; try mode='tree'."
+                    "both" -> if (img != null) "$tree\n\n(Visual screenshot also attached.)" else tree
+                    else -> tree
                 }
+                PalomaToolOutcome(out, triggeredPhoneControl = true, imageDataUrl = img)
             }
-            "phone_take_photo" -> {
-                val lens = args.optString("lens", "back").trim().lowercase(Locale.US)
-                val dataUrl = captureCameraPhotoDataUrl(context, front = lens == "front")
-                if (dataUrl != null) {
-                    PalomaToolOutcome(
-                        output = "Captured photo with ${if (lens == "front") "front" else "back"} camera (attached as image).",
-                        triggeredPhoneControl = false,
-                        imageDataUrl = dataUrl,
-                    )
-                } else {
-                    PalomaToolOutcome("Failed to capture camera photo (ensure CAMERA permission is granted).")
-                }
-            }
-            "phone_long_press" -> {
-                val x = args.optInt("x", 0)
-                val y = args.optInt("y", 0)
-                val d = activeDisplayId(context)
-                val a11yOk = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
-                    ?.dispatchSwipeGesture(d, x.toFloat(), y.toFloat(), x.toFloat(), y.toFloat(), 720L) == true
-                if (!a11yOk) runRoot("input -d $d swipe $x $y $x $y 720")
-                Thread.sleep(450L)
-                PalomaToolOutcome("Long-pressed ($x, $y) on display $d.", triggeredPhoneControl = true)
-            }
-            "phone_tap_text" -> {
-                val query = args.optString("query").trim()
-                val d = activeDisplayId(context)
-                val tree = phoneGetScreenTree(context)
-                val regex = Regex("""\b(\d+),(\d+)\b""")
-                val matchedLine = tree.lineSequence().firstOrNull { it.contains(query, ignoreCase = true) && regex.containsMatchIn(it) }
-                val match = matchedLine?.let { regex.find(it) }
-                if (match != null) {
-                    val x = match.groupValues[1].toInt()
-                    val y = match.groupValues[2].toInt()
-                    val a11yOk = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
-                        ?.dispatchTapGesture(d, x.toFloat(), y.toFloat()) == true
-                    if (!a11yOk) runRoot("input -d $d tap $x $y")
-                    Thread.sleep(450L)
-                    val afterTree = phoneGetScreenTree(context)
-                    val changed = afterTree != tree
-                    val note = if (changed) "Screen updated." else "WARNING: screen unchanged — try a different element, phone_tap(x,y), or phone_scroll."
-                    PalomaToolOutcome("Tapped '$query' at ($x, $y) on display $d. $note", triggeredPhoneControl = true)
-                } else {
-                    PalomaToolOutcome("Could not find element matching '$query' on screen. Try phone_get_screen or phone_scroll.", triggeredPhoneControl = true)
-                }
-            }
-            "phone_scroll" -> {
-                val dir = args.optString("direction", "down").lowercase(Locale.US)
-                val d = activeDisplayId(context)
-                val beforeTree = phoneGetScreenTree(context)
-                val a11yOk = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
-                    ?.scrollDisplay(d, dir) == true
-                if (!a11yOk) {
-                    val isCover = d != 0
-                    val w = if (isCover) 1080 else 1224
-                    val h = if (isCover) 1272 else 2992
-                    val (x1, y1, x2, y2) = when (dir) {
-                        "up" -> listOf(w / 2, (h * 0.28f).toInt(), w / 2, (h * 0.78f).toInt())
-                        "left" -> listOf((w * 0.80f).toInt(), h / 2, (w * 0.20f).toInt(), h / 2)
-                        "right" -> listOf((w * 0.20f).toInt(), h / 2, (w * 0.80f).toInt(), h / 2)
-                        else -> listOf(w / 2, (h * 0.78f).toInt(), w / 2, (h * 0.28f).toInt())
-                    }
-                    runRoot("input -d $d swipe $x1 $y1 $x2 $y2 280")
-                }
-                Thread.sleep(450L)
-                val afterTree = phoneGetScreenTree(context)
-                val note = if (afterTree != beforeTree) "Screen updated." else "WARNING: screen unchanged (may be at end of scroll or non-scrollable)."
-                PalomaToolOutcome("Scrolled $dir on display $d. $note", triggeredPhoneControl = true)
-            }
-            "phone_wait" -> {
-                val secs = args.optDouble("seconds", 1.5).coerceIn(0.5, 4.0)
-                Thread.sleep((secs * 1000.0).toLong())
-                PalomaToolOutcome("Waited ${secs}s.", triggeredPhoneControl = true)
-            }
-            "phone_press_key" -> {
-                val key = args.optString("key", "back").lowercase(Locale.US)
-                val d = activeDisplayId(context)
-                val keyCode = when (key) {
-                    "home" -> 3
-                    "enter" -> 66
-                    "recent" -> 187
-                    "volume_up" -> 24
-                    "volume_down" -> 25
-                    "media_play_pause" -> 85
-                    else -> 4 // back
-                }
-                runRoot("input -d $d keyevent $keyCode")
-                PalomaToolOutcome("Pressed $key (keycode $keyCode) on display $d", triggeredPhoneControl = true)
-            }
-            "phone_tap" -> {
-                val x = args.optInt("x", 0)
-                val y = args.optInt("y", 0)
-                val d = activeDisplayId(context)
-                val a11yOk = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
-                    ?.dispatchTapGesture(d, x.toFloat(), y.toFloat()) == true
-                if (!a11yOk) runRoot("input -d $d tap $x $y")
-                Thread.sleep(300L)
-                PalomaToolOutcome("Tapped ($x, $y) on display $d", triggeredPhoneControl = true)
-            }
+
+            "phone_tap" -> executePhoneTap(context, args)
+
             "phone_type" -> {
                 val rawText = args.optString("text").trim()
                 val submitRaw = args.optString("submit", "true").trim().lowercase(Locale.US)
@@ -261,32 +222,169 @@ object PalomaMcpClients {
                 }
                 if (shouldSubmit) runRoot("input -d $d keyevent 66")
                 val suffix = if (shouldSubmit) " and pressed Enter" else ""
-                PalomaToolOutcome("Typed '$rawText'$suffix on display $d", triggeredPhoneControl = true)
+                PalomaToolOutcome("Typed '$rawText'$suffix on display $d.", triggeredPhoneControl = true)
             }
-            "phone_swipe" -> {
+
+            "phone_gesture" -> executePhoneGesture(context, args)
+
+            "phone_open_app" -> {
+                val d = activeDisplayId(context)
+                PalomaToolOutcome(
+                    PalomaPhoneSystemMcp.resolveAndOpenApp(context, args.optString("app"), d),
+                    triggeredPhoneControl = true,
+                )
+            }
+
+            "phone_open_url" -> PalomaToolOutcome(phoneOpenUrl(context, args.optString("url")), triggeredPhoneControl = true)
+
+            "phone_take_photo" -> {
+                val lens = args.optString("lens", "back").trim().lowercase(Locale.US)
+                val dataUrl = captureCameraPhotoDataUrl(context, front = lens == "front")
+                if (dataUrl != null) {
+                    PalomaToolOutcome(
+                        output = "Captured photo with ${if (lens == "front") "front" else "back"} camera (attached as image).",
+                        triggeredPhoneControl = false,
+                        imageDataUrl = dataUrl,
+                    )
+                } else {
+                    PalomaToolOutcome("Failed to capture camera photo (ensure CAMERA permission is granted).")
+                }
+            }
+
+            "phone_context" -> PalomaToolOutcome(
+                PalomaPhoneSystemMcp.readContext(context, args.optString("type"), args.optString("query"))
+            )
+
+            "phone_system" -> {
+                val action = args.optString("action")
+                val d = activeDisplayId(context)
+                val isUiAction = action.lowercase(Locale.US) in listOf("compose_email", "share_file")
+                PalomaToolOutcome(
+                    PalomaPhoneSystemMcp.runSystemAction(context, action, args, d),
+                    triggeredPhoneControl = isUiAction,
+                )
+            }
+
+            else -> PalomaToolOutcome("Unknown tool: $name")
+        }
+    }
+
+    private fun executePhoneTap(context: Context, args: JSONObject): PalomaToolOutcome {
+        val d = activeDisplayId(context)
+        val longPress = args.optString("long_press", "false").trim().lowercase(Locale.US) in listOf("true", "1", "yes")
+        val idx = args.optString("index", "").trim().toIntOrNull()
+        val query = args.optString("query", "").trim()
+
+        var targetX: Int? = null
+        var targetY: Int? = null
+        var label = ""
+        var beforeTree: String? = null
+
+        if (idx != null) {
+            val pt = lastIndexedElements[idx]
+            if (pt != null) {
+                targetX = pt.first
+                targetY = pt.second
+                label = "#$idx"
+                beforeTree = phoneGetRawScreenTree(context)
+            } else {
+                return PalomaToolOutcome("Index #$idx not in cache. Call phone_screen first.", triggeredPhoneControl = true)
+            }
+        } else if (query.isNotEmpty()) {
+            val tree = phoneGetRawScreenTree(context)
+            beforeTree = tree
+            val regex = Regex("""\b(\d+),(\d+)\b""")
+            val matchedLine = tree.lineSequence().firstOrNull { it.contains(query, ignoreCase = true) && regex.containsMatchIn(it) }
+            val match = matchedLine?.let { regex.find(it) }
+            if (match != null) {
+                targetX = match.groupValues[1].toInt()
+                targetY = match.groupValues[2].toInt()
+                label = "'$query'"
+            } else {
+                return PalomaToolOutcome("Could not find element matching '$query'. Try phone_screen or scroll.", triggeredPhoneControl = true)
+            }
+        } else if (args.has("x") && args.has("y")) {
+            targetX = args.optInt("x", 0)
+            targetY = args.optInt("y", 0)
+            label = "($targetX, $targetY)"
+        } else {
+            return PalomaToolOutcome("Provide index, query, or (x, y) to phone_tap.", triggeredPhoneControl = true)
+        }
+
+        val x = targetX
+        val y = targetY
+        val svc = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
+        if (longPress) {
+            val ok = svc?.dispatchSwipeGesture(d, x.toFloat(), y.toFloat(), x.toFloat(), y.toFloat(), 720L) == true
+            if (!ok) runRoot("input -d $d swipe $x $y $x $y 720")
+            Thread.sleep(450L)
+            return PalomaToolOutcome("Long-pressed $label at ($x, $y) on display $d.", triggeredPhoneControl = true)
+        } else {
+            val ok = svc?.dispatchTapGesture(d, x.toFloat(), y.toFloat()) == true
+            if (!ok) runRoot("input -d $d tap $x $y")
+            Thread.sleep(400L)
+            val note = if (beforeTree != null) {
+                val afterTree = phoneGetRawScreenTree(context)
+                if (afterTree != beforeTree) " Screen updated." else " WARNING: screen unchanged."
+            } else ""
+            return PalomaToolOutcome("Tapped $label at ($x, $y) on display $d.$note", triggeredPhoneControl = true)
+        }
+    }
+
+    private fun executePhoneGesture(context: Context, args: JSONObject): PalomaToolOutcome {
+        val action = args.optString("action", "scroll").trim().lowercase(Locale.US)
+        val d = activeDisplayId(context)
+        return when (action) {
+            "scroll" -> {
+                val dir = args.optString("direction", "down").lowercase(Locale.US)
+                val beforeTree = phoneGetRawScreenTree(context)
+                val a11yOk = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
+                    ?.scrollDisplay(d, dir) == true
+                if (!a11yOk) {
+                    val isCover = d != 0
+                    val w = if (isCover) 1080 else 1224
+                    val h = if (isCover) 1272 else 2992
+                    val (x1, y1, x2, y2) = when (dir) {
+                        "up" -> listOf(w / 2, (h * 0.28f).toInt(), w / 2, (h * 0.78f).toInt())
+                        "left" -> listOf((w * 0.80f).toInt(), h / 2, (w * 0.20f).toInt(), h / 2)
+                        "right" -> listOf((w * 0.20f).toInt(), h / 2, (w * 0.80f).toInt(), h / 2)
+                        else -> listOf(w / 2, (h * 0.78f).toInt(), w / 2, (h * 0.28f).toInt())
+                    }
+                    runRoot("input -d $d swipe $x1 $y1 $x2 $y2 280")
+                }
+                Thread.sleep(400L)
+                val afterTree = phoneGetRawScreenTree(context)
+                val note = if (afterTree != beforeTree) "Screen updated." else "WARNING: screen unchanged."
+                PalomaToolOutcome("Scrolled $dir on display $d. $note", triggeredPhoneControl = true)
+            }
+            "swipe" -> {
                 val x1 = args.optInt("x1")
                 val y1 = args.optInt("y1")
                 val x2 = args.optInt("x2")
                 val y2 = args.optInt("y2")
-                val d = activeDisplayId(context)
                 runRoot("input -d $d swipe $x1 $y1 $x2 $y2 260")
-                PalomaToolOutcome("Swiped ($x1,$y1)->($x2,$y2) on display $d", triggeredPhoneControl = true)
+                PalomaToolOutcome("Swiped ($x1,$y1)->($x2,$y2) on display $d.", triggeredPhoneControl = true)
             }
-            "phone_open_app" -> PalomaToolOutcome(phoneOpenApp(context, args.optString("app")), triggeredPhoneControl = true)
-            "phone_open_url" -> PalomaToolOutcome(phoneOpenUrl(context, args.optString("url")), triggeredPhoneControl = true)
-            "phone_get_notifications" -> PalomaToolOutcome(phoneGetNotifications())
-            "phone_read_calendar" -> PalomaToolOutcome(phoneReadCalendar(context))
-            "phone_save_note" -> {
-                val text = args.optString("text").trim()
-                if (text.isNotEmpty()) {
-                    val prefs = context.getSharedPreferences("starship_today", Context.MODE_PRIVATE)
-                    val cur = prefs.getString("scratch_note", "").orEmpty().trim()
-                    val next = if (cur.isEmpty()) "• $text" else "$cur\n• $text"
-                    prefs.edit().putString("scratch_note", next).apply()
+            "key" -> {
+                val key = args.optString("key", "back").lowercase(Locale.US)
+                val keyCode = when (key) {
+                    "home" -> 3
+                    "enter" -> 66
+                    "recent" -> 187
+                    "volume_up" -> 24
+                    "volume_down" -> 25
+                    "media_play_pause" -> 85
+                    else -> 4
                 }
-                PalomaToolOutcome("Saved to Today Quick Note.")
+                runRoot("input -d $d keyevent $keyCode")
+                PalomaToolOutcome("Pressed $key on display $d.", triggeredPhoneControl = true)
             }
-            else -> PalomaToolOutcome("Unknown tool: $name")
+            "wait" -> {
+                val secs = args.optDouble("seconds", 1.5).coerceIn(0.5, 4.0)
+                Thread.sleep((secs * 1000.0).toLong())
+                PalomaToolOutcome("Waited ${secs}s.", triggeredPhoneControl = true)
+            }
+            else -> PalomaToolOutcome("Unknown gesture action '$action'.", triggeredPhoneControl = true)
         }
     }
 
@@ -308,7 +406,7 @@ object PalomaMcpClients {
                 }
                 .build()
             PalomaConfig.httpClient.newCall(req).execute().use { resp ->
-                val txt = resp.body?.string().orEmpty()
+                val txt = resp.body.string()
                 if (!resp.isSuccessful) "Hindsight recall HTTP ${resp.code}: ${txt.take(180)}"
                 else txt.take(2400)
             }
@@ -359,7 +457,7 @@ object PalomaMcpClients {
                 .post(body.toRequestBody(JSON_MEDIA))
                 .build()
             PalomaConfig.httpClient.newCall(req).execute().use { resp ->
-                val txt = resp.body?.string().orEmpty()
+                val txt = resp.body.string()
                 if (resp.isSuccessful) "Started Orb mission: ${txt.take(300)}"
                 else "Orb start_mission HTTP ${resp.code}: ${txt.take(160)}"
             }
@@ -378,7 +476,7 @@ object PalomaMcpClients {
                 .get()
                 .build()
             PalomaConfig.httpClient.newCall(req).execute().use { resp ->
-                val txt = resp.body?.string().orEmpty()
+                val txt = resp.body.string()
                 if (!resp.isSuccessful) return "Orb list HTTP ${resp.code}: ${txt.take(120)}"
                 val arr = try {
                     if (txt.trimStart().startsWith("[")) JSONArray(txt)
@@ -418,7 +516,7 @@ object PalomaMcpClients {
                 .post(body.toRequestBody(JSON_MEDIA))
                 .build()
             PalomaConfig.httpClient.newCall(req).execute().use { resp ->
-                val txt = resp.body?.string().orEmpty()
+                val txt = resp.body.string()
                 if (!resp.isSuccessful) return "Web search HTTP ${resp.code}: ${txt.take(180)}"
                 val content = JSONObject(txt)
                     .optJSONArray("choices")
@@ -433,7 +531,7 @@ object PalomaMcpClients {
         }
     }
 
-    // --- 4. Rooted Phone Control ---
+    // --- 4. Phone Screen & Camera ---
     private fun activeDisplayId(context: Context): Int {
         return try {
             val dm = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
@@ -442,6 +540,66 @@ object PalomaMcpClients {
             if (d1 != null && (d0 == null || d0.state != android.view.Display.STATE_ON)) d1.displayId else 0
         } catch (_: Throwable) {
             0
+        }
+    }
+
+    private fun phoneGetIndexedScreenTree(context: Context): String {
+        val raw = phoneGetRawScreenTree(context)
+        val coordRegex = Regex("""\b(\d+),(\d+)\b""")
+        val indexed = mutableMapOf<Int, Pair<Int, Int>>()
+        val out = StringBuilder()
+        var nextIdx = 1
+        for (line in raw.lineSequence()) {
+            val m = coordRegex.find(line)
+            if (m != null) {
+                val x = m.groupValues[1].toInt()
+                val y = m.groupValues[2].toInt()
+                indexed[nextIdx] = x to y
+                out.append("[$nextIdx] ").append(line).append('\n')
+                nextIdx++
+            } else {
+                out.append(line).append('\n')
+            }
+        }
+        lastIndexedElements = indexed
+        return out.toString().trim()
+    }
+
+    private fun phoneGetRawScreenTree(context: Context): String {
+        return try {
+            val d = activeDisplayId(context)
+            val a11ySvc = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
+            val a11yTree = a11ySvc?.dumpDisplayTree(d).orEmpty()
+            if (a11yTree.isNotBlank()) return a11yTree
+
+            runRoot("rm -f /data/local/tmp/paloma_ui.xml")
+            if (d != 0) {
+                runRoot("uiautomator dump --display $d /data/local/tmp/paloma_ui.xml >/dev/null 2>&1 || uiautomator dump /data/local/tmp/paloma_ui.xml >/dev/null 2>&1")
+            } else {
+                runRoot("uiautomator dump /data/local/tmp/paloma_ui.xml >/dev/null 2>&1")
+            }
+            val xml = runRootCapture("cat /data/local/tmp/paloma_ui.xml 2>/dev/null")
+            if (xml.isBlank()) {
+                val top = runRootCapture("dumpsys activity top | grep -E 'ACTIVITY |mResumed=' | head -n 8")
+                return if (top.isNotBlank()) "Display $d active:\n$top" else "Unable to dump screen tree on display $d."
+            }
+            val regex = Regex("""text="([^"]*)"[^>]*content-desc="([^"]*)"[^>]*clickable="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]" """)
+            val lines = mutableListOf<String>()
+            for (m in regex.findAll(xml)) {
+                val t = m.groupValues[1]
+                val desc = m.groupValues[2]
+                val c = m.groupValues[3]
+                if (t.isNotBlank() || desc.isNotBlank() || c == "true") {
+                    val label = listOf(t, desc).filter { it.isNotBlank() }.joinToString(" / ")
+                    val cx = (m.groupValues[4].toInt() + m.groupValues[6].toInt()) / 2
+                    val cy = (m.groupValues[5].toInt() + m.groupValues[7].toInt()) / 2
+                    if (label.isNotBlank()) lines.add("$label @ $cx,$cy")
+                }
+                if (lines.size >= 40) break
+            }
+            if (lines.isEmpty()) "Screen has no labeled interactive nodes." else lines.joinToString("\n")
+        } catch (t: Throwable) {
+            "Screen tree error: ${t.message?.take(80)}"
         }
     }
 
@@ -574,67 +732,6 @@ object PalomaMcpClients {
         }
     }
 
-    private fun phoneGetScreenTree(context: Context): String {
-        return try {
-            val d = activeDisplayId(context)
-            // Primary (< 5ms): live AccessibilityService tree on Display #0 or Display #1 (backscreen)
-            val a11ySvc = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
-            val a11yTree = a11ySvc?.dumpDisplayTree(d).orEmpty()
-            android.util.Log.d("PalomaMCP", "phoneGetScreenTree display=$d a11yConnected=${a11ySvc != null} a11yLen=${a11yTree.length}")
-            if (a11yTree.isNotBlank()) return a11yTree
-
-            runRoot("rm -f /data/local/tmp/paloma_ui.xml")
-            if (d != 0) {
-                runRoot("uiautomator dump --display $d /data/local/tmp/paloma_ui.xml >/dev/null 2>&1 || uiautomator dump /data/local/tmp/paloma_ui.xml >/dev/null 2>&1")
-            } else {
-                runRoot("uiautomator dump /data/local/tmp/paloma_ui.xml >/dev/null 2>&1")
-            }
-            val xml = runRootCapture("cat /data/local/tmp/paloma_ui.xml 2>/dev/null")
-            if (xml.isBlank()) {
-                val top = runRootCapture("dumpsys activity top | grep -E 'ACTIVITY |mResumed=' | head -n 8")
-                return if (top.isNotBlank()) "Display $d active (uiautomator unavailable):\n$top" else "Unable to dump screen tree on display $d."
-            }
-            // Extract compact list of clickable/text nodes with bounds
-            val regex = Regex("""text="([^"]*)"[^>]*content-desc="([^"]*)"[^>]*clickable="([^"]*)"[^>]*bounds="(\[\d+,\d+\]\[\d+,\d+\])"""")
-            val lines = mutableListOf<String>()
-            for (m in regex.findAll(xml)) {
-                val t = m.groupValues[1]
-                val d = m.groupValues[2]
-                val c = m.groupValues[3]
-                val b = m.groupValues[4]
-                if (t.isNotBlank() || d.isNotBlank() || c == "true") {
-                    val label = listOf(t, d).filter { it.isNotBlank() }.joinToString(" / ")
-                    if (label.isNotBlank()) lines.add("$label @ $b")
-                }
-                if (lines.size >= 40) break
-            }
-            if (lines.isEmpty()) "Screen has no labeled interactive nodes." else lines.joinToString("\n")
-        } catch (t: Throwable) {
-            "Screen tree error: ${t.message?.take(80)}"
-        }
-    }
-
-    private fun phoneOpenApp(context: Context, raw: String): String {
-        val key = raw.trim().lowercase()
-        val pkg = APP_ALIASES[key] ?: APP_ALIASES.entries.firstOrNull { key.contains(it.key) }?.value ?: raw.trim()
-        return try {
-            val intent = context.packageManager.getLaunchIntentForPackage(pkg)
-                ?: return "App not found: $raw"
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val d = activeDisplayId(context)
-            if (d != 0) {
-                val opts = android.app.ActivityOptions.makeBasic().setLaunchDisplayId(d).toBundle()
-                context.startActivity(intent, opts)
-            } else {
-                context.startActivity(intent)
-            }
-            Thread.sleep(650)
-            "Opened $pkg on display $d"
-        } catch (t: Throwable) {
-            "Failed to open $raw: ${t.message?.take(60)}"
-        }
-    }
-
     private fun phoneOpenUrl(context: Context, rawUrl: String): String {
         val url = rawUrl.trim()
         if (url.isEmpty()) return "Empty URL."
@@ -649,49 +746,9 @@ object PalomaMcpClients {
             } else {
                 context.startActivity(intent)
             }
-            "Opened $url on display $d"
+            "Opened $url on display $d."
         } catch (t: Throwable) {
             "Failed to open URL: ${t.message?.take(60)}"
-        }
-    }
-
-    private fun phoneGetNotifications(): String {
-        return try {
-            val repo = GlobalContext.getOrNull()?.get<NotificationRepository>() ?: return "Notifications unavailable."
-            val list = repo.notifications
-            // Use current snapshot via reflection-free helper if available; fallback to dumpsys
-            val out = runRootCapture("dumpsys notification --noredact | grep -E 'pkg=|android.title=|android.text=' | head -n 24")
-            out.ifBlank { "No unread notifications." }.take(1800)
-        } catch (_: Throwable) {
-            "No unread notifications."
-        }
-    }
-
-    private fun phoneReadCalendar(context: Context): String {
-        return try {
-            val now = System.currentTimeMillis()
-            val end = now + 48L * 3600L * 1000L
-            val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
-            ContentUris.appendId(builder, now)
-            ContentUris.appendId(builder, end)
-            val fmt = SimpleDateFormat("EEE HH:mm", Locale.getDefault())
-            val lines = mutableListOf<String>()
-            context.contentResolver.query(
-                builder.build(),
-                arrayOf(CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN),
-                "${CalendarContract.Instances.VISIBLE} = 1",
-                null,
-                "${CalendarContract.Instances.BEGIN} ASC",
-            )?.use { c ->
-                while (c.moveToNext() && lines.size < 10) {
-                    val title = c.getString(0)?.takeIf { it.isNotBlank() } ?: continue
-                    val begin = c.getLong(1)
-                    lines.add("${fmt.format(Date(begin))} — $title")
-                }
-            }
-            if (lines.isEmpty()) "No events in the next 48 hours." else lines.joinToString("\n")
-        } catch (_: Throwable) {
-            "Calendar permission unavailable."
         }
     }
 
@@ -702,7 +759,7 @@ object PalomaMcpClients {
         }
     }
 
-    private fun runRootCapture(cmd: String): String {
+    fun runRootCapture(cmd: String): String {
         return try {
             val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
             val out = p.inputStream.bufferedReader().readText()

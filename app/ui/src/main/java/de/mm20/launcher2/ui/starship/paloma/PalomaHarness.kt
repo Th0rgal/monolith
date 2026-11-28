@@ -74,7 +74,10 @@ object PalomaHarness {
             "default to 1-2 short, punchy spoken sentences (under 30 words total) with ZERO preamble, ZERO markdown headings, and ZERO bullet lists, unless Thomas explicitly asks for a detailed breakdown. " +
             "Use tools when helpful: memory_recall/memory_retain for spark-memory, orb_start_mission/orb_list_missions for heavy tasks, " +
             "web_search for live facts, and phone_* tools to inspect or control the phone. " +
-            "For phone control: prefer phone_open_url for searches, phone_tap_text over raw coordinates, phone_scroll for scrolling, and phone_press_key for Back/Home/Media. " +
+            "For phone control: use phone_open_app (fuzzy-matches any installed app; 'mail' opens Proton Mail), phone_open_url for searches, " +
+                "phone_screen(mode='tree'|'vision'|'both') to inspect UI with numbered [1],[2] elements, phone_tap(index/query/x,y,long_press) to tap, " +
+                "phone_type(text, submit='true'|'false'), phone_gesture(scroll|swipe|key|wait), phone_take_photo for camera, " +
+                "phone_context(notifications|calendar|contacts|clipboard|recent_files), and phone_system(timer|alarm|flashlight|volume|brightness|wifi|bluetooth|dnd|clipboard_set|compose_email|share_file) for instant native actions. " +
             "Always pass a brief 'comment' (3-6 words, e.g. 'Opening DirtyBiology channel') on phone_* tool calls so Thomas sees your live progress. " +
             "Never narrate raw JSON or tool call syntax in your reply."
 
