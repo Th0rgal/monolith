@@ -389,7 +389,7 @@ class StarshipShellService : Service() {
                 // Also keep Motorola's external cover lockscreen wallpaper (CLI flags 4/8 + /data/system/users/0/wallpaper_cli*)
                 // synced to the exact 1080x1272 bottom crop matching the main screen's 1224x2992 zoom.
                 try {
-                    val cliTmp = File(cacheDir, if (isDark) "wallpaper_cli_dark_v2.jpg" else "wallpaper_cli_light_v2.jpg")
+                    val cliTmp = File(cacheDir, if (isDark) "wallpaper_cli_dark_v3.jpg" else "wallpaper_cli_light_v3.jpg")
                     val targetW = 1080
                     val targetH = 1272
                     val cliBmp: android.graphics.Bitmap = if (!cliTmp.exists() || cliTmp.lastModified() < file.lastModified()) {
@@ -399,7 +399,8 @@ class StarshipShellService : Service() {
                         val sh = (bmp.height * scale).toInt().coerceAtLeast(targetH)
                         val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, sw, sh, true)
                         val cropX = ((sw - targetW) / 2).coerceAtLeast(0)
-                        val cropY = (sh - targetH).coerceAtLeast(0)
+                        // Dark mode uses bottom crop; Light mode uses top crop
+                        val cropY = if (isDark) (sh - targetH).coerceAtLeast(0) else 0
                         val cropped = android.graphics.Bitmap.createBitmap(scaled, cropX, cropY, targetW, targetH)
                         cliTmp.outputStream().use { out ->
                             cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)

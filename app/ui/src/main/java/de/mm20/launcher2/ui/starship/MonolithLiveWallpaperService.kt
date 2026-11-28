@@ -173,16 +173,15 @@ class MonolithLiveWallpaperService : WallpaperService() {
                 canvas.drawBitmap(bmp, drawMatrix, paint)
                 canvas.restore()
 
-                // 2. Upper half: true 3D perspective projection anchored at the hinge + GPU blur
+                // 2. Upper half: true trapezoid perspective homography anchored at the hinge + GPU blur
+                val insetX = w * 0.14f * p
+                val dropY = hingeY * 0.24f * p
                 projMatrix.reset()
-                camera3d.save()
-                camera3d.setLocation(0f, 0f, -18f)
-                camera3d.rotateX(22f * p) // physical tilt away into the plane
-                camera3d.translate(0f, 0f, 65f * p)
-                camera3d.getMatrix(projMatrix)
-                camera3d.restore()
-                projMatrix.preTranslate(-w * 0.5f, -hingeY)
-                projMatrix.postTranslate(w * 0.5f, hingeY)
+                projMatrix.setPolyToPoly(
+                    floatArrayOf(0f, 0f, w, 0f, w, hingeY, 0f, hingeY), 0,
+                    floatArrayOf(insetX, dropY, w - insetX, dropY, w, hingeY, 0f, hingeY), 0,
+                    4,
+                )
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurNode != null) {
                     val blurPx = (24f * p).coerceAtLeast(1f)

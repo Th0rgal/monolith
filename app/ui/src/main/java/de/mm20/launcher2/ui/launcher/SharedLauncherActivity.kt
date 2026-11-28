@@ -503,9 +503,23 @@ abstract class SharedLauncherActivity(
                                     )
                                     val homeBlurProgress by de.mm20.launcher2.ui.starship.MonolithDesign.homeBlurProgress.collectAsState()
                                     val homeBlurRadius = (28f * homeBlurProgress.coerceIn(0f, 1f)).dp
+                                    val isLiveHingeActive = remember {
+                                        try {
+                                            android.app.WallpaperManager.getInstance(this@SharedLauncherActivity)
+                                                .wallpaperInfo?.serviceName?.contains("MonolithLiveWallpaperService") == true
+                                        } catch (_: Throwable) {
+                                            false
+                                        }
+                                    }
+                                    val composeWallAlpha = if (isLiveHingeActive) {
+                                        (homeBlurProgress * 1.4f).coerceIn(0f, 1f)
+                                    } else {
+                                        1f
+                                    }
                                     androidx.compose.foundation.layout.Box(
                                         modifier = Modifier
                                             .fillMaxSize()
+                                            .graphicsLayer { alpha = composeWallAlpha }
                                             .hazeSource(state = wallpaperHazeState)
                                     ) {
                                         androidx.compose.animation.Crossfade(

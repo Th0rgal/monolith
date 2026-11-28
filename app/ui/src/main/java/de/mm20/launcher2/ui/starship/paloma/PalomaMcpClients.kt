@@ -116,6 +116,16 @@ object PalomaMcpClients {
                 listOf("type"),
             ))
             put(toolDef(
+                "sidesystem_exec",
+                "Execute a shell command inside Thomas's on-device NixOS SideSystem container (/data/local/nixos) with full NixOS PATH (git, python3, nix, curl, etc.).",
+                mapOf(
+                    "command" to "Shell command to run inside NixOS SideSystem",
+                    "timeout_sec" to "Optional timeout in seconds (default 15, max 45)",
+                    "comment" to "Optional 3-6 word status shown/spoken to user",
+                ),
+                listOf("command"),
+            ))
+            put(toolDef(
                 "phone_system",
                 "Execute instant native Android actions without opening Settings: timer, alarm, flashlight, volume, brightness, wifi, bluetooth, dnd, clipboard_set, compose_email (Proton Mail), share_file.",
                 mapOf(
@@ -157,6 +167,7 @@ object PalomaMcpClients {
             "phone_open_url" -> "Opening link…"
             "phone_take_photo" -> "Taking photo…"
             "phone_context" -> "Checking ${args.optString("type", "context")}…"
+            "sidesystem_exec" -> "Running in SideSystem…"
             "phone_system" -> "Running ${args.optString("action", "system")}…"
             "web_search" -> "Searching web…"
             "memory_recall" -> "Checking memory…"
@@ -254,6 +265,19 @@ object PalomaMcpClients {
             "phone_context" -> PalomaToolOutcome(
                 PalomaPhoneSystemMcp.readContext(context, args.optString("type"), args.optString("query"))
             )
+
+            "sidesystem_exec" -> {
+                val cmd = args.optString("command").trim()
+                val timeoutSec = args.optString("timeout_sec", "15").toIntOrNull()?.coerceIn(3, 45) ?: 15
+                if (cmd.isEmpty()) {
+                    PalomaToolOutcome("Empty SideSystem command.")
+                } else {
+                    val escaped = cmd.replace("'", "'\\''")
+                    val full = "timeout $timeoutSec chroot /data/local/nixos /bin/sh -c 'export PATH=/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin HOME=/root; $escaped' 2>&1"
+                    val out = runRootCapture(full).trim()
+                    PalomaToolOutcome(out.ifBlank { "(no output)" }.take(2400))
+                }
+            }
 
             "phone_system" -> {
                 val action = args.optString("action")

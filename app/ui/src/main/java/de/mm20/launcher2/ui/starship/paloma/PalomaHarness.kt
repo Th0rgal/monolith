@@ -554,6 +554,10 @@ object PalomaHarness {
         val toolsSchema = PalomaMcpClients.buildToolSchemas()
         val executedTools = mutableListOf<PalomaToolTrace>()
         var controllingPhone = false
+        var lastNarrationMs = 0L
+        val narrationEnabled = context.getSharedPreferences("paloma_prefs", Context.MODE_PRIVATE)
+            .getBoolean("voice_narration", true)
+        val milestoneTools = setOf("phone_open_app", "phone_open_url", "sidesystem_exec", "phone_take_photo", "orb_start_mission")
 
         for (step in 0 until 25) {
             val sentenceBuf = StringBuilder()
@@ -669,6 +673,13 @@ object PalomaHarness {
                     }
                 } else {
                     _state.update { it.copy(activeStepLabel = stepLabel) }
+                }
+                if (narrationEnabled && fnName in milestoneTools && stepLabel.isNotBlank()) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastNarrationMs >= 4000L) {
+                        lastNarrationMs = now
+                        speakReply(context, stepLabel)
+                    }
                 }
                 val outcome = PalomaMcpClients.executeTool(context, secrets, fnName, fnArgs)
                 if (outcome.triggeredPhoneControl) {
