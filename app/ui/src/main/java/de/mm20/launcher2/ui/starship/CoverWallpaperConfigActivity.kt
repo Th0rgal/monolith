@@ -138,6 +138,24 @@ object CoverWallpaperPrefs {
         }
     }
 
+    fun rotateSource90(isDark: Boolean): Boolean {
+        return try {
+            val file = sourceFile(isDark)
+            if (!file.exists()) return false
+            val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return false
+            val m = android.graphics.Matrix().apply { postRotate(90f) }
+            val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+            if (rotated !== bmp) bmp.recycle()
+            file.outputStream().use { out ->
+                rotated.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            }
+            rotated.recycle()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun computeCropRect(
         bmpW: Int,
         bmpH: Int,
@@ -423,13 +441,32 @@ private fun CoverWallpaperConfigScreen(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             OutlinedButton(
                 onClick = { pickImageLauncher.launch("image/*") },
                 modifier = Modifier.weight(1f),
             ) {
-                Text("Image")
+                Text("Image", maxLines = 1)
+            }
+            OutlinedButton(
+                enabled = !applying,
+                onClick = {
+                    applying = true
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            CoverWallpaperPrefs.rotateSource90(editingDark)
+                        }
+                        applying = false
+                        if (ok) {
+                            reloadNonce++
+                            MonolithLiveWallpaperService.requestReload()
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("90°", maxLines = 1)
             }
             OutlinedButton(
                 onClick = {
@@ -438,7 +475,7 @@ private fun CoverWallpaperConfigScreen(
                 },
                 modifier = Modifier.weight(1f),
             ) {
-                Text("Center")
+                Text("Center", maxLines = 1)
             }
             Button(
                 enabled = !applying,
@@ -467,9 +504,9 @@ private fun CoverWallpaperConfigScreen(
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                modifier = Modifier.weight(1.3f),
+                modifier = Modifier.weight(1.2f),
             ) {
-                Text(if (applying) "Applying…" else "Apply")
+                Text(if (applying) "…" else "Apply", maxLines = 1)
             }
         }
     }
