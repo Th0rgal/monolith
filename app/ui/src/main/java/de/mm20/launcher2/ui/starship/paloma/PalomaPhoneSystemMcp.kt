@@ -247,6 +247,7 @@ object PalomaPhoneSystemMcp {
             }
             "share_file" -> {
                 val path = args.optString("path", "").trim()
+                val targetApp = args.optString("value", args.optString("label", "")).trim().lowercase(Locale.US)
                 val file = File(path)
                 if (!file.exists()) return "File not found: $path"
                 val mime = when (file.extension.lowercase(Locale.US)) {
@@ -258,12 +259,20 @@ object PalomaPhoneSystemMcp {
                     else -> "*/*"
                 }
                 val uri = Uri.fromFile(file)
+                val targetPkg = when {
+                    targetApp.contains("whatsapp") -> "com.whatsapp"
+                    targetApp.contains("telegram") -> "org.telegram.messenger"
+                    targetApp.contains("signal") -> "org.thoughtcrime.securesms"
+                    else -> null
+                }
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = mime
                     putExtra(Intent.EXTRA_STREAM, uri)
+                    if (targetPkg != null) setPackage(targetPkg)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                launchIntentOnDisplay(context, Intent.createChooser(intent, "Share ${file.name}"), displayId, "Share sheet for ${file.name}")
+                val launch = if (targetPkg != null) intent else Intent.createChooser(intent, "Share ${file.name}")
+                launchIntentOnDisplay(context, launch, displayId, "Share ${file.name}${if (targetPkg != null) " to $targetPkg" else ""}")
             }
             else -> "Unknown system action '$action'."
         }

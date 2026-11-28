@@ -293,9 +293,10 @@ object PalomaMcpClients {
         } else if (query.isNotEmpty()) {
             val tree = phoneGetRawScreenTree(context)
             beforeTree = tree
-            val regex = Regex("""\b(\d+),(\d+)\b""")
-            val matchedLine = tree.lineSequence().firstOrNull { it.contains(query, ignoreCase = true) && regex.containsMatchIn(it) }
-            val match = matchedLine?.let { regex.find(it) }
+            val tapRegex = Regex("""tap (\d+),(\d+)""")
+            val fallbackRegex = Regex("""\b(\d+),(\d+)\b""")
+            val matchedLine = tree.lineSequence().firstOrNull { it.contains(query, ignoreCase = true) && (tapRegex.containsMatchIn(it) || fallbackRegex.containsMatchIn(it)) }
+            val match = matchedLine?.let { tapRegex.find(it) ?: fallbackRegex.find(it) }
             if (match != null) {
                 targetX = match.groupValues[1].toInt()
                 targetY = match.groupValues[2].toInt()
@@ -552,12 +553,13 @@ object PalomaMcpClients {
 
     private fun phoneGetIndexedScreenTree(context: Context): String {
         val raw = phoneGetRawScreenTree(context)
-        val coordRegex = Regex("""\b(\d+),(\d+)\b""")
+        val tapRegex = Regex("""tap (\d+),(\d+)""")
+        val fallbackRegex = Regex("""\b(\d+),(\d+)\b""")
         val indexed = mutableMapOf<Int, Pair<Int, Int>>()
         val out = StringBuilder()
         var nextIdx = 1
         for (line in raw.lineSequence()) {
-            val m = coordRegex.find(line)
+            val m = tapRegex.find(line) ?: fallbackRegex.find(line)
             if (m != null) {
                 val x = m.groupValues[1].toInt()
                 val y = m.groupValues[2].toInt()

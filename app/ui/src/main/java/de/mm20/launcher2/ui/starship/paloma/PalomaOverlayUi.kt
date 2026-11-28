@@ -229,12 +229,6 @@ fun PalomaBottomOverlayCard(
                 .background(surfaceColor)
                 .border(1.dp, border, RoundedCornerShape(22.dp))
                 .clickable(onClick = onOpenFullApp)
-                .animateContentSize(
-                    animationSpec = androidx.compose.animation.core.spring(
-                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                        stiffness = 450f,
-                    )
-                )
                 .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
