@@ -191,7 +191,12 @@ object CoverWallpaperPrefs {
         return android.graphics.Rect(left, top, right, bottom)
     }
 
-    fun renderAndApply(context: Context, isDark: Boolean, forceRegenerate: Boolean = true): Boolean {
+    fun renderAndApply(
+        context: Context,
+        isDark: Boolean,
+        forceRegenerate: Boolean = true,
+        reloadSystemUi: Boolean = false,
+    ): Boolean {
         val src = sourceFile(isDark)
         if (!src.exists()) return false
         val cfg = load(context, isDark)
@@ -231,26 +236,25 @@ object CoverWallpaperPrefs {
 
         try {
             val wm = WallpaperManager.getInstance(context)
-            // Try Motorola CLI Home (4) and CLI Lock (6 = 4|2, 8, 12 = 4|8) flags
-            for (flag in intArrayOf(4, 6, 8, 12)) {
+            // Try Motorola CLI Home (4) and CLI Lock flags
+            for (flag in intArrayOf(4, 6, 8, 12, 16, 32)) {
                 try {
                     wm.setBitmap(cliBmp, null, true, flag)
                 } catch (_: Throwable) {
                 }
             }
             cliBmp.recycle()
-            Runtime.getRuntime().exec(
-                arrayOf(
-                    "su", "-c",
-                    "for f in wallpaper_cli wallpaper_cli_orig wallpaper_cli_lock wallpaper_cli_lock_orig; do " +
-                        "if [ -f /data/system/users/0/\$f ]; then " +
-                        "cp '${cliTmp.absolutePath}' /data/system/users/0/\$f && " +
-                        "chmod 600 /data/system/users/0/\$f && " +
-                        "chown system:system /data/system/users/0/\$f && " +
-                        "restorecon /data/system/users/0/\$f 2>/dev/null || true; " +
-                        "fi; done"
-                )
-            ).waitFor()
+            val reloadCmd = if (reloadSystemUi) " && killall com.android.systemui 2>/dev/null || true" else ""
+            ProcessBuilder(
+                "su", "-c",
+                "for f in wallpaper_cli wallpaper_cli_orig wallpaper_cli_lock wallpaper_cli_lock_orig; do " +
+                    "if [ -f /data/system/users/0/\$f ]; then " +
+                    "cp '${cliTmp.absolutePath}' /data/system/users/0/\$f && " +
+                    "chmod 600 /data/system/users/0/\$f && " +
+                    "chown system:system /data/system/users/0/\$f && " +
+                    "restorecon /data/system/users/0/\$f 2>/dev/null || true; " +
+                    "fi; done$reloadCmd"
+            ).redirectErrorStream(true).start().waitFor()
             return true
         } catch (_: Throwable) {
             return false
@@ -520,7 +524,7 @@ private fun CoverWallpaperConfigScreen(
                         val ok = withContext(Dispatchers.IO) {
                             if (editingBack) {
                                 CoverWallpaperPrefs.save(context, editingDark, cfg)
-                                CoverWallpaperPrefs.renderAndApply(context, editingDark, forceRegenerate = true)
+                                CoverWallpaperPrefs.renderAndApply(context, editingDark, forceRegenerate = true, reloadSystemUi = true)
                             } else {
                                 CoverWallpaperPrefs.saveMain(context, editingDark, cfg)
                                 MonolithLiveWallpaperService.requestReload()
