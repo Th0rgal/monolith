@@ -25,9 +25,9 @@ data class AgentResult(
 object MonolithAgentHarness {
 
     private val APP_ALIASES = mapOf(
-        "scribe" to "com.th0rgal.orbvoice",
-        "orb voice" to "com.th0rgal.orbvoice",
-        "voice" to "com.th0rgal.orbvoice",
+        "scribe" to "md.th0rgal.orbvoice",
+        "orb voice" to "md.th0rgal.orbvoice",
+        "voice" to "md.th0rgal.orbvoice",
         "camera" to "com.motorola.camera5",
         "photo" to "com.motorola.camera5",
         "spotify" to "com.spotify.music",
@@ -35,9 +35,9 @@ object MonolithAgentHarness {
         "youtube" to "com.google.android.youtube",
         "x" to "com.twitter.android",
         "twitter" to "com.twitter.android",
-        "sidesystem" to "com.th0rgal.sidesystem",
-        "nixos" to "com.th0rgal.sidesystem",
-        "linux" to "com.th0rgal.sidesystem",
+        "sidesystem" to "md.thomas.sidesystem",
+        "nixos" to "md.thomas.sidesystem",
+        "linux" to "md.thomas.sidesystem",
         "chatgpt" to "com.openai.chatgpt",
         "gemini" to "com.google.android.apps.bard",
         "chrome" to "com.android.chrome",

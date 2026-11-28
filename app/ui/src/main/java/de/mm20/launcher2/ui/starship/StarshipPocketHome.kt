@@ -83,7 +83,7 @@ fun StarshipPocketHome(
     val isDark = LocalDarkTheme.current
     val media by StarshipLiveState.media.collectAsState()
 
-    val scribeIcon = remember(context, isDark) { MonolithDesign.loadAppIcon(context, "com.th0rgal.orbvoice", isDark) }
+    val scribeIcon = remember(context, isDark) { MonolithDesign.loadAppIcon(context, "md.th0rgal.orbvoice", isDark) }
     val cameraIcon = remember(context, isDark) { MonolithDesign.loadAppIcon(context, "com.motorola.camera5", isDark) }
     val assistantIcon = remember(context, isDark) { MonolithDesign.loadAppIcon(context, context.packageName, isDark) }
     val weatherBrief = rememberCurrentWeatherBrief()
@@ -477,7 +477,7 @@ private fun CoverRealIconDock(
             fallbackLabel = "S",
             contentDescription = "Scribe",
         ) {
-            launchPkg(context, "com.th0rgal.orbvoice")
+            launchPkg(context, "md.th0rgal.orbvoice")
         }
         CoverIconButton(
             icon = cameraIcon,

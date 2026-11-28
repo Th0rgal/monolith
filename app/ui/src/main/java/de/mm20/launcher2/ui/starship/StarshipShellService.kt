@@ -1214,11 +1214,11 @@ private fun StarshipDynamicIsland(
                             IslandPillBtn("Ask Paloma", Modifier.weight(1f)) { onStartVoice() }
                             IslandPillBtn("Scribe", Modifier.weight(1f)) {
                                 expanded = false
-                                onLaunch("com.th0rgal.orbvoice")
+                                onLaunch("md.th0rgal.orbvoice")
                             }
                             IslandPillBtn("SideSystem", Modifier.weight(1f)) {
                                 expanded = false
-                                onLaunch("com.th0rgal.sidesystem")
+                                onLaunch("md.thomas.sidesystem")
                             }
                         }
                     }

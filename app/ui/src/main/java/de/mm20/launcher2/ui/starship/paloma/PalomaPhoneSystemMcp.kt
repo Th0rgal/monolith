@@ -41,7 +41,7 @@ object PalomaPhoneSystemMcp {
         "notes" to "md.th0rgal.orbvoice",
         "scribe" to "md.th0rgal.orbvoice",
         "orb" to "sh.sandboxed.dashboard.preview",
-        "sidesystem" to "com.th0rgal.sidesystem",
+        "sidesystem" to "md.thomas.sidesystem",
         "camera" to "com.motorola.camera5",
         "gallery" to "com.google.android.apps.photos",
         "photos" to "com.google.android.apps.photos",

@@ -40,12 +40,15 @@ object MonolithDesign {
     const val CURATED_KEY_PACKAGES = "pinned_packages"
 
     val DEFAULT_CURATED_PACKAGES = listOf(
-        "com.th0rgal.orbvoice",
+        "md.th0rgal.orbvoice",
         "sh.sandboxed.dashboard.preview",
-        "com.th0rgal.sidesystem",
+        "md.thomas.sidesystem",
         "com.motorola.camera5",
         "com.spotify.music",
-        "com.google.android.calendar",
+        "org.telegram.messenger",
+        "org.thoughtcrime.securesms",
+        "com.whatsapp",
+        "ch.protonmail.android",
         "com.android.chrome",
         "com.android.settings",
     )
