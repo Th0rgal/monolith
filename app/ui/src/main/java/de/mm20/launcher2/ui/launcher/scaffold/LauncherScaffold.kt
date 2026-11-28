@@ -1517,7 +1517,7 @@ private fun SecondaryPage(
             .fillMaxSize()
             .secondaryPageAnimation(
                 state,
-                config.backgroundColor.copy(alpha = MaterialTheme.transparency.background),
+                config.backgroundColor.copy(alpha = MaterialTheme.transparency.background.coerceAtMost(0.38f)),
             )
         val composable = composables[component]
 
