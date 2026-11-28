@@ -34,6 +34,29 @@ class MonolithLiveWallpaperService : WallpaperService() {
 
     private val engines = java.util.concurrent.CopyOnWriteArraySet<MonolithWallpaperEngine>()
 
+    companion object {
+        @Volatile
+        private var instance: MonolithLiveWallpaperService? = null
+
+        fun requestReload() {
+            instance?.reloadAll()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    fun reloadAll() {
+        engines.forEach { it.forceReloadWallpaper() }
+    }
+
     override fun onCreateEngine(): Engine {
         val engine = MonolithWallpaperEngine()
         engines.add(engine)
@@ -73,8 +96,38 @@ class MonolithLiveWallpaperService : WallpaperService() {
         }
 
         fun onThemeConfigChanged(newConfig: Configuration) {
-            ensureWallpaperLoaded(newConfig)
+            ensureWallpaperLoaded(newConfig, force = false)
             renderFrame()
+        }
+
+        fun forceReloadWallpaper() {
+            ensureWallpaperLoaded(applicationContext.resources.configuration, force = true)
+            renderFrame()
+        }
+
+        override fun onComputeColors(): android.app.WallpaperColors? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return null
+            val dark = loadedDark ?: ((applicationContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (dark) {
+                    // Dark theme: hints = 0 (no HINT_SUPPORTS_DARK_TEXT) -> crisp LIGHT/WHITE lockscreen font
+                    android.app.WallpaperColors(Color.valueOf(0xFF0A0C10.toInt()), null, null, 0)
+                } else {
+                    // Light theme: HINT_SUPPORTS_DARK_TEXT -> crisp DARK lockscreen font
+                    android.app.WallpaperColors(
+                        Color.valueOf(0xFFF4F1EA.toInt()),
+                        null,
+                        null,
+                        android.app.WallpaperColors.HINT_SUPPORTS_DARK_TEXT,
+                    )
+                }
+            } else {
+                android.app.WallpaperColors(
+                    Color.valueOf(if (dark) 0xFF0A0C10.toInt() else 0xFFF4F1EA.toInt()),
+                    null,
+                    null,
+                )
+            }
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -117,9 +170,10 @@ class MonolithLiveWallpaperService : WallpaperService() {
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-        private fun ensureWallpaperLoaded(cfg: Configuration) {
+        private fun ensureWallpaperLoaded(cfg: Configuration, force: Boolean = false) {
             val dark = (cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-            if (loadedDark == dark && bitmap != null && !bitmap!!.isRecycled) return
+            val modeChanged = loadedDark != dark
+            if (!force && !modeChanged && bitmap != null && !bitmap!!.isRecycled) return
             loadedDark = dark
             val name = if (dark) "omarchnix-dark.jpg" else "omarchnix-light.jpg"
             val file = File("/sdcard/Pictures/OmarchnixWallpapers/$name")
@@ -133,12 +187,25 @@ class MonolithLiveWallpaperService : WallpaperService() {
                 } catch (_: Throwable) {
                 }
             }
+            if ((modeChanged || force) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                try {
+                    notifyColorsChanged()
+                } catch (_: Throwable) {
+                }
+            }
         }
 
         private fun computeCenterCropMatrix(bmp: Bitmap, w: Float, h: Float) {
-            val scale = maxOf(w / bmp.width.toFloat(), h / bmp.height.toFloat())
-            val dx = (w - bmp.width * scale) * 0.5f
-            val dy = (h - bmp.height * scale) * 0.5f
+            val dark = loadedDark ?: true
+            val cfg = CoverWallpaperPrefs.loadMain(applicationContext, dark)
+            val baseScale = maxOf(w / bmp.width.toFloat(), h / bmp.height.toFloat())
+            val scale = baseScale * cfg.zoom
+            val scaledW = bmp.width * scale
+            val scaledH = bmp.height * scale
+            val maxPanX = (scaledW - w).coerceAtLeast(0f)
+            val maxPanY = (scaledH - h).coerceAtLeast(0f)
+            val dx = -((cfg.offsetX + 1f) * 0.5f) * maxPanX
+            val dy = -((cfg.offsetY + 1f) * 0.5f) * maxPanY
             drawMatrix.reset()
             drawMatrix.postScale(scale, scale)
             drawMatrix.postTranslate(dx, dy)

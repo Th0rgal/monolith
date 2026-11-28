@@ -72,7 +72,7 @@
         <activity
             android:name=".starship.CoverWallpaperConfigActivity"
             android:exported="true"
-            android:label="Cover Wallpaper"
+            android:label="Wallpapers"
             android:launchMode="singleTask"
             android:taskAffinity="de.mm20.launcher2.coverwp"
             android:theme="@style/LauncherTheme">

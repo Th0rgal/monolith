@@ -4,11 +4,14 @@ import android.app.WallpaperManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,6 +67,8 @@ object CoverWallpaperPrefs {
     private const val PREFS = "monolith_cover_wp"
     const val TARGET_W = 1080
     const val TARGET_H = 1272
+    const val MAIN_W = 1224
+    const val MAIN_H = 2992
 
     data class CropConfig(
         val offsetX: Float, // -1f (left) .. 0f (center) .. +1f (right)
@@ -91,18 +97,55 @@ object CoverWallpaperPrefs {
             .apply()
     }
 
+    fun loadMain(context: Context, isDark: Boolean): CropConfig {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefix = if (isDark) "main_dark" else "main_light"
+        return CropConfig(
+            offsetX = p.getFloat("${prefix}_x", 0f).coerceIn(-1f, 1f),
+            offsetY = p.getFloat("${prefix}_y", 0f).coerceIn(-1f, 1f),
+            zoom = p.getFloat("${prefix}_z", 1f).coerceIn(1f, 2.5f),
+        )
+    }
+
+    fun saveMain(context: Context, isDark: Boolean, cfg: CropConfig) {
+        val prefix = if (isDark) "main_dark" else "main_light"
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat("${prefix}_x", cfg.offsetX.coerceIn(-1f, 1f))
+            .putFloat("${prefix}_y", cfg.offsetY.coerceIn(-1f, 1f))
+            .putFloat("${prefix}_z", cfg.zoom.coerceIn(1f, 2.5f))
+            .putLong("${prefix}_ts", System.currentTimeMillis())
+            .apply()
+    }
+
     fun sourceFile(isDark: Boolean): File {
         val name = if (isDark) "omarchnix-dark.jpg" else "omarchnix-light.jpg"
         return File("/sdcard/Pictures/OmarchnixWallpapers/$name")
     }
 
-    /**
-     * Computes the exact source-bitmap crop rectangle (in pixels) for the 1080x1272 cover screen
-     * given (offsetX, offsetY, zoom). Shared between the live preview and the final JPEG renderer
-     * so WYSIWYG positioning is 100% pixel-accurate.
-     */
-    fun computeCropRect(bmpW: Int, bmpH: Int, cfg: CropConfig): android.graphics.Rect {
-        val targetAspect = TARGET_W.toFloat() / TARGET_H.toFloat()
+    fun importImageFromUri(context: Context, uri: Uri, isDark: Boolean): Boolean {
+        return try {
+            val dst = sourceFile(isDark)
+            dst.parentFile?.mkdirs()
+            val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                ?: return false
+            dst.outputStream().use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            }
+            bmp.recycle()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun computeCropRect(
+        bmpW: Int,
+        bmpH: Int,
+        cfg: CropConfig,
+        targetW: Int = TARGET_W,
+        targetH: Int = TARGET_H,
+    ): android.graphics.Rect {
+        val targetAspect = targetW.toFloat() / targetH.toFloat()
         val bmpAspect = bmpW.toFloat() / bmpH.toFloat()
         val baseCropW: Float
         val baseCropH: Float
@@ -135,7 +178,7 @@ object CoverWallpaperPrefs {
 
         val cliBmp: Bitmap = if (needsBuild) {
             val bmp = BitmapFactory.decodeFile(src.absolutePath) ?: return false
-            val rect = computeCropRect(bmp.width, bmp.height, cfg)
+            val rect = computeCropRect(bmp.width, bmp.height, cfg, TARGET_W, TARGET_H)
             val cropped = Bitmap.createBitmap(bmp, rect.left, rect.top, rect.width().coerceAtLeast(1), rect.height().coerceAtLeast(1))
             val scaled = Bitmap.createScaledBitmap(cropped, TARGET_W, TARGET_H, true)
             if (cropped !== bmp) cropped.recycle()
@@ -150,10 +193,12 @@ object CoverWallpaperPrefs {
 
         try {
             val wm = WallpaperManager.getInstance(context)
-            try {
-                wm.setBitmap(cliBmp, null, true, 4)
-                wm.setBitmap(cliBmp, null, true, 8)
-            } catch (_: Throwable) {
+            // Try Motorola CLI Home (4) and CLI Lock (6 = 4|2, 8, 12 = 4|8) flags
+            for (flag in intArrayOf(4, 6, 8, 12)) {
+                try {
+                    wm.setBitmap(cliBmp, null, true, flag)
+                } catch (_: Throwable) {
+                }
             }
             cliBmp.recycle()
             Runtime.getRuntime().exec(
@@ -162,6 +207,7 @@ object CoverWallpaperPrefs {
                     "for f in wallpaper_cli wallpaper_cli_orig wallpaper_cli_lock wallpaper_cli_lock_orig; do " +
                         "if [ -f /data/system/users/0/\$f ]; then " +
                         "cp '${cliTmp.absolutePath}' /data/system/users/0/\$f && " +
+                        "chmod 600 /data/system/users/0/\$f && " +
                         "chown system:system /data/system/users/0/\$f && " +
                         "restorecon /data/system/users/0/\$f 2>/dev/null || true; " +
                         "fi; done"
@@ -194,18 +240,45 @@ private fun CoverWallpaperConfigScreen(
     context: Context,
     onClose: () -> Unit,
 ) {
+    var editingBack by remember { mutableStateOf(true) }
     var editingDark by remember { mutableStateOf(true) }
-    var offsetX by remember(editingDark) { mutableFloatStateOf(CoverWallpaperPrefs.load(context, editingDark).offsetX) }
-    var offsetY by remember(editingDark) { mutableFloatStateOf(CoverWallpaperPrefs.load(context, editingDark).offsetY) }
-    var zoom by remember(editingDark) { mutableFloatStateOf(CoverWallpaperPrefs.load(context, editingDark).zoom) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
+
+    val initialCfg = remember(editingBack, editingDark) {
+        if (editingBack) CoverWallpaperPrefs.load(context, editingDark)
+        else CoverWallpaperPrefs.loadMain(context, editingDark)
+    }
+    var offsetX by remember(editingBack, editingDark) { mutableFloatStateOf(initialCfg.offsetX) }
+    var offsetY by remember(editingBack, editingDark) { mutableFloatStateOf(initialCfg.offsetY) }
+    var zoom by remember(editingBack, editingDark) { mutableFloatStateOf(initialCfg.zoom) }
     var applying by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    val bmp = remember(editingDark) {
+    val pickImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    CoverWallpaperPrefs.importImageFromUri(context, uri, editingDark)
+                }
+                if (ok) {
+                    reloadNonce++
+                    MonolithLiveWallpaperService.requestReload()
+                    Toast.makeText(context, "Image loaded for ${if (editingDark) "Dark" else "Light"} theme", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Could not load image", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val bmp = remember(editingDark, reloadNonce) {
         val f = CoverWallpaperPrefs.sourceFile(editingDark)
         if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
     }
     val imgBmp = remember(bmp) { bmp?.asImageBitmap() }
+
+    val targetW = if (editingBack) CoverWallpaperPrefs.TARGET_W else CoverWallpaperPrefs.MAIN_W
+    val targetH = if (editingBack) CoverWallpaperPrefs.TARGET_H else CoverWallpaperPrefs.MAIN_H
 
     Column(
         modifier = Modifier
@@ -221,12 +294,33 @@ private fun CoverWallpaperConfigScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "Cover Wallpaper",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
+            // Back / Main screen toggle
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                    .padding(3.dp),
+            ) {
+                listOf(true to "Back", false to "Main").forEach { (isBackTab, label) ->
+                    val selected = editingBack == isBackTab
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .clickable { editingBack = isBackTab }
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            // Dark / Light theme toggle
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
@@ -255,15 +349,15 @@ private fun CoverWallpaperConfigScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        // Live WYSIWYG 1080x1272 cover screen preview with drag & pinch-to-zoom
+        // Live WYSIWYG preview with drag & pinch-to-zoom
         Box(
             modifier = Modifier
                 .weight(1f, fill = false)
-                .aspectRatio(CoverWallpaperPrefs.TARGET_W.toFloat() / CoverWallpaperPrefs.TARGET_H.toFloat())
+                .aspectRatio(targetW.toFloat() / targetH.toFloat())
                 .clip(RoundedCornerShape(28.dp))
                 .background(Color.Black)
                 .border(1.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(28.dp))
-                .pointerInput(editingDark) {
+                .pointerInput(editingBack, editingDark) {
                     detectTransformGestures { _, pan, gestureZoom, _ ->
                         zoom = (zoom * gestureZoom).coerceIn(1f, 2.5f)
                         offsetX = (offsetX - pan.x / (size.width * 0.45f)).coerceIn(-1f, 1f)
@@ -273,7 +367,7 @@ private fun CoverWallpaperConfigScreen(
         ) {
             if (bmp != null && imgBmp != null) {
                 val cfg = CoverWallpaperPrefs.CropConfig(offsetX, offsetY, zoom)
-                val rect = CoverWallpaperPrefs.computeCropRect(bmp.width, bmp.height, cfg)
+                val rect = CoverWallpaperPrefs.computeCropRect(bmp.width, bmp.height, cfg, targetW, targetH)
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawImage(
                         image = imgBmp,
@@ -282,16 +376,26 @@ private fun CoverWallpaperConfigScreen(
                         dstOffset = IntOffset.Zero,
                         dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
                     )
-                    // Subtle Razr 60 Ultra dual-camera cutout guide at bottom-right
-                    val r = size.width * 0.055f
-                    val cy = size.height * 0.88f
-                    drawCircle(Color.Black.copy(alpha = 0.65f), radius = r, center = Offset(size.width * 0.68f, cy))
-                    drawCircle(Color.Black.copy(alpha = 0.65f), radius = r, center = Offset(size.width * 0.84f, cy))
+                    if (editingBack) {
+                        // Subtle Razr 60 Ultra dual-camera cutout guide at bottom-right
+                        val r = size.width * 0.055f
+                        val cy = size.height * 0.88f
+                        drawCircle(Color.Black.copy(alpha = 0.65f), radius = r, center = Offset(size.width * 0.68f, cy))
+                        drawCircle(Color.Black.copy(alpha = 0.65f), radius = r, center = Offset(size.width * 0.84f, cy))
+                    } else {
+                        // Subtle hinge center line guide for main screen
+                        drawLine(
+                            Color.White.copy(alpha = 0.25f),
+                            Offset(0f, size.height * 0.5f),
+                            Offset(size.width, size.height * 0.5f),
+                            strokeWidth = 2f,
+                        )
+                    }
                     // Subtle center crosshair
                     drawLine(
                         Color.White.copy(alpha = 0.28f),
-                        Offset(size.width * 0.5f, size.height * 0.45f),
-                        Offset(size.width * 0.5f, size.height * 0.55f),
+                        Offset(size.width * 0.5f, size.height * 0.46f),
+                        Offset(size.width * 0.5f, size.height * 0.54f),
                         strokeWidth = 2f,
                     )
                     drawLine(
@@ -304,7 +408,7 @@ private fun CoverWallpaperConfigScreen(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
 
         Text("Horizontal (${(offsetX * 100).roundToInt()}%)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
         Slider(value = offsetX, onValueChange = { offsetX = it }, valueRange = -1f..1f)
@@ -319,8 +423,14 @@ private fun CoverWallpaperConfigScreen(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            OutlinedButton(
+                onClick = { pickImageLauncher.launch("image/*") },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Image")
+            }
             OutlinedButton(
                 onClick = {
                     offsetX = 0f
@@ -335,21 +445,29 @@ private fun CoverWallpaperConfigScreen(
                 onClick = {
                     applying = true
                     val cfg = CoverWallpaperPrefs.CropConfig(offsetX, offsetY, zoom)
-                    CoverWallpaperPrefs.save(context, editingDark, cfg)
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) {
-                            CoverWallpaperPrefs.renderAndApply(context, editingDark, forceRegenerate = true)
+                            if (editingBack) {
+                                CoverWallpaperPrefs.save(context, editingDark, cfg)
+                                CoverWallpaperPrefs.renderAndApply(context, editingDark, forceRegenerate = true)
+                            } else {
+                                CoverWallpaperPrefs.saveMain(context, editingDark, cfg)
+                                MonolithLiveWallpaperService.requestReload()
+                                true
+                            }
                         }
                         applying = false
+                        val targetLabel = if (editingBack) "Back" else "Main"
+                        val themeLabel = if (editingDark) "Dark" else "Light"
                         Toast.makeText(
                             context,
-                            if (ok) "Applied ${if (editingDark) "Dark" else "Light"} cover wallpaper" else "Failed to apply",
+                            if (ok) "Applied $targetLabel ($themeLabel)" else "Failed to apply",
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                modifier = Modifier.weight(1.6f),
+                modifier = Modifier.weight(1.3f),
             ) {
                 Text(if (applying) "Applying…" else "Apply")
             }
