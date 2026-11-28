@@ -781,13 +781,16 @@ class StarshipShellService : Service() {
 
         // Drive bottomDialog visibility + independent card-local blur directly on Main thread
         serviceScope.launch(Dispatchers.Main) {
+            var lastBlurRadius = -1
             de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collect { pUi ->
                 val show = pUi.overlayVisible
                 val controlling = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    bottomDialog.window?.setBackgroundBlurRadius(
-                        if (show && !controlling) (24 * density).toInt() else 0
-                    )
+                    val targetBlur = if (show && !controlling) (24 * density).toInt() else 0
+                    if (targetBlur != lastBlurRadius) {
+                        lastBlurRadius = targetBlur
+                        bottomDialog.window?.setBackgroundBlurRadius(targetBlur)
+                    }
                 }
                 if (show) {
                     if (!bottomDialog.isShowing) {

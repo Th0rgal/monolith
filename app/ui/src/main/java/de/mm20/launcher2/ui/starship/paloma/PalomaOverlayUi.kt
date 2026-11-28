@@ -231,8 +231,8 @@ fun PalomaBottomOverlayCard(
                 .clickable(onClick = onOpenFullApp)
                 .animateContentSize(
                     animationSpec = androidx.compose.animation.core.spring(
-                        dampingRatio = 0.85f,
-                        stiffness = 320f,
+                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                        stiffness = 450f,
                     )
                 )
                 .padding(horizontal = 18.dp, vertical = 16.dp),
@@ -241,13 +241,6 @@ fun PalomaBottomOverlayCard(
             val isBusy = ui.phase == PalomaPhase.Listening ||
                 ui.phase == PalomaPhase.Thinking ||
                 ui.phase == PalomaPhase.Streaming
-            val statusInf = rememberInfiniteTransition(label = "palomaCardPulse")
-            val dotAlpha by statusInf.animateFloat(
-                initialValue = 0.30f,
-                targetValue = 1.0f,
-                animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
-                label = "dotAlpha",
-            )
             val dotColor = when (ui.phase) {
                 PalomaPhase.Listening -> Color(0xFF86AEE4)
                 PalomaPhase.Thinking -> Color(0xFFE0A96D)
@@ -272,12 +265,7 @@ fun PalomaBottomOverlayCard(
                     modifier = Modifier.weight(1f),
                 ) {
                     if (isBusy) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(dotColor.copy(alpha = dotAlpha)),
-                        )
+                        PalomaStatusDot(color = dotColor)
                     }
                     Text(
                         text = statusText,
@@ -312,10 +300,12 @@ fun PalomaBottomOverlayCard(
                 fontSize = 16.sp,
                 lineHeight = 24.sp,
             )
+            val trimmedReply = ui.streamingReply.trim()
+            val trimmedTranscript = ui.liveTranscript.trim()
             when {
-                ui.streamingReply.isNotBlank() -> {
-                    val formatted = remember(ui.streamingReply, isDark) {
-                        parsePalomaMarkdown(ui.streamingReply, codeBg)
+                trimmedReply.isNotBlank() -> {
+                    val formatted = remember(trimmedReply, isDark) {
+                        parsePalomaMarkdown(trimmedReply, codeBg)
                     }
                     Text(
                         text = formatted,
@@ -326,9 +316,9 @@ fun PalomaBottomOverlayCard(
                     )
                 }
                 ui.phase == PalomaPhase.Thinking -> {
-                    if (ui.liveTranscript.isNotBlank()) {
+                    if (trimmedTranscript.isNotBlank()) {
                         Text(
-                            text = ui.liveTranscript,
+                            text = trimmedTranscript,
                             style = userTranscriptStyle,
                             color = meta,
                             maxLines = 3,
@@ -337,9 +327,9 @@ fun PalomaBottomOverlayCard(
                     }
                     PalomaThinkingDots(color = meta)
                 }
-                ui.liveTranscript.isNotBlank() -> {
+                trimmedTranscript.isNotBlank() -> {
                     Text(
-                        text = ui.liveTranscript,
+                        text = trimmedTranscript,
                         style = userTranscriptStyle,
                         color = meta,
                         maxLines = 4,
@@ -359,6 +349,24 @@ fun PalomaBottomOverlayCard(
             }
         }
     }
+}
+
+@Composable
+private fun PalomaStatusDot(color: Color) {
+    val inf = rememberInfiniteTransition(label = "palomaDotPulse")
+    val dotAlpha by inf.animateFloat(
+        initialValue = 0.30f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
+        label = "dotAlpha",
+    )
+    Box(
+        modifier = Modifier
+            .size(7.dp)
+            .graphicsLayer { alpha = dotAlpha }
+            .clip(CircleShape)
+            .background(color),
+    )
 }
 
 @Composable
