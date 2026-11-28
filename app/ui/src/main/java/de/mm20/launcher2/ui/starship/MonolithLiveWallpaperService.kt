@@ -197,7 +197,12 @@ class MonolithLiveWallpaperService : WallpaperService() {
 
         private fun computeCenterCropMatrix(bmp: Bitmap, w: Float, h: Float) {
             val dark = loadedDark ?: true
-            val cfg = CoverWallpaperPrefs.loadMain(applicationContext, dark)
+            val isCover = h < 1600f
+            val cfg = if (isCover) {
+                CoverWallpaperPrefs.load(applicationContext, dark)
+            } else {
+                CoverWallpaperPrefs.loadMain(applicationContext, dark)
+            }
             val baseScale = maxOf(w / bmp.width.toFloat(), h / bmp.height.toFloat())
             val scale = baseScale * cfg.zoom
             val scaledW = bmp.width * scale
@@ -239,7 +244,8 @@ class MonolithLiveWallpaperService : WallpaperService() {
             try {
                 val w = surfaceW.toFloat()
                 val h = surfaceH.toFloat()
-                val p = readSimulatedFold() ?: foldProgress
+                val isCover = h < 1600f
+                val p = if (isCover) 0f else (readSimulatedFold() ?: foldProgress)
                 val hingeY = h * 0.5f
 
                 // Pure OLED black backdrop so 3D trapezoid foreshortening reveals deep black edges

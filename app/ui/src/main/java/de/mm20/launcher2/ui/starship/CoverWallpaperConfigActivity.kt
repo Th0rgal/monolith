@@ -524,7 +524,8 @@ private fun CoverWallpaperConfigScreen(
                         val ok = withContext(Dispatchers.IO) {
                             if (editingBack) {
                                 CoverWallpaperPrefs.save(context, editingDark, cfg)
-                                CoverWallpaperPrefs.renderAndApply(context, editingDark, forceRegenerate = true, reloadSystemUi = true)
+                                MonolithLiveWallpaperService.requestReload()
+                                CoverWallpaperPrefs.renderAndApply(context, editingDark, forceRegenerate = true, reloadSystemUi = false)
                             } else {
                                 CoverWallpaperPrefs.saveMain(context, editingDark, cfg)
                                 MonolithLiveWallpaperService.requestReload()
