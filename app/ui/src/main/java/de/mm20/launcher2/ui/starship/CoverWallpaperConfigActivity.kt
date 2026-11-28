@@ -74,6 +74,7 @@ object CoverWallpaperPrefs {
         val offsetX: Float, // -1f (left) .. 0f (center) .. +1f (right)
         val offsetY: Float, // -1f (top) .. 0f (center) .. +1f (bottom)
         val zoom: Float,    // 1.0f .. 2.5f
+        val rotationDeg: Float = 0f, // -45f .. +45f
     )
 
     fun load(context: Context, isDark: Boolean): CropConfig {
@@ -84,6 +85,7 @@ object CoverWallpaperPrefs {
             offsetX = p.getFloat("${prefix}_x", 0f).coerceIn(-1f, 1f),
             offsetY = p.getFloat("${prefix}_y", defaultY).coerceIn(-1f, 1f),
             zoom = p.getFloat("${prefix}_z", 1f).coerceIn(1f, 2.5f),
+            rotationDeg = p.getFloat("${prefix}_rot", 0f).coerceIn(-45f, 45f),
         )
     }
 
@@ -93,6 +95,7 @@ object CoverWallpaperPrefs {
             .putFloat("${prefix}_x", cfg.offsetX.coerceIn(-1f, 1f))
             .putFloat("${prefix}_y", cfg.offsetY.coerceIn(-1f, 1f))
             .putFloat("${prefix}_z", cfg.zoom.coerceIn(1f, 2.5f))
+            .putFloat("${prefix}_rot", cfg.rotationDeg.coerceIn(-45f, 45f))
             .putLong("${prefix}_ts", System.currentTimeMillis())
             .apply()
     }
@@ -104,6 +107,7 @@ object CoverWallpaperPrefs {
             offsetX = p.getFloat("${prefix}_x", 0f).coerceIn(-1f, 1f),
             offsetY = p.getFloat("${prefix}_y", 0f).coerceIn(-1f, 1f),
             zoom = p.getFloat("${prefix}_z", 1f).coerceIn(1f, 2.5f),
+            rotationDeg = p.getFloat("${prefix}_rot", 0f).coerceIn(-45f, 45f),
         )
     }
 
@@ -113,6 +117,7 @@ object CoverWallpaperPrefs {
             .putFloat("${prefix}_x", cfg.offsetX.coerceIn(-1f, 1f))
             .putFloat("${prefix}_y", cfg.offsetY.coerceIn(-1f, 1f))
             .putFloat("${prefix}_z", cfg.zoom.coerceIn(1f, 2.5f))
+            .putFloat("${prefix}_rot", cfg.rotationDeg.coerceIn(-45f, 45f))
             .putLong("${prefix}_ts", System.currentTimeMillis())
             .apply()
     }
@@ -196,15 +201,29 @@ object CoverWallpaperPrefs {
 
         val cliBmp: Bitmap = if (needsBuild) {
             val bmp = BitmapFactory.decodeFile(src.absolutePath) ?: return false
-            val rect = computeCropRect(bmp.width, bmp.height, cfg, TARGET_W, TARGET_H)
-            val cropped = Bitmap.createBitmap(bmp, rect.left, rect.top, rect.width().coerceAtLeast(1), rect.height().coerceAtLeast(1))
-            val scaled = Bitmap.createScaledBitmap(cropped, TARGET_W, TARGET_H, true)
-            if (cropped !== bmp) cropped.recycle()
+            val outBmp = Bitmap.createBitmap(TARGET_W, TARGET_H, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(outBmp)
+            canvas.drawColor(android.graphics.Color.BLACK)
+            val baseScale = maxOf(TARGET_W.toFloat() / bmp.width, TARGET_H.toFloat() / bmp.height)
+            val scale = baseScale * cfg.zoom
+            val maxPanX = (bmp.width * scale - TARGET_W).coerceAtLeast(0f)
+            val maxPanY = (bmp.height * scale - TARGET_H).coerceAtLeast(0f)
+            val dx = -((cfg.offsetX + 1f) * 0.5f) * maxPanX
+            val dy = -((cfg.offsetY + 1f) * 0.5f) * maxPanY
+            val m = android.graphics.Matrix().apply {
+                postScale(scale, scale)
+                postTranslate(dx, dy)
+                if (cfg.rotationDeg != 0f) {
+                    postRotate(cfg.rotationDeg, TARGET_W * 0.5f, TARGET_H * 0.5f)
+                }
+            }
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(bmp, m, paint)
             bmp.recycle()
             cliTmp.outputStream().use { out ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 94, out)
+                outBmp.compress(Bitmap.CompressFormat.JPEG, 94, out)
             }
-            scaled
+            outBmp
         } else {
             BitmapFactory.decodeFile(cliTmp.absolutePath) ?: return false
         }
@@ -269,6 +288,7 @@ private fun CoverWallpaperConfigScreen(
     var offsetX by remember(editingBack, editingDark) { mutableFloatStateOf(initialCfg.offsetX) }
     var offsetY by remember(editingBack, editingDark) { mutableFloatStateOf(initialCfg.offsetY) }
     var zoom by remember(editingBack, editingDark) { mutableFloatStateOf(initialCfg.zoom) }
+    var rotationDeg by remember(editingBack, editingDark) { mutableFloatStateOf(initialCfg.rotationDeg) }
     var applying by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -384,9 +404,15 @@ private fun CoverWallpaperConfigScreen(
                 },
         ) {
             if (bmp != null && imgBmp != null) {
-                val cfg = CoverWallpaperPrefs.CropConfig(offsetX, offsetY, zoom)
+                val cfg = CoverWallpaperPrefs.CropConfig(offsetX, offsetY, zoom, rotationDeg)
                 val rect = CoverWallpaperPrefs.computeCropRect(bmp.width, bmp.height, cfg, targetW, targetH)
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawContext.canvas.save()
+                    if (rotationDeg != 0f) {
+                        drawContext.canvas.translate(size.width * 0.5f, size.height * 0.5f)
+                        drawContext.canvas.rotate(rotationDeg)
+                        drawContext.canvas.translate(-size.width * 0.5f, -size.height * 0.5f)
+                    }
                     drawImage(
                         image = imgBmp,
                         srcOffset = IntOffset(rect.left, rect.top),
@@ -394,6 +420,7 @@ private fun CoverWallpaperConfigScreen(
                         dstOffset = IntOffset.Zero,
                         dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
                     )
+                    drawContext.canvas.restore()
                     if (editingBack) {
                         // Subtle Razr 60 Ultra dual-camera cutout guide at bottom-right
                         val r = size.width * 0.055f
@@ -437,7 +464,10 @@ private fun CoverWallpaperConfigScreen(
         Text("Zoom (${String.format("%.2f", zoom)}×)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
         Slider(value = zoom, onValueChange = { zoom = it }, valueRange = 1f..2.5f)
 
-        Spacer(Modifier.height(8.dp))
+        Text("Rotate (${String.format("%.1f", rotationDeg)}°)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
+        Slider(value = rotationDeg, onValueChange = { rotationDeg = it }, valueRange = -45f..45f)
+
+        Spacer(Modifier.height(6.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -472,6 +502,7 @@ private fun CoverWallpaperConfigScreen(
                 onClick = {
                     offsetX = 0f
                     offsetY = 0f
+                    rotationDeg = 0f
                 },
                 modifier = Modifier.weight(1f),
             ) {
@@ -481,7 +512,7 @@ private fun CoverWallpaperConfigScreen(
                 enabled = !applying,
                 onClick = {
                     applying = true
-                    val cfg = CoverWallpaperPrefs.CropConfig(offsetX, offsetY, zoom)
+                    val cfg = CoverWallpaperPrefs.CropConfig(offsetX, offsetY, zoom, rotationDeg)
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) {
                             if (editingBack) {

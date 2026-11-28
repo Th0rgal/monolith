@@ -209,6 +209,9 @@ class MonolithLiveWallpaperService : WallpaperService() {
             drawMatrix.reset()
             drawMatrix.postScale(scale, scale)
             drawMatrix.postTranslate(dx, dy)
+            if (cfg.rotationDeg != 0f) {
+                drawMatrix.postRotate(cfg.rotationDeg, w * 0.5f, h * 0.5f)
+            }
         }
 
         private fun readSimulatedFold(): Float? {
