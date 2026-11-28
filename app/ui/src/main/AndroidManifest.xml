@@ -130,6 +130,19 @@
         </service>
 
         <service
+            android:name=".starship.MonolithLiveWallpaperService"
+            android:exported="true"
+            android:label="Monolith Hinge Wallpaper"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/monolith_live_wallpaper" />
+        </service>
+
+        <service
             android:name=".starship.MonolithStayAwakeTileService"
             android:exported="true"
             android:icon="@android:drawable/ic_lock_idle_lock"
