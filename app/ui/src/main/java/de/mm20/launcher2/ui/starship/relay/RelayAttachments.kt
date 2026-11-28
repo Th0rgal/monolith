@@ -1,25 +1,10 @@
 package de.mm20.launcher2.ui.starship.relay
 
 /**
- * Pure, dependency-free classifier mapping incoming Relay notification text to structured
- * attachment metadata (`kind`, `ephemeral`, `state`).
+ * Classifies incoming notification text into structured attachment metadata (`kind`, `ephemeral`, `state`).
  *
- * Matching rules (case-insensitive, trimmed; currently active for [RelayChannel.WHATSAPP],
- * while other channels stay `TEXT/NONE/FINAL` unless [hasNotificationImage] is `true`):
- *
- * | Pattern group | Language / Examples | Kind | Ephemeral | State |
- * |---|---|---|---|---|
- * | `EN_SENT_IMAGE` | `Sent a photo`, `Sent a sticker`, `Sent a view once photo` | `IMAGE` | `NONE` / `VIEW_ONCE` | `PLACEHOLDER` |
- * | `EN_SENT_VIDEO` | `Sent a video`, `Sent a view-once video` | `VIDEO` | `NONE` / `VIEW_ONCE` | `PLACEHOLDER` |
- * | `EN_SENT_AUDIO` | `Sent an audio message`, `Sent a voice message` | `AUDIO` | `NONE` / `VIEW_ONCE` | `PLACEHOLDER` |
- * | `EN_SENT_DOCUMENT` | `Sent a document` | `DOCUMENT` | `NONE` / `VIEW_ONCE` | `PLACEHOLDER` |
- * | `FR_SENT_IMAGE` | `a envoyé une photo`, `a envoyé un autocollant`, `a envoyé une photo éphémère` | `IMAGE` | `NONE` / `VIEW_ONCE` | `PLACEHOLDER` |
- * | `FR_SENT_VIDEO` | `a envoyé une vidéo`, `a envoyé une vidéo à vue unique` | `VIDEO` | `NONE` / `VIEW_ONCE` | `PLACEHOLDER` |
- * | `FR_SENT_AUDIO` | `a envoyé un message audio`, `a envoyé un message vocal` | `AUDIO` | `NONE` / `VIEW_ONCE` | `PLACEHOLDER` |
- * | `FR_SENT_DOCUMENT` | `a envoyé un document` | `DOCUMENT` | `NONE` / `VIEW_ONCE` | `PLACEHOLDER` |
- * | `SHORT_*` (with `①`, media emoji, or view-once wording) | `① Photo`, `① Vidéo`, `View once photo`, `Photo éphémère`, `Photo à vue unique`, `📷 Photo`, `🎤 Voice message (0:12)` | matching `Kind` | `VIEW_ONCE` / `NONE` | `PLACEHOLDER` |
- * | `hasNotificationImage == true` | Any channel / caption (preserves `VIEW_ONCE` on WA) | `IMAGE` | `NONE` / `VIEW_ONCE` | `AVAILABLE` |
- * | Everything else / null / blank | Normal chat messages | `TEXT` | `NONE` | `FINAL` |
+ * Recognizes EN/FR WhatsApp media placeholder phrases, view-once markers (`①` and wording),
+ * and attached notification images. Everything else classifies as plain text.
  */
 object RelayAttachments {
 
@@ -67,7 +52,6 @@ object RelayAttachments {
     )
 
     private data class PatternRule(
-        val name: String,
         val kind: Kind,
         val regex: Regex,
     )
@@ -79,7 +63,7 @@ object RelayAttachments {
         "(?:\\s*(?:(?:[aà]\\s+)?vue\\s+unique|\\(\\s*(?:[aà]\\s+)?vue\\s+unique\\s*\\)|[eé]ph[eé]m[eè]re))?"
     private const val OPT_DURATION = "(?:\\s*\\(\\d{1,2}:\\d{2}(?::\\d{2})?\\))?"
 
-    // Ephemeral / prefix detectors (kept in one place alongside the pattern tables).
+    // Ephemeral / prefix detectors
     private val VIEW_ONCE_GLYPH_PREFIX = Regex("^①\\s*")
     private val VIEW_ONCE_WORDING = Regex(
         "(?:^|[^\\p{L}\\p{N}])(?:view[-\\s]?once|vue\\s+unique|[eé]ph[eé]m[eè]re)(?:$|[^\\p{L}\\p{N}])",
@@ -87,10 +71,9 @@ object RelayAttachments {
     )
     private val MEDIA_EMOJI_PREFIX = Regex("^(?:📷|🎥|📹|🎬|🎤|🎙️?|🎵|🔊|📄|📎|💟|🖼️?)\\s*")
 
-    // Full-sentence WhatsApp placeholder patterns (EN + FR).
+    // Full-sentence WhatsApp placeholder patterns (EN + FR)
     private val SENT_PLACEHOLDER_RULES: List<PatternRule> = listOf(
         PatternRule(
-            name = "EN_SENT_IMAGE",
             kind = Kind.IMAGE,
             regex = Regex(
                 "^sent\\s+(?:a|an)\\s+$OPT_EN_VO_PRE(?:photo|image|picture|sticker|gif)$OPT_EN_VO_POST\\.?$",
@@ -98,7 +81,6 @@ object RelayAttachments {
             ),
         ),
         PatternRule(
-            name = "EN_SENT_VIDEO",
             kind = Kind.VIDEO,
             regex = Regex(
                 "^sent\\s+(?:a|an)\\s+${OPT_EN_VO_PRE}video$OPT_EN_VO_POST\\.?$",
@@ -106,7 +88,6 @@ object RelayAttachments {
             ),
         ),
         PatternRule(
-            name = "EN_SENT_AUDIO",
             kind = Kind.AUDIO,
             regex = Regex(
                 "^sent\\s+(?:a|an)\\s+$OPT_EN_VO_PRE(?:audio(?:\\s+message)?|voice(?:\\s+(?:message|note))?)$OPT_EN_VO_POST\\.?$",
@@ -114,7 +95,6 @@ object RelayAttachments {
             ),
         ),
         PatternRule(
-            name = "EN_SENT_DOCUMENT",
             kind = Kind.DOCUMENT,
             regex = Regex(
                 "^sent\\s+(?:a|an)\\s+${OPT_EN_VO_PRE}document$OPT_EN_VO_POST\\.?$",
@@ -122,7 +102,6 @@ object RelayAttachments {
             ),
         ),
         PatternRule(
-            name = "FR_SENT_IMAGE",
             kind = Kind.IMAGE,
             regex = Regex(
                 "^a\\s+envoy[eé]\\s+(?:une\\s+(?:photo|image)|un\\s+(?:autocollant|sticker|gif))$OPT_FR_VO_POST\\.?$",
@@ -130,7 +109,6 @@ object RelayAttachments {
             ),
         ),
         PatternRule(
-            name = "FR_SENT_VIDEO",
             kind = Kind.VIDEO,
             regex = Regex(
                 "^a\\s+envoy[eé]\\s+une\\s+vid[eé]o$OPT_FR_VO_POST\\.?$",
@@ -138,7 +116,6 @@ object RelayAttachments {
             ),
         ),
         PatternRule(
-            name = "FR_SENT_AUDIO",
             kind = Kind.AUDIO,
             regex = Regex(
                 "^a\\s+envoy[eé]\\s+un\\s+(?:message\\s+(?:audio|vocal)|audio|vocal)$OPT_FR_VO_POST\\.?$",
@@ -146,7 +123,6 @@ object RelayAttachments {
             ),
         ),
         PatternRule(
-            name = "FR_SENT_DOCUMENT",
             kind = Kind.DOCUMENT,
             regex = Regex(
                 "^a\\s+envoy[eé]\\s+un\\s+document$OPT_FR_VO_POST\\.?$",
@@ -155,11 +131,9 @@ object RelayAttachments {
         ),
     )
 
-    // Short WhatsApp placeholder labels — applied only when guarded by `①`, a media emoji,
-    // or explicit view-once wording so plain conversational words like "Photo" stay TEXT.
+    // Short placeholder labels (require a view-once marker or media emoji so plain words stay TEXT)
     private val SHORT_PLACEHOLDER_RULES: List<PatternRule> = listOf(
         PatternRule(
-            name = "SHORT_IMAGE",
             kind = Kind.IMAGE,
             regex = Regex(
                 "^$OPT_EN_VO_PRE$OPT_FR_VO_PRE(?:photo|image|sticker|autocollant|gif)$OPT_EN_VO_POST$OPT_FR_VO_POST\\.?$",
@@ -167,7 +141,6 @@ object RelayAttachments {
             ),
         ),
         PatternRule(
-            name = "SHORT_VIDEO",
             kind = Kind.VIDEO,
             regex = Regex(
                 "^$OPT_EN_VO_PRE${OPT_FR_VO_PRE}vid[eé]o$OPT_EN_VO_POST$OPT_FR_VO_POST$OPT_DURATION\\.?$",
@@ -175,7 +148,6 @@ object RelayAttachments {
             ),
         ),
         PatternRule(
-            name = "SHORT_AUDIO",
             kind = Kind.AUDIO,
             regex = Regex(
                 "^$OPT_EN_VO_PRE$OPT_FR_VO_PRE(?:audio(?:\\s+message)?|voice(?:\\s+(?:message|note))?|message\\s+(?:audio|vocal))$OPT_EN_VO_POST$OPT_FR_VO_POST$OPT_DURATION\\.?$",
@@ -183,7 +155,6 @@ object RelayAttachments {
             ),
         ),
         PatternRule(
-            name = "SHORT_DOCUMENT",
             kind = Kind.DOCUMENT,
             regex = Regex(
                 "^$OPT_EN_VO_PRE${OPT_FR_VO_PRE}document$OPT_EN_VO_POST$OPT_FR_VO_POST\\.?$",
@@ -199,16 +170,8 @@ object RelayAttachments {
         text: String?,
         hasNotificationImage: Boolean = false,
     ): Attachment {
-        if (channel != RelayChannel.WHATSAPP) {
-            return if (hasNotificationImage) {
-                Attachment(Kind.IMAGE, Ephemeral.NONE, State.AVAILABLE)
-            } else {
-                PLAIN_TEXT
-            }
-        }
-
         val trimmed = text?.trim().orEmpty()
-        if (trimmed.isEmpty()) {
+        if (channel != RelayChannel.WHATSAPP || trimmed.isEmpty()) {
             return if (hasNotificationImage) {
                 Attachment(Kind.IMAGE, Ephemeral.NONE, State.AVAILABLE)
             } else {

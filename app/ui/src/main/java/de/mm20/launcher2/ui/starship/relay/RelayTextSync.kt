@@ -1,0 +1,190 @@
+package de.mm20.launcher2.ui.starship.relay
+
+import android.content.Context
+import android.util.Log
+import java.net.HttpURLConnection
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Mirrors outgoing WhatsApp texts from the backup pipeline into [RelayStore].
+ */
+object RelayTextSync {
+    private const val TAG = "RelayTextSync"
+    private const val SINCE_OVERLAP_SEC = 5L
+    private const val BASE_BACKOFF_MS = 2_000L
+    private const val MAX_BACKOFF_MS = 60_000L
+    private const val PREFS_NAME = "relay_text_sync"
+    private const val KEY_SINCE = "RelayTextSync.since"
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlight = AtomicBoolean(false)
+
+    @Volatile
+    private var consecutiveFailures = 0
+
+    @Volatile
+    private var nextRetryAfterMs = 0L
+
+    data class RemoteMessage(
+        val msgId: String,
+        val chatJid: String,
+        val sender: String,
+        val text: String,
+        val tsUnix: Long,
+        val fromMe: Boolean,
+    )
+
+    /** Triggers a background sync of outgoing WhatsApp text messages. */
+    fun syncAsync(context: Context) {
+        val appContext = context.applicationContext
+        scope.launch {
+            runCatching { syncInternal(appContext) }
+                .onFailure { Log.d(TAG, "sync error: ${it.javaClass.simpleName}") }
+        }
+    }
+
+    /** Parses the gateway JSON response, tolerating missing fields and malformed payloads. */
+    fun parseMessagesJson(raw: String): List<RemoteMessage> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        return try {
+            val arr = if (trimmed.startsWith("[")) {
+                JSONArray(trimmed)
+            } else {
+                val root = JSONObject(trimmed)
+                root.optJSONArray("messages") ?: root.optJSONArray("items") ?: JSONArray()
+            }
+            val out = ArrayList<RemoteMessage>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val rawTs = obj.optFlexibleLong("ts_unix")
+                out.add(
+                    RemoteMessage(
+                        msgId = obj.optNonNullString("msg_id"),
+                        chatJid = obj.optNonNullString("chat_jid"),
+                        sender = obj.optNonNullString("sender"),
+                        text = obj.optNonNullString("text"),
+                        tsUnix = if (rawTs > 0L) normalizeToUnixSeconds(rawTs) else 0L,
+                        fromMe = obj.optFlexibleBoolean("from_me"),
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /** Advances the `since` watermark as `(max ts_unix seen) - 5s`, never moving backwards. */
+    fun computeNextSince(currentSince: Long, messages: List<RemoteMessage>): Long {
+        val maxTs = messages.maxOfOrNull { normalizeToUnixSeconds(it.tsUnix) } ?: 0L
+        if (maxTs <= 0L) return currentSince
+        val candidate = (maxTs - SINCE_OVERLAP_SEC).coerceAtLeast(0L)
+        return maxOf(currentSince, candidate)
+    }
+
+    private fun backoffMs(failures: Int): Long {
+        val shift = (failures - 1).coerceIn(0, 5)
+        return minOf(MAX_BACKOFF_MS, BASE_BACKOFF_MS shl shift)
+    }
+
+    private suspend fun syncInternal(
+        context: Context,
+        now: () -> Long = { System.currentTimeMillis() },
+    ) {
+        if (now() < nextRetryAfterMs) return
+        val config = RelayGateway.loadConfig(context) ?: return
+        if (!inFlight.compareAndSet(false, true)) return
+
+        try {
+            RelayGateway.jitterDelay()
+
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val currentSince = prefs.getLong(KEY_SINCE, 0L).coerceAtLeast(0L)
+
+            val messages = fetchMessages(config, currentSince)
+            if (messages == null) {
+                val failures = ++consecutiveFailures
+                nextRetryAfterMs = now() + backoffMs(failures)
+                return
+            }
+
+            consecutiveFailures = 0
+            nextRetryAfterMs = 0L
+
+            var insertedAny = false
+            for (msg in messages) {
+                if (!msg.fromMe) continue
+                if (msg.text.isBlank() || msg.chatJid.isBlank() || msg.tsUnix <= 0L) continue
+                val inserted = RelayStore.insertOutgoingMessage(
+                    context = context,
+                    channel = RelayChannel.WHATSAPP,
+                    chatJid = msg.chatJid,
+                    sender = msg.sender,
+                    body = msg.text,
+                    timestampMs = normalizeToEpochMs(msg.tsUnix),
+                    refresh = false,
+                )
+                if (inserted) insertedAny = true
+            }
+            if (insertedAny) {
+                RelayStore.notifyMessagesChanged()
+            }
+
+            val nextSince = computeNextSince(currentSince, messages)
+            if (nextSince > currentSince) {
+                prefs.edit().putLong(KEY_SINCE, nextSince).apply()
+            }
+        } finally {
+            inFlight.set(false)
+        }
+    }
+
+    private fun fetchMessages(config: RelayGatewayConfig, sinceUnix: Long): List<RemoteMessage>? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = RelayGateway.openGet(
+                url = "${config.baseUrl}/api/relay/messages?since=$sinceUnix&limit=$RELAY_SYNC_LIST_LIMIT",
+                token = config.token,
+                acceptJson = true,
+            )
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                Log.d(TAG, "list messages HTTP $code")
+                return null
+            }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            parseMessagesJson(body)
+        } catch (t: Throwable) {
+            Log.d(TAG, "list messages error: ${t.javaClass.simpleName}")
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun JSONObject.optFlexibleLong(key: String): Long {
+        if (isNull(key)) return 0L
+        return when (val v = opt(key)) {
+            is Number -> v.toLong()
+            is String -> v.trim().let { s -> s.toLongOrNull() ?: s.toDoubleOrNull()?.toLong() ?: 0L }
+            else -> 0L
+        }
+    }
+
+    private fun JSONObject.optFlexibleBoolean(key: String): Boolean {
+        if (isNull(key)) return false
+        return when (val v = opt(key)) {
+            is Boolean -> v
+            is Number -> v.toInt() != 0
+            is String -> v.equals("true", ignoreCase = true) || v == "1"
+            else -> false
+        }
+    }
+}
