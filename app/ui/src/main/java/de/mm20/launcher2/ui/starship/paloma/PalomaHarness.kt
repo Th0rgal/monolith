@@ -92,6 +92,7 @@ object PalomaHarness {
                 overlayVisible = true,
                 backdropBlurEnabled = true,
                 liveTranscript = transcript,
+                streamingReply = "",
                 micAmplitude = amplitude.coerceIn(0f, 1f),
             )
         }

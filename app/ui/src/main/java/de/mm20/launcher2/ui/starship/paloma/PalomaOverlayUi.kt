@@ -292,24 +292,29 @@ fun PalomaBottomOverlayCard(
             }
 
             val codeBg = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f)
-            val userTranscriptStyle = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = 14.5.sp,
-                lineHeight = 20.sp,
+            val bodyTextStyle = MaterialTheme.typography.bodyLarge.copy(
+                fontSize = 15.5.sp,
+                lineHeight = 23.sp,
             )
-            val palomaReplyStyle = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = 16.sp,
-                lineHeight = 24.sp,
-            )
+            val userVoiceColor = meta.copy(alpha = 0.78f)
             val trimmedReply = ui.streamingReply.trim()
             val trimmedTranscript = ui.liveTranscript.trim()
+
+            androidx.compose.runtime.SideEffect {
+                android.util.Log.d(
+                    "PalomaRedraw",
+                    "phase=${ui.phase} replyLen=${trimmedReply.length} transcriptLen=${trimmedTranscript.length} head='${(trimmedReply.ifBlank { trimmedTranscript }).take(28)}'"
+                )
+            }
+
             when {
-                trimmedReply.isNotBlank() -> {
+                trimmedReply.isNotBlank() && ui.phase != PalomaPhase.Listening -> {
                     val formatted = remember(trimmedReply, isDark) {
                         parsePalomaMarkdown(trimmedReply, codeBg)
                     }
                     Text(
                         text = formatted,
-                        style = palomaReplyStyle,
+                        style = bodyTextStyle,
                         color = ink,
                         maxLines = 6,
                         overflow = TextOverflow.Ellipsis,
@@ -319,8 +324,8 @@ fun PalomaBottomOverlayCard(
                     if (trimmedTranscript.isNotBlank()) {
                         Text(
                             text = trimmedTranscript,
-                            style = userTranscriptStyle,
-                            color = meta,
+                            style = bodyTextStyle,
+                            color = userVoiceColor,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -330,8 +335,8 @@ fun PalomaBottomOverlayCard(
                 trimmedTranscript.isNotBlank() -> {
                     Text(
                         text = trimmedTranscript,
-                        style = userTranscriptStyle,
-                        color = meta,
+                        style = bodyTextStyle,
+                        color = userVoiceColor,
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -342,8 +347,8 @@ fun PalomaBottomOverlayCard(
                 else -> {
                     Text(
                         text = "How can I help?",
-                        style = userTranscriptStyle,
-                        color = meta,
+                        style = bodyTextStyle,
+                        color = userVoiceColor,
                     )
                 }
             }
