@@ -2,6 +2,7 @@ package de.mm20.launcher2.ui.starship.relay
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -40,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +54,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -64,6 +68,8 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private data class RelayPalette(
     val bg: Color,
@@ -123,6 +129,11 @@ class RelayInboxActivity : ComponentActivity() {
             RelayInboxRoot(palette = relayPalette(isDark))
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        RelayTextSync.syncAsync(this)
+    }
 }
 
 @Composable
@@ -153,7 +164,10 @@ private fun RelayInboxRoot(palette: RelayPalette) {
                 },
             )
         } else {
-            LaunchedEffect(selectedContact.id) { RelayMediaClient.syncContactAsync(context, selectedContact.id) }
+            LaunchedEffect(selectedContact.id) {
+                RelayMediaClient.syncContactAsync(context, selectedContact.id)
+                RelayTextSync.syncAsync(context)
+            }
             val messages = remember(selectedContact.id, msgVersion) {
                 RelayStore.getMessagesForContact(context, selectedContact.id)
             }
@@ -261,48 +275,47 @@ private fun RelayConversationList(
             .padding(horizontal = 18.dp, vertical = 14.dp),
     ) {
         // Calm header
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        val unackCount = contacts.count { it.hasUnacknowledgedRemote }
+        val viewLabel = if (unackCount > 0) "view $unackCount" else "view"
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 14.dp),
         ) {
-            Column {
-                Text(
-                    text = "RELAY",
-                    fontFamily = OrbMonoFontFamily,
-                    fontSize = 10.5.sp,
-                    letterSpacing = 1.4.sp,
-                    color = palette.fgSubtle,
-                )
+            Text(
+                text = "RELAY",
+                fontFamily = OrbMonoFontFamily,
+                fontSize = 10.5.sp,
+                letterSpacing = 1.4.sp,
+                color = palette.fgSubtle,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+            ) {
                 Text(
                     text = "Messages",
                     fontFamily = OrbDisplaySerifFontFamily,
-                    fontSize = 26.sp,
+                    fontSize = 32.sp,
                     fontWeight = FontWeight.Normal,
                     color = palette.fgStrong,
+                    modifier = Modifier.alignByBaseline(),
                 )
-            }
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(palette.surface)
-                    .border(1.dp, palette.border, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+                Spacer(modifier = Modifier.weight(1f))
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
+                        .alignBy { it.measuredHeight }
+                        .size(5.dp)
                         .clip(CircleShape)
                         .background(palette.green),
                 )
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
-                    text = "STEALTH · 0 VU",
+                    text = viewLabel,
                     fontFamily = OrbMonoFontFamily,
-                    fontSize = 9.5.sp,
-                    letterSpacing = 0.9.sp,
-                    color = palette.fgMuted,
+                    fontSize = 9.sp,
+                    color = palette.fgSubtle,
+                    modifier = Modifier.alignByBaseline(),
                 )
             }
         }
@@ -402,22 +415,12 @@ private fun RelayConversationList(
                             .padding(horizontal = 13.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // Minimalist monogram avatar
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(palette.surfaceHover)
-                                .border(1.dp, palette.border, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = contact.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?",
-                                fontFamily = OrbDisplaySerifFontFamily,
-                                fontSize = 16.sp,
-                                color = palette.fgStrong,
-                            )
-                        }
+                        RelayContactAvatar(
+                            contact = contact,
+                            size = 38.dp,
+                            fontSize = 15.sp,
+                            palette = palette,
+                        )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
@@ -550,10 +553,18 @@ private fun RelayThreadView(
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
+                RelayContactAvatar(
+                    contact = contact,
+                    size = 34.dp,
+                    fontSize = 14.sp,
+                    palette = palette,
+                )
+                Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(
                         text = contact.displayName,
-                        fontFamily = OrbDisplaySerifFontFamily,
+                        fontFamily = OrbBodyFontFamily,
+                        fontWeight = FontWeight.Medium,
                         color = palette.fgStrong,
                         fontSize = 18.sp,
                         maxLines = 1,
@@ -853,6 +864,56 @@ private fun attachmentKindLabel(kind: RelayAttachments.Kind): String = when (kin
     RelayAttachments.Kind.AUDIO -> "audio"
     RelayAttachments.Kind.DOCUMENT -> "document"
     RelayAttachments.Kind.TEXT -> "média"
+}
+
+@Composable
+private fun RelayContactAvatar(
+    contact: RelayContact,
+    size: Dp,
+    fontSize: TextUnit,
+    palette: RelayPalette,
+) {
+    val context = LocalContext.current
+    val photoUri by produceState<Uri?>(
+        initialValue = RelayAvatars.peekCachedForContact(contact),
+        key1 = contact.id,
+        key2 = contact.identities,
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                RelayAvatars.resolveForContact(context, contact)
+            }
+        }
+    }
+    var loadFailed by remember(photoUri) { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(palette.surfaceHover)
+            .border(1.dp, palette.border, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = contact.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+            fontFamily = OrbBodyFontFamily,
+            fontSize = fontSize,
+            fontWeight = FontWeight.Medium,
+            color = palette.fgStrong,
+        )
+        if (photoUri != null && !loadFailed) {
+            AsyncImage(
+                model = photoUri,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onError = { loadFailed = true },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape),
+            )
+        }
+    }
 }
 
 @Composable

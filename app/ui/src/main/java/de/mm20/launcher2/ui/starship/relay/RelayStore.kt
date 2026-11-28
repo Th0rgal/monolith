@@ -205,6 +205,151 @@ object RelayStore {
         _messagesVersion.value = now
     }
 
+    /**
+     * Inserts a mirrored outgoing text message (e.g. sent from the WhatsApp app itself)
+     * without altering read/receipt state on incoming messages.
+     *
+     * Matches an existing identity by trailing digits of [chatJid] against `phone_or_handle`
+     * (same last-8-digits rule as [RelayMediaClient]), or creates a contact + identity if none exists.
+     * Deduplicates against existing messages on the same channel and conversation within ±5s
+     * with equal body.
+     */
+    fun insertOutgoingMessage(
+        context: Context,
+        channel: RelayChannel = RelayChannel.WHATSAPP,
+        chatJid: String,
+        sender: String,
+        body: String,
+        timestampMs: Long,
+    ): Boolean {
+        val cleanBody = body.trim()
+        if (cleanBody.isEmpty() || chatJid.isBlank() || timestampMs <= 0L) return false
+
+        val jidDigits = RelayMediaClient.extractUserDigits(chatJid)
+        val database = db(context)
+
+        var matchedContactId: Long? = null
+        var matchedConversationKey: String? = null
+        var matchedIdentityId: Long? = null
+        var matchedIdentityPhoneBlank = false
+        var crossChannelContactId: Long? = null
+
+        database.rawQuery(
+            "SELECT id, contact_id, channel, conversation_key, phone_or_handle FROM identities",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val idRowId = c.getLong(0)
+                val cid = c.getLong(1)
+                val chCode = c.getString(2)
+                val convKey = c.getString(3)
+                val phoneOrHandle = c.getString(4).orEmpty()
+
+                val phoneDigits = RelayMediaClient.extractUserDigits(phoneOrHandle)
+                val convDigits = RelayMediaClient.extractUserDigits(convKey)
+                val phoneMatches = RelayMediaClient.digitsMatch(jidDigits, phoneDigits)
+                val convMatches = convKey == chatJid || RelayMediaClient.digitsMatch(jidDigits, convDigits)
+
+                if (chCode == channel.code && (phoneMatches || convMatches)) {
+                    matchedContactId = cid
+                    matchedConversationKey = convKey
+                    matchedIdentityId = idRowId
+                    matchedIdentityPhoneBlank = phoneOrHandle.isBlank()
+                    if (phoneMatches) break
+                } else if (crossChannelContactId == null && phoneMatches) {
+                    crossChannelContactId = cid
+                }
+            }
+        }
+
+        if (matchedContactId == null && crossChannelContactId == null && jidDigits.length < 8) {
+            return false
+        }
+
+        val displayName = resolveOutgoingDisplayName(sender, chatJid)
+        val contactId: Long
+        val resolvedConversationKey: String
+
+        val resolvedMatchedContactId = matchedContactId
+        val resolvedMatchedConversationKey = matchedConversationKey
+        val resolvedMatchedIdentityId = matchedIdentityId
+
+        if (resolvedMatchedContactId != null && resolvedMatchedConversationKey != null) {
+            contactId = resolvedMatchedContactId
+            resolvedConversationKey = resolvedMatchedConversationKey
+            if (matchedIdentityPhoneBlank && resolvedMatchedIdentityId != null && jidDigits.isNotEmpty()) {
+                val updateCv = ContentValues().apply { put("phone_or_handle", jidDigits) }
+                database.update("identities", updateCv, "id=?", arrayOf(resolvedMatchedIdentityId.toString()))
+            }
+        } else {
+            contactId = crossChannelContactId ?: run {
+                val contactCv = ContentValues().apply { put("display_name", displayName) }
+                database.insert("contacts", null, contactCv)
+            }
+            resolvedConversationKey = chatJid
+            val idCv = ContentValues().apply {
+                put("contact_id", contactId)
+                put("channel", channel.code)
+                put("conversation_key", resolvedConversationKey)
+                put("raw_title", displayName)
+                put("phone_or_handle", jidDigits)
+            }
+            database.insert("identities", null, idCv)
+        }
+
+        val dupCursor = database.rawQuery(
+            "SELECT id FROM messages WHERE contact_id=? AND channel=? " +
+                "AND (conversation_key=? OR conversation_key=?) " +
+                "AND body=? AND ABS(timestamp - ?) <= 5000 LIMIT 1",
+            arrayOf(
+                contactId.toString(),
+                channel.code,
+                resolvedConversationKey,
+                chatJid,
+                cleanBody,
+                timestampMs.toString(),
+            ),
+        )
+        val isDup = dupCursor.use { it.moveToFirst() }
+        if (isDup) return false
+
+        val cv = ContentValues().apply {
+            put("contact_id", contactId)
+            put("channel", channel.code)
+            put("conversation_key", resolvedConversationKey)
+            put("sender", "Thomas")
+            put("body", cleanBody)
+            put("timestamp", timestampMs)
+            put("is_outgoing", 1)
+            put("is_read_locally", 1)
+            put("is_read_receipt_sent", 1)
+            put("kind", RelayAttachments.Kind.TEXT.dbValue)
+            put("ephemeral", RelayAttachments.Ephemeral.NONE.dbValue)
+            put("state", RelayAttachments.State.FINAL.dbValue)
+            putNull("media_sha256")
+            putNull("media_path")
+        }
+        database.insert("messages", null, cv)
+        refreshContacts()
+        _messagesVersion.value = maxOf(_messagesVersion.value + 1L, System.currentTimeMillis())
+        return true
+    }
+
+    internal fun isBarePhoneNumber(value: String): Boolean {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) return true
+        if (trimmed.contains('@')) return true
+        val stripped = trimmed.filter { it !in "+- ()._" }
+        return stripped.isNotEmpty() && stripped.all { it.isDigit() }
+    }
+
+    internal fun resolveOutgoingDisplayName(sender: String, chatJid: String): String {
+        val trimmed = sender.trim()
+        if (!isBarePhoneNumber(trimmed)) return trimmed
+        val digits = RelayMediaClient.extractUserDigits(chatJid)
+        return digits.ifBlank { chatJid.substringBefore('@').ifBlank { chatJid } }
+    }
+
     fun markReadLocally(context: Context, contactId: Long) {
         val database = db(context)
         database.execSQL(

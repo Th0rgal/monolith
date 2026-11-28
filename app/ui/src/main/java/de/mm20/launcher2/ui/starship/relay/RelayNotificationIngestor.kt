@@ -105,6 +105,7 @@ object RelayNotificationIngestor {
             }
         }
         if (hasWhatsappPlaceholder) RelayMediaClient.syncPendingAsync(context)
+        if (channel == RelayChannel.WHATSAPP) RelayTextSync.syncAsync(context)
     }
 
     fun hasQuickReply(channel: RelayChannel, conversationKey: String): Boolean {
