@@ -2,6 +2,7 @@ package de.mm20.launcher2.ui.starship.relay
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import de.mm20.launcher2.ui.starship.paloma.PalomaConfig
@@ -51,6 +52,11 @@ data class RelayMessage(
     val isOutgoing: Boolean,
     val isReadLocally: Boolean,
     val isReadReceiptSent: Boolean,
+    val kind: RelayAttachments.Kind = RelayAttachments.Kind.TEXT,
+    val ephemeral: RelayAttachments.Ephemeral = RelayAttachments.Ephemeral.NONE,
+    val state: RelayAttachments.State = RelayAttachments.State.FINAL,
+    val mediaSha256: String? = null,
+    val mediaPath: String? = null,
 )
 
 data class RelayContact(
@@ -79,10 +85,15 @@ object RelayStore {
     private val _messagesVersion = MutableStateFlow(0L)
     val messagesVersion: StateFlow<Long> = _messagesVersion.asStateFlow()
 
+    private const val MESSAGE_COLUMNS =
+        "id, contact_id, channel, conversation_key, sender, body, timestamp, " +
+            "is_outgoing, is_read_locally, is_read_receipt_sent, " +
+            "kind, ephemeral, state, media_sha256, media_path"
+
     @Synchronized
     fun init(context: Context) {
         if (dbHelper == null) {
-            dbHelper = RelayDbHelper(context.applicationContext)
+            dbHelper = RelayDbHelper(context.applicationContext, version = 2)
             refreshContacts()
         }
     }
@@ -101,8 +112,9 @@ object RelayStore {
         body: String,
         timestamp: Long,
         phoneOrHandle: String = "",
+        hasNotificationImage: Boolean = false,
     ) {
-        if (body.isBlank()) return
+        if (body.isBlank() && !hasNotificationImage) return
         val database = db(context)
         val contactId = findOrCreateContactForIdentity(database, channel, conversationKey, rawTitle, phoneOrHandle)
 
@@ -114,6 +126,12 @@ object RelayStore {
         val isDup = dupCursor.use { it.moveToFirst() }
         if (isDup) return
 
+        val attachment = RelayAttachments.classify(
+            channel = channel,
+            text = body,
+            hasNotificationImage = hasNotificationImage,
+        )
+
         val cv = ContentValues().apply {
             put("contact_id", contactId)
             put("channel", channel.code)
@@ -124,6 +142,11 @@ object RelayStore {
             put("is_outgoing", 0)
             put("is_read_locally", 0)
             put("is_read_receipt_sent", 0)
+            put("kind", attachment.kind.dbValue)
+            put("ephemeral", attachment.ephemeral.dbValue)
+            put("state", attachment.state.dbValue)
+            putNull("media_sha256")
+            putNull("media_path")
         }
         database.insert("messages", null, cv)
         refreshContacts()
@@ -166,6 +189,11 @@ object RelayStore {
             put("is_outgoing", 1)
             put("is_read_locally", 1)
             put("is_read_receipt_sent", 1)
+            put("kind", RelayAttachments.Kind.TEXT.dbValue)
+            put("ephemeral", RelayAttachments.Ephemeral.NONE.dbValue)
+            put("state", RelayAttachments.State.FINAL.dbValue)
+            putNull("media_sha256")
+            putNull("media_path")
         }
         database.insert("messages", null, cv)
         // Replying also acknowledges local unread messages on that channel
@@ -219,30 +247,35 @@ object RelayStore {
         _messagesVersion.value = System.currentTimeMillis()
     }
 
+    private fun readMessageRow(c: Cursor): RelayMessage = RelayMessage(
+        id = c.getLong(0),
+        contactId = c.getLong(1),
+        channel = RelayChannel.fromCode(c.getString(2)),
+        conversationKey = c.getString(3),
+        sender = c.getString(4),
+        body = c.getString(5),
+        timestamp = c.getLong(6),
+        isOutgoing = c.getInt(7) == 1,
+        isReadLocally = c.getInt(8) == 1,
+        isReadReceiptSent = c.getInt(9) == 1,
+        kind = RelayAttachments.Kind.fromDb(c.getString(10)),
+        ephemeral = RelayAttachments.Ephemeral.fromDb(c.getString(11)),
+        state = RelayAttachments.State.fromDb(c.getString(12)),
+        mediaSha256 = if (c.isNull(13)) null else c.getString(13),
+        mediaPath = if (c.isNull(14)) null else c.getString(14),
+    )
+
     fun getMessagesForContact(context: Context, contactId: Long): List<RelayMessage> {
         val database = db(context)
         val out = mutableListOf<RelayMessage>()
         val c = database.rawQuery(
-            "SELECT id, contact_id, channel, conversation_key, sender, body, timestamp, is_outgoing, is_read_locally, is_read_receipt_sent " +
+            "SELECT $MESSAGE_COLUMNS " +
                 "FROM messages WHERE contact_id=? ORDER BY timestamp ASC LIMIT 200",
             arrayOf(contactId.toString()),
         )
         c.use {
             while (it.moveToNext()) {
-                out.add(
-                    RelayMessage(
-                        id = it.getLong(0),
-                        contactId = it.getLong(1),
-                        channel = RelayChannel.fromCode(it.getString(2)),
-                        conversationKey = it.getString(3),
-                        sender = it.getString(4),
-                        body = it.getString(5),
-                        timestamp = it.getLong(6),
-                        isOutgoing = it.getInt(7) == 1,
-                        isReadLocally = it.getInt(8) == 1,
-                        isReadReceiptSent = it.getInt(9) == 1,
-                    )
-                )
+                out.add(readMessageRow(it))
             }
         }
         return out
@@ -311,23 +344,12 @@ object RelayStore {
         val result = contactRows.map { (cid, name) ->
             var lastMsg: RelayMessage? = null
             database.rawQuery(
-                "SELECT id, contact_id, channel, conversation_key, sender, body, timestamp, is_outgoing, is_read_locally, is_read_receipt_sent " +
+                "SELECT $MESSAGE_COLUMNS " +
                     "FROM messages WHERE contact_id=? ORDER BY timestamp DESC LIMIT 1",
                 arrayOf(cid.toString()),
             ).use { c ->
                 if (c.moveToFirst()) {
-                    lastMsg = RelayMessage(
-                        id = c.getLong(0),
-                        contactId = c.getLong(1),
-                        channel = RelayChannel.fromCode(c.getString(2)),
-                        conversationKey = c.getString(3),
-                        sender = c.getString(4),
-                        body = c.getString(5),
-                        timestamp = c.getLong(6),
-                        isOutgoing = c.getInt(7) == 1,
-                        isReadLocally = c.getInt(8) == 1,
-                        isReadReceiptSent = c.getInt(9) == 1,
-                    )
+                    lastMsg = readMessageRow(c)
                 }
             }
             var unreadLocal = 0
@@ -356,7 +378,10 @@ object RelayStore {
         _contacts.value = result
     }
 
-    private class RelayDbHelper(context: Context) : SQLiteOpenHelper(context, "relay_inbox.db", null, 1) {
+    private class RelayDbHelper(
+        context: Context,
+        version: Int = 2,
+    ) : SQLiteOpenHelper(context, "relay_inbox.db", null, version) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 """
@@ -390,14 +415,43 @@ object RelayStore {
                     timestamp INTEGER NOT NULL,
                     is_outgoing INTEGER NOT NULL DEFAULT 0,
                     is_read_locally INTEGER NOT NULL DEFAULT 0,
-                    is_read_receipt_sent INTEGER NOT NULL DEFAULT 0
+                    is_read_receipt_sent INTEGER NOT NULL DEFAULT 0,
+                    kind TEXT NOT NULL DEFAULT 'text',
+                    ephemeral TEXT NOT NULL DEFAULT 'none',
+                    state TEXT NOT NULL DEFAULT 'final',
+                    media_sha256 TEXT,
+                    media_path TEXT
                 )
                 """.trimIndent()
             )
             db.execSQL("CREATE INDEX idx_msg_contact_ts ON messages(contact_id, timestamp)")
+            db.execSQL("CREATE INDEX idx_msg_state ON messages(contact_id, state)")
             db.execSQL("CREATE INDEX idx_id_chan_key ON identities(channel, conversation_key)")
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                val existingColumns = mutableSetOf<String>()
+                db.rawQuery("PRAGMA table_info(messages)", null).use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    while (c.moveToNext()) {
+                        if (nameIdx >= 0) existingColumns.add(c.getString(nameIdx))
+                    }
+                }
+                val v2Columns = listOf(
+                    "kind" to "TEXT NOT NULL DEFAULT 'text'",
+                    "ephemeral" to "TEXT NOT NULL DEFAULT 'none'",
+                    "state" to "TEXT NOT NULL DEFAULT 'final'",
+                    "media_sha256" to "TEXT",
+                    "media_path" to "TEXT",
+                )
+                for ((colName, colDef) in v2Columns) {
+                    if (colName !in existingColumns) {
+                        db.execSQL("ALTER TABLE messages ADD COLUMN $colName $colDef")
+                    }
+                }
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_msg_state ON messages(contact_id, state)")
+            }
+        }
     }
 }
