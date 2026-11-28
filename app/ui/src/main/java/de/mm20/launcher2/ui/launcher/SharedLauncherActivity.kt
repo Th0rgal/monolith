@@ -502,44 +502,11 @@ abstract class SharedLauncherActivity(
                                         blurEnabled = isAtLeastApiLevel(33)
                                     )
                                     val homeBlurProgress by de.mm20.launcher2.ui.starship.MonolithDesign.homeBlurProgress.collectAsState()
-                                    var hingeFoldProgress by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-                                    androidx.compose.runtime.DisposableEffect(this@SharedLauncherActivity) {
-                                        val sm = getSystemService(android.content.Context.SENSOR_SERVICE) as? android.hardware.SensorManager
-                                        val hingeSensor = sm?.getDefaultSensor(android.hardware.Sensor.TYPE_HINGE_ANGLE)
-                                        val listener = if (hingeSensor != null) {
-                                            object : android.hardware.SensorEventListener {
-                                                override fun onSensorChanged(event: android.hardware.SensorEvent) {
-                                                    val angle = event.values.firstOrNull() ?: 180f
-                                                    // 170 deg (flat) -> 0f, 95 deg (half-folded) -> 1f
-                                                    hingeFoldProgress = ((170f - angle) / 75f).coerceIn(0f, 1f)
-                                                }
-                                                override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {}
-                                            }
-                                        } else null
-                                        if (listener != null && hingeSensor != null) {
-                                            sm.registerListener(listener, hingeSensor, android.hardware.SensorManager.SENSOR_DELAY_UI)
-                                        }
-                                        onDispose {
-                                            if (listener != null) sm?.unregisterListener(listener)
-                                        }
-                                    }
-                                    val effectiveBlurProgress = maxOf(homeBlurProgress.coerceIn(0f, 1f), hingeFoldProgress * 0.85f)
-                                    val homeBlurRadius = (28f * effectiveBlurProgress).dp
+                                    val homeBlurRadius = (28f * homeBlurProgress.coerceIn(0f, 1f)).dp
                                     androidx.compose.foundation.layout.Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .then(
-                                                if (effectiveBlurProgress < 0.05f) {
-                                                    Modifier.hazeSource(state = wallpaperHazeState)
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
-                                            .graphicsLayer {
-                                                val s = 1f + 0.035f * effectiveBlurProgress
-                                                scaleX = s
-                                                scaleY = s
-                                            }
+                                            .hazeSource(state = wallpaperHazeState)
                                     ) {
                                         androidx.compose.animation.Crossfade(
                                             targetState = LocalDarkTheme.current,
