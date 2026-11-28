@@ -172,8 +172,9 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
         }
     }
 
-    private fun isGlobalDarkMode(): Boolean {
-        val uiMode = Resources.getSystem().configuration.uiMode
+    private fun isGlobalDarkMode(view: View? = null): Boolean {
+        val ctxUiMode = view?.context?.applicationContext?.resources?.configuration?.uiMode
+        val uiMode = ctxUiMode ?: Resources.getSystem().configuration.uiMode
         return (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     }
 
@@ -198,10 +199,8 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                     if (tv.typeface !== michelangelus) {
                         tv.typeface = michelangelus
                     }
-                    // Use global Resources.getSystem() uiMode (Display #1 forces night in mot-cli).
-                    if (!isGlobalDarkMode()) {
-                        tv.setTextColor(0xFF111318.toInt())
-                    }
+                    val dark = isGlobalDarkMode(tv)
+                    tv.setTextColor(if (dark) 0xFFF4F4F5.toInt() else 0xFF111318.toInt())
                 }
             }
 
@@ -216,8 +215,9 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                 Int::class.javaPrimitiveType,
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (isLockClockView(param.thisObject) && !isGlobalDarkMode()) {
-                            param.args[0] = 0xFF111318.toInt()
+                        if (isLockClockView(param.thisObject)) {
+                            val dark = isGlobalDarkMode(param.thisObject as? View)
+                            param.args[0] = if (dark) 0xFFF4F4F5.toInt() else 0xFF111318.toInt()
                         }
                     }
                 },
