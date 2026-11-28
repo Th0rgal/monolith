@@ -62,6 +62,7 @@ object RelayNotificationIngestor {
             actionCache[cacheKey(channel, conversationKey)] = CachedActions(replyAct, replyInput, markReadPi)
         }
 
+        var hasWhatsappPlaceholder = false
         // Extract full MessagingStyle if present, otherwise fallback to EXTRA_TEXT
         val messagingStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notif)
         if (messagingStyle != null && messagingStyle.messages.isNotEmpty()) {
@@ -78,6 +79,11 @@ object RelayNotificationIngestor {
                     body = text,
                     timestamp = if (m.timestamp > 0L) m.timestamp else sbn.postTime,
                 )
+                if (channel == RelayChannel.WHATSAPP &&
+                    RelayAttachments.classify(channel = channel, text = text, hasNotificationImage = false).state.dbValue == "placeholder"
+                ) {
+                    hasWhatsappPlaceholder = true
+                }
             }
         } else {
             val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
@@ -91,8 +97,14 @@ object RelayNotificationIngestor {
                     body = text,
                     timestamp = sbn.postTime,
                 )
+                if (channel == RelayChannel.WHATSAPP &&
+                    RelayAttachments.classify(channel = channel, text = text, hasNotificationImage = false).state.dbValue == "placeholder"
+                ) {
+                    hasWhatsappPlaceholder = true
+                }
             }
         }
+        if (hasWhatsappPlaceholder) RelayMediaClient.syncPendingAsync(context)
     }
 
     fun hasQuickReply(channel: RelayChannel, conversationKey: String): Boolean {

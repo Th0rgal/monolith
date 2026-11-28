@@ -281,6 +281,65 @@ object RelayStore {
         return out
     }
 
+    fun updateMediaState(
+        context: Context,
+        msgId: Long,
+        state: String,
+        sha256: String?,
+        path: String?,
+    ) {
+        val database = db(context)
+        val cv = ContentValues().apply {
+            put("state", state)
+            put("media_sha256", sha256)
+            put("media_path", path)
+        }
+        database.update("messages", cv, "id=?", arrayOf(msgId.toString()))
+        refreshContacts()
+        _messagesVersion.value = maxOf(_messagesVersion.value + 1L, System.currentTimeMillis())
+    }
+
+    fun updateMediaState(
+        context: Context,
+        msgId: Long,
+        state: RelayAttachments.State,
+        sha256: String?,
+        path: String?,
+    ) = updateMediaState(context, msgId, state.dbValue, sha256, path)
+
+    fun placeholderMessages(context: Context, contactId: Long? = null): List<RelayMessage> {
+        val database = db(context)
+        val out = mutableListOf<RelayMessage>()
+        val c = if (contactId != null) {
+            database.rawQuery(
+                "SELECT $MESSAGE_COLUMNS " +
+                    "FROM messages WHERE contact_id=? AND state='placeholder' ORDER BY timestamp DESC LIMIT 200",
+                arrayOf(contactId.toString()),
+            )
+        } else {
+            database.rawQuery(
+                "SELECT $MESSAGE_COLUMNS " +
+                    "FROM messages WHERE state='placeholder' ORDER BY timestamp DESC LIMIT 200",
+                null,
+            )
+        }
+        c.use {
+            while (it.moveToNext()) {
+                out.add(readMessageRow(it))
+            }
+        }
+        return out
+    }
+
+    fun latestPlaceholderTimestampMs(context: Context): Long? {
+        val database = db(context)
+        val c = database.rawQuery(
+            "SELECT MAX(timestamp) FROM messages WHERE state='placeholder'",
+            null,
+        )
+        return c.use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
+    }
+
     private fun findOrCreateContactForIdentity(
         database: SQLiteDatabase,
         channel: RelayChannel,

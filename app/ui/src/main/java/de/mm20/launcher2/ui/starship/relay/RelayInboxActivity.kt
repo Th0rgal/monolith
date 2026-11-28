@@ -147,6 +147,7 @@ private fun RelayInboxRoot(palette: RelayPalette) {
                 },
             )
         } else {
+            LaunchedEffect(selectedContact.id) { RelayMediaClient.syncContactAsync(context, selectedContact.id) }
             val messages = remember(selectedContact.id, msgVersion) {
                 RelayStore.getMessagesForContact(context, selectedContact.id)
             }
