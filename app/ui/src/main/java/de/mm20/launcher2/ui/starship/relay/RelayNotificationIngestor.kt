@@ -5,6 +5,10 @@ import android.app.PendingIntent
 import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
 import android.service.notification.StatusBarNotification
@@ -12,13 +16,42 @@ import android.telephony.SmsManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
- * Mirrors incoming WhatsApp, Signal, Telegram, and SMS notifications into [RelayStore]
- * and caches their Reply and Mark-as-Read actions for the inbox UI.
+ * Mirrors incoming WhatsApp, Signal, Telegram, and SMS notifications into [RelayStore],
+ * caches their Reply / Mark-as-Read actions, and extracts contact avatars & identity keys.
  */
 object RelayNotificationIngestor {
     private const val TAG = "RelayIngestor"
+
+    private val SYSTEM_NOISE_TITLES = setOf(
+        "whatsapp",
+        "telegram",
+        "signal",
+        "messages",
+        "recent whatsapp messages",
+        "whatsapp web",
+    )
+
+    private val SYSTEM_NOISE_BODY_REGEX = Regex(
+        "^(?:" +
+            "checking for new messages|" +
+            "waiting for messages|" +
+            "backup in progress|" +
+            "\\d+\\s+new messages?(?:\\s+from\\s+\\d+\\s+chats?)?|" +
+            "\\d+\\s+messages?\\s+from\\s+\\d+\\s+chats?|" +
+            "\\d+\\s+nouveaux?\\s+messages?.*|" +
+            "recherche de nouveaux messages.*|" +
+            "sauvegarde en cours.*" +
+            ")$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val avatarScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     data class CachedActions(
         val replyAction: Notification.Action? = null,
@@ -34,6 +67,7 @@ object RelayNotificationIngestor {
         val channel = RelayChannel.fromPackage(sbn.packageName) ?: return
         val notif = sbn.notification ?: return
         if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        if ((notif.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
 
         val extras = notif.extras ?: return
         val rawTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
@@ -41,7 +75,21 @@ object RelayNotificationIngestor {
             ?: return
         if (rawTitle.isBlank()) return
 
+        val messagingStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notif)
+        val hasMessagingMessages = messagingStyle != null && messagingStyle.messages.isNotEmpty()
+
+        // Skip generic app-status notifications ("WhatsApp", "Telegram", "Recent WhatsApp messages", etc.)
+        if (!hasMessagingMessages) {
+            val normTitle = rawTitle.lowercase()
+            if (normTitle in SYSTEM_NOISE_TITLES || normTitle.startsWith("recent whatsapp")) return
+            val fallbackBody = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+            if (fallbackBody.isBlank() || SYSTEM_NOISE_BODY_REGEX.matches(fallbackBody)) return
+        }
+
         val conversationKey = sbn.tag?.takeIf { it.isNotBlank() } ?: rawTitle
+        val shortcutId = notif.shortcutId?.trim().orEmpty()
+        val externalKey = resolveExternalKey(channel, shortcutId)
+        val phoneOrHandle = resolvePhoneOrHandle(context, channel, shortcutId, rawTitle, messagingStyle)
 
         // Cache Reply and Mark-as-Read actions
         var replyAct: Notification.Action? = null
@@ -63,8 +111,11 @@ object RelayNotificationIngestor {
         }
 
         var hasWhatsappPlaceholder = false
-        fun ingestMessage(sender: String, body: String, timestamp: Long) {
-            RelayStore.ingestIncomingMessage(
+        var resolvedContactId = -1L
+        val hasExtraPicture = extras.containsKey(Notification.EXTRA_PICTURE)
+
+        fun ingestMessage(sender: String, body: String, timestamp: Long, hasImg: Boolean) {
+            val cid = RelayStore.ingestIncomingMessage(
                 context = context,
                 channel = channel,
                 conversationKey = conversationKey,
@@ -72,31 +123,127 @@ object RelayNotificationIngestor {
                 sender = sender,
                 body = body,
                 timestamp = timestamp,
+                phoneOrHandle = phoneOrHandle,
+                externalKey = externalKey,
+                hasNotificationImage = hasImg,
             )
+            if (cid > 0L) resolvedContactId = cid
             if (channel == RelayChannel.WHATSAPP &&
-                RelayAttachments.classify(channel, body).state == RelayAttachments.State.PLACEHOLDER
+                RelayAttachments.classify(channel, body, hasImg).state == RelayAttachments.State.PLACEHOLDER
             ) {
                 hasWhatsappPlaceholder = true
             }
         }
 
-        // Extract MessagingStyle messages when present, otherwise fall back to EXTRA_TEXT
-        val messagingStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notif)
-        if (messagingStyle != null && messagingStyle.messages.isNotEmpty()) {
-            for (m in messagingStyle.messages) {
+        if (hasMessagingMessages) {
+            for (m in messagingStyle!!.messages) {
                 val text = m.text?.toString()?.trim().orEmpty()
-                if (text.isBlank()) continue
+                val msgHasImage = m.dataUri != null && m.dataMimeType?.startsWith("image/", ignoreCase = true) == true
+                if (text.isBlank() && !msgHasImage) continue
                 val sender = m.person?.name?.toString()?.trim().orEmpty().ifBlank { rawTitle }
-                ingestMessage(sender, text, if (m.timestamp > 0L) m.timestamp else sbn.postTime)
+                ingestMessage(
+                    sender = sender,
+                    body = text,
+                    timestamp = if (m.timestamp > 0L) m.timestamp else sbn.postTime,
+                    hasImg = msgHasImage,
+                )
             }
         } else {
             val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-            if (text.isNotBlank()) {
-                ingestMessage(rawTitle, text, sbn.postTime)
+            if (text.isNotBlank() || hasExtraPicture) {
+                ingestMessage(rawTitle, text, sbn.postTime, hasExtraPicture)
             }
         }
+
+        // Persist contact avatar bitmap directly from notification (works even without Google Contacts photo)
+        if (resolvedContactId > 0L) {
+            extractNotificationAvatarBitmap(context, notif, messagingStyle)?.let { bmp ->
+                val targetCid = resolvedContactId
+                val appContext = context.applicationContext
+                avatarScope.launch {
+                    RelayAvatars.saveNotificationAvatar(appContext, targetCid, bmp)
+                }
+            }
+        }
+
         if (hasWhatsappPlaceholder) RelayMediaClient.syncPendingAsync(context)
-        if (channel == RelayChannel.WHATSAPP) RelayTextSync.syncAsync(context)
+        when (channel) {
+            RelayChannel.WHATSAPP, RelayChannel.TELEGRAM, RelayChannel.SIGNAL -> RelayTextSync.syncAsync(context)
+            RelayChannel.SMS -> RelaySmsSync.syncAsync(context)
+        }
+    }
+
+    private fun resolveExternalKey(channel: RelayChannel, shortcutId: String): String {
+        if (shortcutId.isBlank()) return ""
+        return when (channel) {
+            RelayChannel.WHATSAPP -> shortcutId
+            RelayChannel.TELEGRAM -> extractTelegramChatId(shortcutId)?.let { "tg:$it" } ?: shortcutId
+            RelayChannel.SIGNAL -> shortcutId
+            RelayChannel.SMS -> normalizePhoneDigits(shortcutId).ifBlank { shortcutId }
+        }
+    }
+
+    private fun resolvePhoneOrHandle(
+        context: Context,
+        channel: RelayChannel,
+        shortcutId: String,
+        rawTitle: String,
+        messagingStyle: NotificationCompat.MessagingStyle?,
+    ): String {
+        // 1. Check shortcutId when it contains an actual phone JID (not @lid / tg id)
+        if (shortcutId.isNotBlank()) {
+            if (channel == RelayChannel.WHATSAPP && shortcutId.endsWith("@s.whatsapp.net", ignoreCase = true)) {
+                val d = normalizePhoneDigits(shortcutId)
+                if (d.length >= RELAY_MIN_MATCH_DIGITS) return d
+            } else if (channel == RelayChannel.SMS || channel == RelayChannel.SIGNAL) {
+                val d = normalizePhoneDigits(shortcutId)
+                if (d.length >= RELAY_MIN_MATCH_DIGITS) return d
+            }
+        }
+
+        // 2. Check MessagingStyle Person URI (tel:... or content://com.android.contacts/...)
+        messagingStyle?.messages?.lastOrNull()?.person?.uri?.let { uriStr ->
+            val resolved = RelayAvatars.resolvePhoneFromPersonUri(context, uriStr)
+            if (resolved.length >= RELAY_MIN_MATCH_DIGITS) return resolved
+        }
+
+        // 3. Fallback: rawTitle if it is a bare phone number
+        if (RelayStore.isBarePhoneNumber(rawTitle)) {
+            val d = normalizePhoneDigits(rawTitle)
+            if (d.length >= RELAY_MIN_MATCH_DIGITS) return d
+        }
+        return ""
+    }
+
+    private fun extractNotificationAvatarBitmap(
+        context: Context,
+        notif: Notification,
+        messagingStyle: NotificationCompat.MessagingStyle?,
+    ): Bitmap? {
+        return try {
+            // 1. Prefer Notification.getLargeIcon() (WhatsApp/Telegram/SMS populate 144x144 contact photo here)
+            notif.getLargeIcon()?.loadDrawable(context)?.let { drawableToBitmap(it) }?.let { return it }
+
+            // 2. Fallback: MessagingStyle person icon (last incoming sender)
+            val personIcon = messagingStyle?.messages?.lastOrNull { it.person?.icon != null }?.person?.icon
+            personIcon?.toIcon(context)?.loadDrawable(context)?.let { drawableToBitmap(it) }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun drawableToBitmap(drawable: Drawable): Bitmap? {
+        if (drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled) {
+            return drawable.bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        val w = drawable.intrinsicWidth.takeIf { it > 0 } ?: 144
+        val h = drawable.intrinsicHeight.takeIf { it > 0 } ?: 144
+        if (w <= 0 || h <= 0) return null
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        return bmp
     }
 
     fun sendReply(
@@ -163,7 +310,14 @@ object RelayNotificationIngestor {
                     true
                 }
                 RelayChannel.WHATSAPP -> {
-                    val uri = Uri.parse("https://wa.me/${Uri.encode(identity.phoneOrHandle)}?text=${Uri.encode(text)}")
+                    val phone = identity.phoneOrHandle.ifBlank {
+                        if (identity.externalKey.endsWith("@s.whatsapp.net", ignoreCase = true)) {
+                            normalizePhoneDigits(identity.externalKey)
+                        } else {
+                            ""
+                        }
+                    }
+                    val uri = Uri.parse("https://wa.me/${Uri.encode(phone)}?text=${Uri.encode(text)}")
                     context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     true
                 }

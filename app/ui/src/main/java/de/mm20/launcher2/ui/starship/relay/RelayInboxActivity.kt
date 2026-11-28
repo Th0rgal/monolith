@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -123,6 +124,7 @@ class RelayInboxActivity : ComponentActivity() {
             navigationBarStyle = if (isDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
         RelayStore.init(this)
+        RelayStore.purgeSystemNoiseContacts(this)
         setContent {
             RelayInboxRoot(palette = relayPalette(isDark))
         }
@@ -131,6 +133,7 @@ class RelayInboxActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         RelayTextSync.syncAsync(this)
+        RelaySmsSync.syncAsync(this)
     }
 }
 
@@ -141,8 +144,13 @@ private fun RelayInboxRoot(palette: RelayPalette) {
     val msgVersion by RelayStore.messagesVersion.collectAsState()
     var selectedContactId by remember { mutableStateOf<Long?>(null) }
     var showMergeDialogFor by remember { mutableStateOf<RelayContact?>(null) }
+    var showDeleteDialogFor by remember { mutableStateOf<RelayContact?>(null) }
 
     val selectedContact = contacts.firstOrNull { it.id == selectedContactId }
+
+    BackHandler(enabled = selectedContact != null) {
+        selectedContactId = null
+    }
 
     Box(
         modifier = Modifier
@@ -160,11 +168,17 @@ private fun RelayInboxRoot(palette: RelayPalette) {
                     RelayStore.markReadLocally(context, c.id)
                     selectedContactId = c.id
                 },
+                onRefresh = {
+                    RelayTextSync.syncNowAsync(context)
+                    RelaySmsSync.syncNowAsync(context)
+                    RelayMediaClient.syncPendingAsync(context)
+                },
             )
         } else {
             LaunchedEffect(selectedContact.id) {
                 RelayMediaClient.syncContactAsync(context, selectedContact.id)
                 RelayTextSync.syncAsync(context)
+                RelaySmsSync.syncAsync(context)
             }
             val messages = remember(selectedContact.id, msgVersion) {
                 RelayStore.getMessagesForContact(context, selectedContact.id)
@@ -176,11 +190,53 @@ private fun RelayInboxRoot(palette: RelayPalette) {
                 onBack = { selectedContactId = null },
                 onMarkSeenRemote = { RelayNotificationIngestor.sendMarkAsRead(context, selectedContact) },
                 onRequestMerge = { showMergeDialogFor = selectedContact },
+                onRequestDelete = { showDeleteDialogFor = selectedContact },
                 onSend = { identity, text ->
                     RelayNotificationIngestor.sendReply(context, selectedContact.id, identity, text)
                 },
             )
         }
+    }
+
+    val deleteTarget = showDeleteDialogFor
+    if (deleteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialogFor = null },
+            containerColor = palette.surface,
+            titleContentColor = palette.fgStrong,
+            textContentColor = palette.fgMuted,
+            title = {
+                Text(
+                    text = "Supprimer « ${deleteTarget.displayName} » ?",
+                    fontFamily = OrbBodyFontFamily,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Text(
+                    text = "Supprime uniquement la copie locale dans Relay (aucun impact sur WhatsApp, Telegram, Signal ou SMS).",
+                    fontFamily = OrbBodyFontFamily,
+                    fontSize = 14.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        RelayStore.deleteContact(context, deleteTarget.id)
+                        if (selectedContactId == deleteTarget.id) selectedContactId = null
+                        showDeleteDialogFor = null
+                    },
+                ) {
+                    Text("Supprimer", fontFamily = OrbBodyFontFamily, color = Color(0xFFF87171))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialogFor = null }) {
+                    Text("Annuler", fontFamily = OrbBodyFontFamily, color = palette.fgMuted)
+                }
+            },
+        )
     }
 
     val mergeSource = showMergeDialogFor
@@ -251,6 +307,7 @@ private fun RelayConversationList(
     contacts: List<RelayContact>,
     palette: RelayPalette,
     onSelect: (RelayContact) -> Unit,
+    onRefresh: () -> Unit,
 ) {
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     var activeFilter by remember { mutableStateOf<RelayChannel?>(null) }
@@ -314,6 +371,18 @@ private fun RelayConversationList(
                     fontSize = 9.sp,
                     color = palette.fgSubtle,
                     modifier = Modifier.alignByBaseline(),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "⟳",
+                    fontFamily = OrbBodyFontFamily,
+                    fontSize = 15.sp,
+                    color = palette.fgMuted,
+                    modifier = Modifier
+                        .alignByBaseline()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onRefresh)
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                 )
             }
         }
@@ -515,6 +584,7 @@ private fun RelayThreadView(
     onBack: () -> Unit,
     onMarkSeenRemote: () -> Unit,
     onRequestMerge: () -> Unit,
+    onRequestDelete: () -> Unit,
     onSend: (RelayIdentity, String) -> Boolean,
 ) {
     val listState = rememberLazyListState()
@@ -606,6 +676,18 @@ private fun RelayThreadView(
                         .clickable(onClick = onRequestMerge)
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
+                Text(
+                    text = "×",
+                    fontFamily = OrbBodyFontFamily,
+                    fontSize = 13.sp,
+                    color = palette.fgSubtle,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.surface)
+                        .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+                        .clickable(onClick = onRequestDelete)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
             }
         }
 
@@ -635,6 +717,20 @@ private fun RelayThreadView(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             ChannelChip(m.channel)
+                            if (!m.isOutgoing &&
+                                m.sender.isNotBlank() &&
+                                !m.sender.equals(contact.displayName, ignoreCase = true)
+                            ) {
+                                Text(
+                                    text = m.sender,
+                                    fontFamily = OrbBodyFontFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.fgMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             Text(
                                 text = timeFmt.format(Date(m.timestamp)),
                                 fontFamily = OrbMonoFontFamily,
@@ -874,17 +970,26 @@ private fun RelayContactAvatar(
     palette: RelayPalette,
 ) {
     val context = LocalContext.current
-    var photoUri by remember(contact.id, contact.identities) {
-        mutableStateOf<Uri?>(RelayAvatars.peekCachedForContact(contact))
+    val localAvatarFile = remember(contact.avatarPath) {
+        contact.avatarPath
+            ?.takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+            ?.takeIf { it.isFile && it.length() > 0L }
     }
-    LaunchedEffect(contact.id, contact.identities) {
-        if (photoUri == null) {
+    var photoUri by remember(contact.id, contact.identities, localAvatarFile) {
+        mutableStateOf<Uri?>(
+            if (localAvatarFile != null) null else RelayAvatars.peekCachedForContact(contact),
+        )
+    }
+    LaunchedEffect(contact.id, contact.identities, localAvatarFile) {
+        if (localAvatarFile == null && photoUri == null) {
             photoUri = withContext(Dispatchers.IO) {
                 RelayAvatars.resolveForContact(context, contact)
             }
         }
     }
-    var loadFailed by remember(photoUri) { mutableStateOf(false) }
+    val imageModel: Any? = localAvatarFile ?: photoUri
+    var loadFailed by remember(imageModel) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -901,9 +1006,9 @@ private fun RelayContactAvatar(
             fontWeight = FontWeight.Medium,
             color = palette.fgStrong,
         )
-        if (photoUri != null && !loadFailed) {
+        if (imageModel != null && !loadFailed) {
             AsyncImage(
-                model = photoUri,
+                model = imageModel,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 onError = { loadFailed = true },

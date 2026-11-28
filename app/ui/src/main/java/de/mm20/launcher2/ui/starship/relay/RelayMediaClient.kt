@@ -19,7 +19,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Syncs media attachment placeholders from the backup gateway into the app's no-backup directory.
+ * Syncs media attachment placeholders from the backup gateway into the app's no-backup directory,
+ * and supports remote purge of archived blobs.
  */
 object RelayMediaClient {
     private const val TAG = "RelayMedia"
@@ -65,9 +66,35 @@ object RelayMediaClient {
         }
     }
 
+    /** Requests remote deletion of an archived media blob on the gateway (best-effort). */
+    fun purgeRemoteAsync(context: Context, archiveMsgId: String) {
+        val cleanId = archiveMsgId.trim()
+        if (cleanId.isEmpty()) return
+        val appContext = context.applicationContext
+        scope.launch {
+            val config = RelayGateway.loadConfig(appContext) ?: return@launch
+            var conn: HttpURLConnection? = null
+            try {
+                val encodedId = URLEncoder.encode(cleanId, "UTF-8").replace("+", "%20")
+                conn = RelayGateway.openPost(
+                    url = "${config.baseUrl}/api/media-archive/items/$encodedId/purge",
+                    token = config.token,
+                )
+                val code = conn.responseCode
+                Log.d(TAG, "remote purge msg_id=$cleanId HTTP $code")
+            } catch (t: Throwable) {
+                Log.d(TAG, "remote purge error msg_id=$cleanId err=${t.javaClass.simpleName}")
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
+
     /**
-     * Matches a placeholder row against available gateway items by trailing 8 digits
-     * (against `chat_jid` or `sender_jid`), 7-day max age, and ±60 s timestamp window.
+     * Matches a placeholder row against available gateway items by:
+     * 1. Exact JID / LID match against `chat_jid` or `sender_jid`, OR
+     * 2. Trailing 8 digits match against `chat_jid` or `sender_jid`,
+     * within 7-day max age and ±60 s timestamp window.
      */
     fun match(
         chatOrSender: String,
@@ -75,8 +102,11 @@ object RelayMediaClient {
         items: List<Item>,
         now: () -> Long = { System.currentTimeMillis() },
     ): Item? {
-        val localDigits = extractUserDigits(chatOrSender)
-        if (localDigits.length < RELAY_MIN_MATCH_DIGITS) return null
+        val trimmedKey = chatOrSender.trim()
+        if (trimmedKey.isEmpty() || looksLikeBase64Hash(trimmedKey)) return null
+        val localDigits = extractUserDigits(trimmedKey)
+        val hasExactJid = trimmedKey.contains('@')
+        if (!hasExactJid && localDigits.length < RELAY_MIN_MATCH_DIGITS) return null
 
         val rowTsMs = normalizeToEpochMs(tsUnix)
         val nowMs = normalizeToEpochMs(now())
@@ -93,9 +123,16 @@ object RelayMediaClient {
             val diffMs = abs(itemTsMs - rowTsMs)
             if (diffMs > MATCH_WINDOW_MS) continue
 
+            val exactMatch = hasExactJid && (
+                trimmedKey.equals(item.chatJid, ignoreCase = true) ||
+                    trimmedKey.equals(item.senderJid, ignoreCase = true)
+                )
             val chatDigits = extractUserDigits(item.chatJid)
             val senderDigits = extractUserDigits(item.senderJid)
-            if (!digitsMatch(localDigits, chatDigits) && !digitsMatch(localDigits, senderDigits)) continue
+            val digitsOk = localDigits.length >= RELAY_MIN_MATCH_DIGITS && (
+                digitsMatch(localDigits, chatDigits) || digitsMatch(localDigits, senderDigits)
+                )
+            if (!exactMatch && !digitsOk) continue
 
             if (diffMs < bestDiffMs || (diffMs == bestDiffMs && bestItem != null && item.msgId < bestItem.msgId)) {
                 bestDiffMs = diffMs
@@ -159,8 +196,19 @@ object RelayMediaClient {
                 val pool = items.filter {
                     it.msgId !in usedArchiveIds && getArchiveAttempts(it.msgId) < MAX_ATTEMPTS
                 }
-                val matched = match(row.conversationKey, row.timestamp, pool, now)
-                    ?: match(row.sender, row.timestamp, pool, now)
+                val candidateKeys = buildList {
+                    for (id in RelayStore.getIdentitiesForContact(context, row.contactId)) {
+                        if (id.externalKey.isNotBlank()) add(id.externalKey)
+                        if (id.phoneOrHandle.isNotBlank()) add(id.phoneOrHandle)
+                        if (id.conversationKey.isNotBlank()) add(id.conversationKey)
+                    }
+                    add(row.conversationKey)
+                    add(row.sender)
+                }.distinct()
+
+                val matched = candidateKeys.firstNotNullOfOrNull { key ->
+                    match(key, row.timestamp, pool, now)
+                }
 
                 if (matched == null) {
                     incrementRowAttempts(row.id)
@@ -183,6 +231,7 @@ object RelayMediaClient {
                             state = RelayAttachments.State.AVAILABLE,
                             sha256 = sha256,
                             path = path,
+                            mediaMsgId = matched.msgId,
                         )
                         clearAttempts(row.id, matched.msgId)
                     }

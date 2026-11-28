@@ -83,17 +83,18 @@ class SecureImageActivity : ComponentActivity() {
         }
 
         val isViewOnce = message.ephemeral == RelayAttachments.Ephemeral.VIEW_ONCE
+        val archiveMsgId = message.mediaMsgId
         setContent {
             SecureImageViewer(
                 mediaFile = mediaFile,
                 isViewOnce = isViewOnce,
                 onDismiss = { finish() },
-                onPurge = { purgeAndFinish(rowId, mediaFile) },
+                onPurge = { purgeAndFinish(rowId, mediaFile, archiveMsgId) },
             )
         }
     }
 
-    private fun purgeAndFinish(rowId: Long, mediaFile: File) {
+    private fun purgeAndFinish(rowId: Long, mediaFile: File, archiveMsgId: String?) {
         if (purged) return
         purged = true
         runCatching {
@@ -102,6 +103,9 @@ class SecureImageActivity : ComponentActivity() {
             }
         }
         RelayStore.markPurged(this, rowId)
+        if (!archiveMsgId.isNullOrBlank()) {
+            RelayMediaClient.purgeRemoteAsync(this, archiveMsgId)
+        }
         Toast.makeText(this, "Copie locale supprimée", Toast.LENGTH_SHORT).show()
         finish()
     }

@@ -43,16 +43,54 @@ internal object RelayGateway {
         }
     }
 
+    fun openPost(url: String, token: String): HttpURLConnection {
+        return (URI(url).toURL().openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = RELAY_HTTP_CONNECT_TIMEOUT_MS
+            readTimeout = RELAY_HTTP_READ_TIMEOUT_MS
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Accept", "application/json")
+            doOutput = false
+        }
+    }
+
     suspend fun jitterDelay() {
         delay(Random.nextLong(RELAY_SYNC_JITTER_MIN_MS, RELAY_SYNC_JITTER_MAX_MS + 1L))
     }
 }
 
+/**
+ * Returns true if [raw] looks like an opaque Base64 hash (such as WhatsApp's 44-char SHA-256 `sbn.tag`),
+ * so we never extract random digits from it and misinterpret them as a phone number.
+ */
+internal fun looksLikeBase64Hash(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.length < 32 || trimmed.contains('@') || trimmed.contains(' ')) return false
+    val hasLetter = trimmed.any { it.isLetter() }
+    val hasBase64Char = trimmed.any { it == '/' || it == '+' || it == '=' }
+    val isMostlyBase64 = trimmed.all { it.isLetterOrDigit() || it in "+/=_-" }
+    return isMostlyBase64 && hasLetter && (hasBase64Char || trimmed.length in 40..48)
+}
+
 /** Strips any `@domain` and companion `:device` suffix, then retains only digits. */
 internal fun normalizePhoneDigits(raw: String): String {
+    if (looksLikeBase64Hash(raw)) return ""
     val beforeAt = raw.substringBefore('@')
     val userPart = if (raw.contains('@')) beforeAt.substringBefore(':') else beforeAt
     return userPart.filter { it.isDigit() }
+}
+
+/** Extracts the numeric chat ID from Telegram identifiers (`tg:12345`, `ndid_12345`, `-10012345`). */
+internal fun extractTelegramChatId(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val stripped = when {
+        trimmed.startsWith("tg:", ignoreCase = true) -> trimmed.substring(3)
+        trimmed.startsWith("ndid_", ignoreCase = true) -> trimmed.substring(5)
+        trimmed.startsWith("did_", ignoreCase = true) -> trimmed.substring(4)
+        else -> trimmed
+    }.removePrefix("-100").removePrefix("-")
+    return if (stripped.length >= 5 && stripped.all { it.isDigit() }) stripped else null
 }
 
 /** Matches two digit strings on their trailing [RELAY_MIN_MATCH_DIGITS] digits. */

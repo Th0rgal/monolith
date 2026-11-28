@@ -12,7 +12,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Mirrors outgoing WhatsApp texts from the backup pipeline into [RelayStore].
+ * Mirrors outgoing WhatsApp, Telegram, and Signal texts from the backup gateway
+ * (`GET /api/relay/messages`) into [RelayStore].
  */
 object RelayTextSync {
     private const val TAG = "RelayTextSync"
@@ -20,7 +21,7 @@ object RelayTextSync {
     private const val BASE_BACKOFF_MS = 2_000L
     private const val MAX_BACKOFF_MS = 60_000L
     private const val PREFS_NAME = "relay_text_sync"
-    private const val KEY_SINCE = "RelayTextSync.since"
+    private const val KEY_SINCE = "RelayTextSync.since.v2"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlight = AtomicBoolean(false)
@@ -33,19 +34,31 @@ object RelayTextSync {
 
     data class RemoteMessage(
         val msgId: String,
+        val channel: String = "WA",
         val chatJid: String,
+        val chatPhone: String = "",
+        val chatName: String = "",
         val sender: String,
         val text: String,
         val tsUnix: Long,
         val fromMe: Boolean,
     )
 
-    /** Triggers a background sync of outgoing WhatsApp text messages. */
+    /** Triggers a background sync of outgoing WA/TG/SG text messages. */
     fun syncAsync(context: Context) {
         val appContext = context.applicationContext
         scope.launch {
-            runCatching { syncInternal(appContext) }
+            runCatching { syncInternal(appContext, skipBackoffAndJitter = false) }
                 .onFailure { Log.d(TAG, "sync error: ${it.javaClass.simpleName}") }
+        }
+    }
+
+    /** Triggers an immediate sync (used by manual refresh in the inbox UI). */
+    fun syncNowAsync(context: Context) {
+        val appContext = context.applicationContext
+        scope.launch {
+            runCatching { syncInternal(appContext, skipBackoffAndJitter = true) }
+                .onFailure { Log.d(TAG, "syncNow error: ${it.javaClass.simpleName}") }
         }
     }
 
@@ -64,10 +77,14 @@ object RelayTextSync {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val rawTs = obj.optFlexibleLong("ts_unix")
+                val rawChannel = obj.optNonNullString("channel").trim().uppercase().ifEmpty { "WA" }
                 out.add(
                     RemoteMessage(
                         msgId = obj.optNonNullString("msg_id"),
+                        channel = rawChannel,
                         chatJid = obj.optNonNullString("chat_jid"),
+                        chatPhone = obj.optNonNullString("chat_phone"),
+                        chatName = obj.optNonNullString("chat_name"),
                         sender = obj.optNonNullString("sender"),
                         text = obj.optNonNullString("text"),
                         tsUnix = if (rawTs > 0L) normalizeToUnixSeconds(rawTs) else 0L,
@@ -96,14 +113,17 @@ object RelayTextSync {
 
     private suspend fun syncInternal(
         context: Context,
+        skipBackoffAndJitter: Boolean,
         now: () -> Long = { System.currentTimeMillis() },
     ) {
-        if (now() < nextRetryAfterMs) return
+        if (!skipBackoffAndJitter && now() < nextRetryAfterMs) return
         val config = RelayGateway.loadConfig(context) ?: return
         if (!inFlight.compareAndSet(false, true)) return
 
         try {
-            RelayGateway.jitterDelay()
+            if (!skipBackoffAndJitter) {
+                RelayGateway.jitterDelay()
+            }
 
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val currentSince = prefs.getLong(KEY_SINCE, 0L).coerceAtLeast(0L)
@@ -122,10 +142,18 @@ object RelayTextSync {
             for (msg in messages) {
                 if (!msg.fromMe) continue
                 if (msg.text.isBlank() || msg.chatJid.isBlank() || msg.tsUnix <= 0L) continue
+                val channel = when (msg.channel.uppercase()) {
+                    "WA", "WHATSAPP" -> RelayChannel.WHATSAPP
+                    "TG", "TELEGRAM" -> RelayChannel.TELEGRAM
+                    "SG", "SIGNAL" -> RelayChannel.SIGNAL
+                    else -> RelayChannel.WHATSAPP
+                }
                 val inserted = RelayStore.insertOutgoingMessage(
                     context = context,
-                    channel = RelayChannel.WHATSAPP,
+                    channel = channel,
                     chatJid = msg.chatJid,
+                    chatPhone = msg.chatPhone,
+                    chatName = msg.chatName,
                     sender = msg.sender,
                     body = msg.text,
                     timestampMs = normalizeToEpochMs(msg.tsUnix),
