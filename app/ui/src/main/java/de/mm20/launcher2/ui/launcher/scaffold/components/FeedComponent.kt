@@ -176,13 +176,13 @@ internal object FeedComponent : ScaffoldComponent() {
             isNoteFocused = false
         }
 
-        BoxWithConstraints(
+        val isWide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+        Box(
             modifier = modifier
                 .fillMaxSize()
                 .background(MonolithDesign.pageFrostVeil(isDark))
                 .padding(insets)
         ) {
-            val isWide = maxWidth > maxHeight || maxWidth >= 600.dp
             if (isWide) {
                 Row(
                     modifier = Modifier
@@ -198,13 +198,6 @@ internal object FeedComponent : ScaffoldComponent() {
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         EditorialHeader(dateHeader, weatherBrief, wallInk, wallEyebrow, ruleColor, compactBelow = true)
-                        ScribeLauncherCard(
-                            inkColor = cardInk,
-                            metaColor = cardMeta,
-                            paperAlpha = paperAlpha,
-                            paperColor = paperSurface,
-                            context = context,
-                        )
                     }
                     Column(
                         modifier = Modifier
@@ -227,73 +220,8 @@ internal object FeedComponent : ScaffoldComponent() {
                     EditorialHeader(dateHeader, weatherBrief, wallInk, wallEyebrow, ruleColor, compactBelow = false)
                     EditorialWeatherCard(forecasts, cardInk, cardMeta, ruleColor, paperAlpha, paperSurface, context)
                     TodayCalendarCard(todayEvents, blue, wallEyebrow, cardInk, cardMeta, paperAlpha, paperSurface, context)
-                    ScribeLauncherCard(
-                        inkColor = cardInk,
-                        metaColor = cardMeta,
-                        paperAlpha = paperAlpha,
-                        paperColor = paperSurface,
-                        context = context,
-                    )
                     Spacer(modifier = Modifier.height(12.dp))
                 }
-            }
-        }
-    }
-
-    @Composable
-    private fun ScribeLauncherCard(
-        inkColor: Color,
-        metaColor: Color,
-        paperAlpha: Float,
-        paperColor: Color,
-        context: Context,
-    ) {
-        LauncherCard(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable {
-                    val launch = context.packageManager.getLaunchIntentForPackage("com.th0rgal.orbvoice")
-                    if (launch != null) {
-                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        context.startActivity(launch)
-                    }
-                },
-            color = paperColor,
-            backgroundOpacity = paperAlpha,
-            shape = RoundedCornerShape(20.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        text = "SCRIBE",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = OrbMonoFontFamily,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        letterSpacing = 1.1.sp,
-                        color = metaColor,
-                    )
-                    Text(
-                        text = "Voice notes & transcripts",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = inkColor,
-                    )
-                }
-                Text(
-                    text = "↗",
-                    fontSize = 18.sp,
-                    color = metaColor,
-                )
             }
         }
     }

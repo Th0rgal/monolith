@@ -682,6 +682,21 @@ object PalomaHarness {
                     put("tool_call_id", tcId)
                     put("content", outcome.output)
                 })
+                if (outcome.imageDataUrl != null) {
+                    apiMessages.put(JSONObject().apply {
+                        put("role", "user")
+                        put(
+                            "content",
+                            JSONArray()
+                                .put(JSONObject().put("type", "text").put("text", "Visual screenshot of the current phone screen:"))
+                                .put(
+                                    JSONObject()
+                                        .put("type", "image_url")
+                                        .put("image_url", JSONObject().put("url", outcome.imageDataUrl))
+                                ),
+                        )
+                    })
+                }
             }
         }
 

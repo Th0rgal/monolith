@@ -20,6 +20,7 @@ import org.koin.core.context.GlobalContext
 data class PalomaToolOutcome(
     val output: String,
     val triggeredPhoneControl: Boolean = false,
+    val imageDataUrl: String? = null,
 )
 
 /**
@@ -47,6 +48,13 @@ object PalomaMcpClients {
         "browser" to "com.android.chrome",
         "calendar" to "com.google.android.calendar",
         "settings" to "com.android.settings",
+        "telegram" to "org.telegram.messenger",
+        "whatsapp" to "com.whatsapp",
+        "photos" to "com.google.android.apps.photos",
+        "gallery" to "com.google.android.apps.photos",
+        "drive" to "com.google.android.apps.docs",
+        "maps" to "com.google.android.apps.maps",
+        "gmail" to "com.google.android.gm",
     )
 
     fun buildToolSchemas(): JSONArray {
@@ -57,8 +65,10 @@ object PalomaMcpClients {
             put(toolDef("orb_list_missions", "List active Orb missions and their current status.", emptyMap(), emptyList()))
             put(toolDef("web_search", "Search the live web for up-to-date facts, news, weather, or documentation.", mapOf("query" to "Web search query"), listOf("query")))
             put(toolDef("phone_get_screen", "Inspect the current Android screen interactive UI elements (triggers Dynamic Island mode).", mapOf("comment" to "Optional 3-6 word status shown to user"), emptyList()))
+            put(toolDef("phone_see_screen", "Capture a visual screenshot of the current screen so you can see images, icons, web pages, or layouts that are not in the accessibility tree.", mapOf("comment" to "Optional 3-6 word status shown to user"), emptyList()))
             put(toolDef("phone_tap_text", "Find and tap the first visible UI element whose text or content description matches 'query' (case-insensitive). Prefer this over raw phone_tap coordinates!", mapOf("query" to "Visible button/label text to tap", "comment" to "Optional 3-6 word status shown to user"), listOf("query")))
             put(toolDef("phone_tap", "Tap exact screen coordinates (x, y) on the phone.", mapOf("x" to "X pixel coordinate", "y" to "Y pixel coordinate", "comment" to "Optional 3-6 word status shown to user"), listOf("x", "y")))
+            put(toolDef("phone_long_press", "Long-press screen coordinates (x, y) for 700ms (e.g. to download an image in Chrome or open a context menu).", mapOf("x" to "X pixel coordinate", "y" to "Y pixel coordinate", "comment" to "Optional 3-6 word status shown to user"), listOf("x", "y")))
             put(toolDef("phone_type", "Type text into the currently focused field on the phone and press Enter.", mapOf("text" to "Text to type", "comment" to "Optional 3-6 word status shown to user"), listOf("text")))
             put(toolDef("phone_scroll", "Scroll the active screen cleanly in a direction.", mapOf("direction" to "One of: down, up, left, right", "comment" to "Optional 3-6 word status shown to user"), listOf("direction")))
             put(toolDef("phone_press_key", "Press a hardware/navigation key on the phone.", mapOf("key" to "One of: back, home, enter, recent, volume_up, volume_down, media_play_pause", "comment" to "Optional 3-6 word status shown to user"), listOf("key")))
@@ -77,8 +87,10 @@ object PalomaMcpClients {
         if (comment.isNotEmpty()) return comment
         return when (name) {
             "phone_get_screen" -> "Reading screen…"
+            "phone_see_screen" -> "Looking at screen…"
             "phone_tap_text" -> "Tapping '${args.optString("query").take(24)}'…"
             "phone_tap" -> "Tapping screen…"
+            "phone_long_press" -> "Long-pressing screen…"
             "phone_type" -> "Typing '${args.optString("text").take(24)}'…"
             "phone_scroll" -> "Scrolling ${args.optString("direction", "down")}…"
             "phone_press_key" -> "Pressing ${args.optString("key", "back")}…"
@@ -109,6 +121,28 @@ object PalomaMcpClients {
             "orb_list_missions" -> PalomaToolOutcome(orbListMissions(secrets))
             "web_search" -> PalomaToolOutcome(webSearch(secrets, args.optString("query")))
             "phone_get_screen" -> PalomaToolOutcome(phoneGetScreenTree(context), triggeredPhoneControl = true)
+            "phone_see_screen" -> {
+                val dataUrl = captureScreenDataUrl(context)
+                if (dataUrl != null) {
+                    PalomaToolOutcome(
+                        output = "Captured visual screenshot of the active screen (attached as image).",
+                        triggeredPhoneControl = true,
+                        imageDataUrl = dataUrl,
+                    )
+                } else {
+                    PalomaToolOutcome("Failed to capture screenshot; fall back to phone_get_screen.", triggeredPhoneControl = true)
+                }
+            }
+            "phone_long_press" -> {
+                val x = args.optInt("x", 0)
+                val y = args.optInt("y", 0)
+                val d = activeDisplayId(context)
+                val a11yOk = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
+                    ?.dispatchSwipeGesture(d, x.toFloat(), y.toFloat(), x.toFloat(), y.toFloat(), 720L) == true
+                if (!a11yOk) runRoot("input -d $d swipe $x $y $x $y 720")
+                Thread.sleep(450L)
+                PalomaToolOutcome("Long-pressed ($x, $y) on display $d.", triggeredPhoneControl = true)
+            }
             "phone_tap_text" -> {
                 val query = args.optString("query").trim()
                 val d = activeDisplayId(context)
@@ -376,6 +410,29 @@ object PalomaMcpClients {
             if (d1 != null && (d0 == null || d0.state != android.view.Display.STATE_ON)) d1.displayId else 0
         } catch (_: Throwable) {
             0
+        }
+    }
+
+    private fun captureScreenDataUrl(context: Context): String? {
+        return try {
+            val tmpFile = File(context.cacheDir, "paloma_see_screen.png")
+            runRoot("screencap -p '${tmpFile.absolutePath}' && chmod 644 '${tmpFile.absolutePath}'")
+            if (!tmpFile.exists() || tmpFile.length() < 1000L) return null
+            val raw = android.graphics.BitmapFactory.decodeFile(tmpFile.absolutePath) ?: return null
+            val targetW = 540
+            val scale = targetW.toFloat() / raw.width.coerceAtLeast(1)
+            val targetH = (raw.height * scale).toInt().coerceAtLeast(1)
+            val scaled = android.graphics.Bitmap.createScaledBitmap(raw, targetW, targetH, true)
+            val out = java.io.ByteArrayOutputStream()
+            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, out)
+            if (scaled !== raw) scaled.recycle()
+            raw.recycle()
+            tmpFile.delete()
+            val b64 = android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+            "data:image/jpeg;base64,$b64"
+        } catch (t: Throwable) {
+            android.util.Log.w("PalomaMCP", "captureScreenDataUrl failed: ${t.message}")
+            null
         }
     }
 
