@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Camera
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -23,15 +24,26 @@ import java.io.File
 
 /**
  * GPU-accelerated Live Wallpaper for Monolith (active on BOTH Lock Screen & Home Screen).
- * Reacts smoothly to Motorola Razr's Sensor.TYPE_HINGE_ANGLE (170° -> 95°):
- *  - Mode A (default): Organic hinge fold — bottom half stays sharp & anchored, top half
- *    progressively blurs & subtly recedes with a soft crease shadow along the center hinge.
- *  - Mode B: iOS-style top depth — progressive top-to-bottom blur & subtle localized top zoom.
- * Switch live without rebuilding: `adb shell setprop debug.monolith.hinge_mode B` (or A).
+ * Reacts to Motorola Razr's Sensor.TYPE_HINGE_ANGLE (170° -> 95°) with:
+ *  - True 3D perspective projection (android.graphics.Camera) on the upper half anchored at the hinge,
+ *    creating the physical sensation that the upper plane tilts/projects in 3D space.
+ *  - Progressive GPU RenderEffect blur + realistic dark crease shadow into the fold.
+ *  - Instant Dark / Light theme wallpaper switching via onConfigurationChanged.
  */
 class MonolithLiveWallpaperService : WallpaperService() {
 
-    override fun onCreateEngine(): Engine = MonolithWallpaperEngine()
+    private var activeEngine: MonolithWallpaperEngine? = null
+
+    override fun onCreateEngine(): Engine {
+        val engine = MonolithWallpaperEngine()
+        activeEngine = engine
+        return engine
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        activeEngine?.onThemeConfigChanged(newConfig)
+    }
 
     inner class MonolithWallpaperEngine : Engine(), SensorEventListener {
         private var sensorManager: SensorManager? = null
@@ -43,17 +55,23 @@ class MonolithLiveWallpaperService : WallpaperService() {
         private var foldProgress = 0f // 0f = flat (170°+), 1f = folded (95°)
         private var isEngineVisible = false
 
-        private val sharpNode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) RenderNode("wallSharp") else null
-        private val blurNode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) RenderNode("wallBlur") else null
+        private val blurNode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) RenderNode("wallBlur3d") else null
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        private val creasePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val drawMatrix = Matrix()
+        private val projMatrix = Matrix()
+        private val camera3d = Camera()
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             hingeSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_HINGE_ANGLE)
-            ensureWallpaperLoaded()
+            ensureWallpaperLoaded(resources.configuration)
+        }
+
+        fun onThemeConfigChanged(newConfig: Configuration) {
+            ensureWallpaperLoaded(newConfig)
+            renderFrame()
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -66,7 +84,7 @@ class MonolithLiveWallpaperService : WallpaperService() {
         override fun onVisibilityChanged(visible: Boolean) {
             isEngineVisible = visible
             if (visible) {
-                ensureWallpaperLoaded()
+                ensureWallpaperLoaded(resources.configuration)
                 hingeSensor?.let { s ->
                     sensorManager?.registerListener(this, s, SensorManager.SENSOR_DELAY_GAME)
                 }
@@ -80,6 +98,7 @@ class MonolithLiveWallpaperService : WallpaperService() {
             sensorManager?.unregisterListener(this)
             bitmap?.recycle()
             bitmap = null
+            if (activeEngine === this) activeEngine = null
             super.onDestroy()
         }
 
@@ -95,12 +114,8 @@ class MonolithLiveWallpaperService : WallpaperService() {
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-        private fun isDarkTheme(): Boolean {
-            return (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        }
-
-        private fun ensureWallpaperLoaded() {
-            val dark = isDarkTheme()
+        private fun ensureWallpaperLoaded(cfg: Configuration) {
+            val dark = (cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             if (loadedDark == dark && bitmap != null && !bitmap!!.isRecycled) return
             loadedDark = dark
             val name = if (dark) "omarchnix-dark.jpg" else "omarchnix-light.jpg"
@@ -117,27 +132,13 @@ class MonolithLiveWallpaperService : WallpaperService() {
             }
         }
 
-        private fun currentMode(): String {
-            return try {
-                val p = Runtime.getRuntime().exec(arrayOf("getprop", "debug.monolith.hinge_mode"))
-                val out = p.inputStream.bufferedReader().readText().trim().uppercase()
-                p.waitFor()
-                if (out == "B") "B" else "A"
-            } catch (_: Throwable) {
-                "A"
-            }
-        }
-
-        private fun computeCenterCropMatrix(bmp: Bitmap, w: Float, h: Float, extraScale: Float = 1f, pivotY: Float = h * 0.5f) {
-            val scale = maxOf(w / bmp.width.toFloat(), h / bmp.height.toFloat()) * extraScale
+        private fun computeCenterCropMatrix(bmp: Bitmap, w: Float, h: Float) {
+            val scale = maxOf(w / bmp.width.toFloat(), h / bmp.height.toFloat())
             val dx = (w - bmp.width * scale) * 0.5f
             val dy = (h - bmp.height * scale) * 0.5f
             drawMatrix.reset()
             drawMatrix.postScale(scale, scale)
             drawMatrix.postTranslate(dx, dy)
-            if (extraScale != 1f) {
-                drawMatrix.postScale(1f, 1f, w * 0.5f, pivotY)
-            }
         }
 
         private fun renderFrame() {
@@ -154,64 +155,83 @@ class MonolithLiveWallpaperService : WallpaperService() {
                 val w = surfaceW.toFloat()
                 val h = surfaceH.toFloat()
                 val p = foldProgress
-                val mode = currentMode()
+                val hingeY = h * 0.5f
 
+                // Pure OLED black backdrop so 3D perspective foreshortening reveals deep black edges
                 canvas.drawColor(Color.BLACK)
 
-                // Base sharp wallpaper (full screen)
                 computeCenterCropMatrix(bmp, w, h)
+
+                if (p <= 0.01f) {
+                    canvas.drawBitmap(bmp, drawMatrix, paint)
+                    return
+                }
+
+                // 1. Lower half: stays sharp, anchored, flat
+                canvas.save()
+                canvas.clipRect(0f, hingeY, w, h)
                 canvas.drawBitmap(bmp, drawMatrix, paint)
+                canvas.restore()
 
-                if (p > 0.01f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurNode != null) {
-                    val hingeY = h * 0.5f
-                    val blurPx = (26f * p).coerceAtLeast(1f)
+                // 2. Upper half: true 3D perspective projection anchored at the hinge + GPU blur
+                projMatrix.reset()
+                camera3d.save()
+                camera3d.setLocation(0f, 0f, -18f)
+                camera3d.rotateX(22f * p) // physical tilt away into the plane
+                camera3d.translate(0f, 0f, 65f * p)
+                camera3d.getMatrix(projMatrix)
+                camera3d.restore()
+                projMatrix.preTranslate(-w * 0.5f, -hingeY)
+                projMatrix.postTranslate(w * 0.5f, hingeY)
 
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurNode != null) {
+                    val blurPx = (24f * p).coerceAtLeast(1f)
                     blurNode.setPosition(0, 0, surfaceW, surfaceH)
                     blurNode.setRenderEffect(RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP))
                     val rec = blurNode.beginRecording(surfaceW, surfaceH)
-                    if (mode == "A") {
-                        // Mode A: top half subtly recedes (scale 1.0 -> 0.965) anchored at the hinge
-                        computeCenterCropMatrix(bmp, w, h, extraScale = 1f - 0.035f * p, pivotY = hingeY)
-                    } else {
-                        // Mode B: top half subtly zooms in (scale 1.0 -> 1.045)
-                        computeCenterCropMatrix(bmp, w, h, extraScale = 1f + 0.045f * p, pivotY = 0f)
-                    }
+                    rec.drawColor(Color.BLACK)
+                    rec.save()
+                    rec.concat(projMatrix)
                     rec.drawBitmap(bmp, drawMatrix, paint)
+                    rec.restore()
                     blurNode.endRecording()
 
                     canvas.save()
-                    if (mode == "A") {
-                        // Clip blurred receding layer strictly to the upper half (above hinge)
-                        canvas.clipRect(0f, 0f, w, hingeY)
-                        canvas.drawRenderNode(blurNode)
-                        canvas.restore()
-
-                        // Soft crease shadow centered on the physical hinge line
-                        val shadowAlpha = (95 * p).toInt().coerceIn(0, 255)
-                        val band = h * 0.14f
-                        creasePaint.shader = LinearGradient(
-                            0f, hingeY - band, 0f, hingeY + band,
-                            intArrayOf(Color.TRANSPARENT, Color.argb(shadowAlpha, 0, 0, 0), Color.TRANSPARENT),
-                            floatArrayOf(0f, 0.5f, 1f),
-                            Shader.TileMode.CLAMP,
-                        )
-                        canvas.drawRect(0f, hingeY - band, w, hingeY + band, creasePaint)
-                    } else {
-                        // Mode B: top 65% blurred + subtle top-down dark veil
-                        canvas.clipRect(0f, 0f, w, h * 0.65f)
-                        canvas.drawRenderNode(blurNode)
-                        canvas.restore()
-
-                        val topAlpha = (70 * p).toInt().coerceIn(0, 255)
-                        creasePaint.shader = LinearGradient(
-                            0f, 0f, 0f, h * 0.65f,
-                            intArrayOf(Color.argb(topAlpha, 0, 0, 0), Color.TRANSPARENT),
-                            floatArrayOf(0f, 1f),
-                            Shader.TileMode.CLAMP,
-                        )
-                        canvas.drawRect(0f, 0f, w, h * 0.65f, creasePaint)
-                    }
+                    canvas.clipRect(0f, 0f, w, hingeY)
+                    canvas.drawRenderNode(blurNode)
+                    canvas.restore()
+                } else {
+                    canvas.save()
+                    canvas.clipRect(0f, 0f, w, hingeY)
+                    canvas.concat(projMatrix)
+                    canvas.drawBitmap(bmp, drawMatrix, paint)
+                    canvas.restore()
                 }
+
+                // 3. Realistic black fold shadow deepening toward the hinge line
+                val upperDarkAlpha = (145 * p).toInt().coerceIn(0, 255)
+                val creaseAlpha = (175 * p).toInt().coerceIn(0, 255)
+                shadowPaint.shader = LinearGradient(
+                    0f, 0f, 0f, hingeY,
+                    intArrayOf(
+                        Color.argb((upperDarkAlpha * 0.55f).toInt(), 0, 0, 0),
+                        Color.argb(upperDarkAlpha, 0, 0, 0),
+                        Color.argb(creaseAlpha, 0, 0, 0),
+                    ),
+                    floatArrayOf(0f, 0.72f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(0f, 0f, w, hingeY, shadowPaint)
+
+                // Soft cast shadow just below the hinge onto the lower half
+                val lowerShadowH = h * 0.08f
+                shadowPaint.shader = LinearGradient(
+                    0f, hingeY, 0f, hingeY + lowerShadowH,
+                    intArrayOf(Color.argb((creaseAlpha * 0.75f).toInt(), 0, 0, 0), Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(0f, hingeY, w, hingeY + lowerShadowH, shadowPaint)
             } finally {
                 try {
                     holder.unlockCanvasAndPost(canvas)
