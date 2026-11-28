@@ -80,6 +80,7 @@ object PalomaHarness {
                 "phone_context(notifications|calendar|contacts|clipboard|recent_files), and phone_system(timer|alarm|flashlight|volume|brightness|wifi|bluetooth|dnd|clipboard_set|compose_email|share_file) for instant native actions. " +
                 "MESSAGING RULE (CRITICAL): In WhatsApp, Telegram, or Signal, NEVER assume Enter sends the message — always pass submit='false' to phone_type, then call phone_screen and tap the Send/Envoyer button, and verify the message appears in the chat before saying it was sent! " +
             "Always pass a brief 'comment' (3-6 words, e.g. 'Opening DirtyBiology channel') on phone_* tool calls so Thomas sees your live progress. " +
+            "LIVE NARRATION: Use speak(text) to talk to Thomas aloud WITHOUT ending your turn — ideal when asked to browse, scroll, and describe a feed (e.g. Twitter/X, news, messages) live: inspect screen -> speak(text) -> scroll -> inspect -> speak(text), then give a brief closing wrap-up at the end. " +
             "Never narrate raw JSON or tool call syntax in your reply."
 
     fun releaseBackdropBlur() {
@@ -361,6 +362,25 @@ object PalomaHarness {
         return FRENCH_WORD_REGEX.containsMatchIn(text)
     }
 
+    fun enqueueSpokenUpdate(context: Context, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        _state.update {
+            it.copy(
+                latestProseBanner = clean,
+                activeStepLabel = clean.take(48),
+            )
+        }
+        if (_state.value.isMuted) return
+        val existing = ttsQueue
+        val ch = if (existing != null && !existing.isClosedForSend) {
+            existing
+        } else {
+            startStreamingTtsQueue(context)
+        }
+        ch?.trySend(clean)
+    }
+
     private fun speakReply(context: Context, text: String) {
         val ch = startStreamingTtsQueue(context) ?: return
         ch.trySend(text)
@@ -558,11 +578,24 @@ object PalomaHarness {
         val narrationEnabled = context.getSharedPreferences("paloma_prefs", Context.MODE_PRIVATE)
             .getBoolean("voice_narration", true)
         val milestoneTools = setOf("phone_open_app", "phone_open_url", "sidesystem_exec", "phone_take_photo", "orb_start_mission")
+        var spokeViaTool = false
 
+        fun enqueueSessionSpeech(text: String) {
+            val clean = text.trim()
+            if (clean.isEmpty() || _state.value.isMuted) return
+            val existing = ttsQueue
+            val ch = if (existing != null && !existing.isClosedForSend) {
+                existing
+            } else {
+                startStreamingTtsQueue(context)
+            }
+            ch?.trySend(clean)
+        }
+
+        try {
         for (step in 0 until 25) {
             val sentenceBuf = StringBuilder()
             val fullTextBuf = StringBuilder()
-            var streamTtsCh: kotlinx.coroutines.channels.Channel<String>? = null
             var streamedAnySpeech = false
 
             val responseJson = streamRouterWithFailover(
@@ -591,8 +624,7 @@ object PalomaHarness {
                         val sentence = sbStr.substring(0, boundaryIdx + 1).trim()
                         sentenceBuf.delete(0, boundaryIdx + 2)
                         if (sentence.isNotEmpty()) {
-                            if (streamTtsCh == null) streamTtsCh = startStreamingTtsQueue(context)
-                            streamTtsCh?.trySend(sentence)
+                            enqueueSessionSpeech(sentence)
                             streamedAnySpeech = true
                         }
                     }
@@ -639,15 +671,11 @@ object PalomaHarness {
                 }
                 if (streamedAnySpeech) {
                     val tail = sentenceBuf.toString().trim()
-                    if (tail.isNotEmpty()) streamTtsCh?.trySend(tail)
-                    streamTtsCh?.close()
+                    if (tail.isNotEmpty()) enqueueSessionSpeech(tail)
                 } else {
-                    streamTtsCh?.close()
-                    speakReply(context, finalReply)
+                    enqueueSessionSpeech(finalReply)
                 }
                 return
-            } else {
-                streamTtsCh?.close()
             }
 
             apiMessages.put(msgObj)
@@ -662,6 +690,7 @@ object PalomaHarness {
                     JSONObject()
                 }
                 val stepLabel = PalomaMcpClients.describeToolStep(fnName, fnArgs)
+                if (fnName == "speak") spokeViaTool = true
                 if (fnName.startsWith("phone_") && fnName != "phone_save_note") {
                     controllingPhone = true
                     _state.update {
@@ -674,11 +703,11 @@ object PalomaHarness {
                 } else {
                     _state.update { it.copy(activeStepLabel = stepLabel) }
                 }
-                if (narrationEnabled && fnName in milestoneTools && stepLabel.isNotBlank()) {
+                if (narrationEnabled && !spokeViaTool && fnName in milestoneTools && stepLabel.isNotBlank()) {
                     val now = System.currentTimeMillis()
                     if (now - lastNarrationMs >= 4000L) {
                         lastNarrationMs = now
-                        speakReply(context, stepLabel)
+                        enqueueSessionSpeech(stepLabel)
                     }
                 }
                 val outcome = PalomaMcpClients.executeTool(context, secrets, fnName, fnArgs)
@@ -731,7 +760,10 @@ object PalomaHarness {
                 ),
             )
         }
-        speakReply(context, fallbackReply)
+        enqueueSessionSpeech(fallbackReply)
+        } finally {
+            ttsQueue?.close()
+        }
     }
 
     private fun streamRouterWithFailover(

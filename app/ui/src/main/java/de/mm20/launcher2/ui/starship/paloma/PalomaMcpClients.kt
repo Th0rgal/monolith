@@ -33,7 +33,8 @@ object PalomaMcpClients {
 
     fun buildToolSchemas(): JSONArray {
         return JSONArray().apply {
-            // 1. Memory & Orb & Web (5 tools)
+            // 1. Memory & Orb & Web & Live Speech (6 tools)
+            put(toolDef("speak", "Speak a short update or live narration aloud to Thomas WITHOUT ending your turn, so you can keep scrolling, tapping, or inspecting while talking. Use this when narrating a feed (e.g. Twitter/X, news) or giving live progress.", mapOf("text" to "Concise spoken sentence(s) in Thomas's language"), listOf("text")))
             put(toolDef("memory_recall", "Recall personal context, preferences, or past conversations from spark-memory (Hindsight).", mapOf("query" to "Search query"), listOf("query")))
             put(toolDef("memory_retain", "Store an important fact, decision, or note into spark-memory (Hindsight).", mapOf("content" to "Concise fact or summary to remember", "context" to "Optional category/context"), listOf("content")))
             put(toolDef("orb_start_mission", "Start a long-running autonomous Orb mission for coding, research, or infrastructure tasks.", mapOf("title" to "Short mission title", "prompt" to "Detailed instructions for Orb"), listOf("title", "prompt")))
@@ -169,6 +170,7 @@ object PalomaMcpClients {
             "phone_context" -> "Checking ${args.optString("type", "context")}…"
             "sidesystem_exec" -> "Running in SideSystem…"
             "phone_system" -> "Running ${args.optString("action", "system")}…"
+            "speak" -> args.optString("text").trim().take(48).ifEmpty { "Speaking…" }
             "web_search" -> "Searching web…"
             "memory_recall" -> "Checking memory…"
             "memory_retain" -> "Saving to memory…"
@@ -196,6 +198,15 @@ object PalomaMcpClients {
         args: JSONObject,
     ): PalomaToolOutcome {
         return when (name) {
+            "speak" -> {
+                val spoken = args.optString("text").trim()
+                if (spoken.isNotEmpty()) {
+                    PalomaHarness.enqueueSpokenUpdate(context, spoken)
+                    PalomaToolOutcome("Spoken aloud to Thomas (non-blocking). Continue your next action.")
+                } else {
+                    PalomaToolOutcome("Nothing to speak.")
+                }
+            }
             "memory_recall" -> PalomaToolOutcome(hindsightRecall(secrets, args.optString("query")))
             "memory_retain" -> PalomaToolOutcome(hindsightRetain(secrets, args.optString("content"), args.optString("context", "paloma-razr")))
             "orb_start_mission" -> PalomaToolOutcome(orbStartMission(secrets, args.optString("title"), args.optString("prompt")))
