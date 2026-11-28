@@ -53,6 +53,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
             "com.android.systemui" -> {
                 hookLockscreenClock(lpparam)
                 hookStatusBarIcons(lpparam)
+                hookHideLauncherFromFgsManager(lpparam)
             }
             "com.motorola.clockface" -> hookLockscreenClock(lpparam)
         }
@@ -169,6 +170,30 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
         } catch (t: Throwable) {
             XposedBridge.log("MonolithSecondaryHomeHook: F13 key hook error")
             XposedBridge.log(t)
+        }
+    }
+
+    private fun hookHideLauncherFromFgsManager(lpparam: XC_LoadPackage.LoadPackageParam) {
+        try {
+            val observerCls = XposedHelpers.findClass(
+                "com.android.systemui.qs.FgsManagerControllerImpl\$ForegroundServiceObserver",
+                lpparam.classLoader,
+            )
+            XposedBridge.hookAllMethods(
+                observerCls,
+                "onForegroundStateChanged",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val pkg = param.args.getOrNull(1) as? String
+                        if (pkg == "de.mm20.launcher2.debug" || pkg == "de.mm20.launcher2") {
+                            param.result = null
+                        }
+                    }
+                },
+            )
+            XposedBridge.log("MonolithSecondaryHomeHook: hooked FgsManagerControllerImpl.ForegroundServiceObserver to hide Monolith")
+        } catch (t: Throwable) {
+            XposedBridge.log("MonolithSecondaryHomeHook: FgsManager hook error: ${t.message}")
         }
     }
 
