@@ -49,7 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -313,7 +314,9 @@ private fun CoverWallpaperConfigScreen(
         val f = CoverWallpaperPrefs.sourceFile(editingDark)
         if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
     }
-    val imgBmp = remember(bmp) { bmp?.asImageBitmap() }
+    val drawPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+    }
 
     val targetW = if (editingBack) CoverWallpaperPrefs.TARGET_W else CoverWallpaperPrefs.MAIN_W
     val targetH = if (editingBack) CoverWallpaperPrefs.TARGET_H else CoverWallpaperPrefs.MAIN_H
@@ -403,24 +406,24 @@ private fun CoverWallpaperConfigScreen(
                     }
                 },
         ) {
-            if (bmp != null && imgBmp != null) {
-                val cfg = CoverWallpaperPrefs.CropConfig(offsetX, offsetY, zoom, rotationDeg)
-                val rect = CoverWallpaperPrefs.computeCropRect(bmp.width, bmp.height, cfg, targetW, targetH)
+            if (bmp != null) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawContext.canvas.save()
-                    if (rotationDeg != 0f) {
-                        drawContext.canvas.translate(size.width * 0.5f, size.height * 0.5f)
-                        drawContext.canvas.rotate(rotationDeg)
-                        drawContext.canvas.translate(-size.width * 0.5f, -size.height * 0.5f)
+                    drawIntoCanvas { canvas ->
+                        val baseScale = maxOf(size.width / bmp.width, size.height / bmp.height)
+                        val scale = baseScale * zoom
+                        val maxPanX = (bmp.width * scale - size.width).coerceAtLeast(0f)
+                        val maxPanY = (bmp.height * scale - size.height).coerceAtLeast(0f)
+                        val dx = -((offsetX + 1f) * 0.5f) * maxPanX
+                        val dy = -((offsetY + 1f) * 0.5f) * maxPanY
+                        val m = android.graphics.Matrix().apply {
+                            postScale(scale, scale)
+                            postTranslate(dx, dy)
+                            if (rotationDeg != 0f) {
+                                postRotate(rotationDeg, size.width * 0.5f, size.height * 0.5f)
+                            }
+                        }
+                        canvas.nativeCanvas.drawBitmap(bmp, m, drawPaint)
                     }
-                    drawImage(
-                        image = imgBmp,
-                        srcOffset = IntOffset(rect.left, rect.top),
-                        srcSize = IntSize(rect.width().coerceAtLeast(1), rect.height().coerceAtLeast(1)),
-                        dstOffset = IntOffset.Zero,
-                        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-                    )
-                    drawContext.canvas.restore()
                     if (editingBack) {
                         // Subtle Razr 60 Ultra dual-camera cutout guide at bottom-right
                         val r = size.width * 0.055f
