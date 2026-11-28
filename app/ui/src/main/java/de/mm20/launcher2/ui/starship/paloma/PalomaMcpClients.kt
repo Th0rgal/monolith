@@ -35,7 +35,7 @@ object PalomaMcpClients {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
     private val APP_ALIASES = mapOf(
-        "scribe" to "com.th0rgal.orbvoice",
+        "scribe" to "md.th0rgal.orbvoice",
         "orb" to "sh.sandboxed.dashboard.preview",
         "sidesystem" to "com.th0rgal.sidesystem",
         "camera" to "com.motorola.camera5",
@@ -66,10 +66,11 @@ object PalomaMcpClients {
             put(toolDef("web_search", "Search the live web for up-to-date facts, news, weather, or documentation.", mapOf("query" to "Web search query"), listOf("query")))
             put(toolDef("phone_get_screen", "Inspect the current Android screen interactive UI elements (triggers Dynamic Island mode).", mapOf("comment" to "Optional 3-6 word status shown to user"), emptyList()))
             put(toolDef("phone_see_screen", "Capture a visual screenshot of the current screen so you can see images, icons, web pages, or layouts that are not in the accessibility tree.", mapOf("comment" to "Optional 3-6 word status shown to user"), emptyList()))
+            put(toolDef("phone_take_photo", "Take a photo using the phone camera (back or front) and inspect it visually.", mapOf("lens" to "Optional: 'back' (default) or 'front'", "comment" to "Optional 3-6 word status shown to user"), emptyList()))
             put(toolDef("phone_tap_text", "Find and tap the first visible UI element whose text or content description matches 'query' (case-insensitive). Prefer this over raw phone_tap coordinates!", mapOf("query" to "Visible button/label text to tap", "comment" to "Optional 3-6 word status shown to user"), listOf("query")))
             put(toolDef("phone_tap", "Tap exact screen coordinates (x, y) on the phone.", mapOf("x" to "X pixel coordinate", "y" to "Y pixel coordinate", "comment" to "Optional 3-6 word status shown to user"), listOf("x", "y")))
             put(toolDef("phone_long_press", "Long-press screen coordinates (x, y) for 700ms (e.g. to download an image in Chrome or open a context menu).", mapOf("x" to "X pixel coordinate", "y" to "Y pixel coordinate", "comment" to "Optional 3-6 word status shown to user"), listOf("x", "y")))
-            put(toolDef("phone_type", "Type text into the currently focused field on the phone and press Enter.", mapOf("text" to "Text to type", "comment" to "Optional 3-6 word status shown to user"), listOf("text")))
+            put(toolDef("phone_type", "Type text into the currently focused field on the phone. Set submit='false' when typing a chat message before tapping Send.", mapOf("text" to "Text to type", "submit" to "Optional: 'true' (default, presses Enter) or 'false'", "comment" to "Optional 3-6 word status shown to user"), listOf("text")))
             put(toolDef("phone_scroll", "Scroll the active screen cleanly in a direction.", mapOf("direction" to "One of: down, up, left, right", "comment" to "Optional 3-6 word status shown to user"), listOf("direction")))
             put(toolDef("phone_press_key", "Press a hardware/navigation key on the phone.", mapOf("key" to "One of: back, home, enter, recent, volume_up, volume_down, media_play_pause", "comment" to "Optional 3-6 word status shown to user"), listOf("key")))
             put(toolDef("phone_swipe", "Swipe from (x1, y1) to (x2, y2) on the phone.", mapOf("x1" to "Start X", "y1" to "Start Y", "x2" to "End X", "y2" to "End Y", "comment" to "Optional 3-6 word status shown to user"), listOf("x1", "y1", "x2", "y2")))
@@ -88,6 +89,7 @@ object PalomaMcpClients {
         return when (name) {
             "phone_get_screen" -> "Reading screen…"
             "phone_see_screen" -> "Looking at screen…"
+            "phone_take_photo" -> "Taking photo…"
             "phone_tap_text" -> "Tapping '${args.optString("query").take(24)}'…"
             "phone_tap" -> "Tapping screen…"
             "phone_long_press" -> "Long-pressing screen…"
@@ -114,6 +116,17 @@ object PalomaMcpClients {
         name: String,
         args: JSONObject,
     ): PalomaToolOutcome {
+        val outcome = executeToolInternal(context, secrets, name, args)
+        android.util.Log.d("PalomaMCP", "exec $name args=${args.toString().take(120)} -> ${outcome.output.take(140)}")
+        return outcome
+    }
+
+    private fun executeToolInternal(
+        context: Context,
+        secrets: PalomaSecrets,
+        name: String,
+        args: JSONObject,
+    ): PalomaToolOutcome {
         return when (name) {
             "memory_recall" -> PalomaToolOutcome(hindsightRecall(secrets, args.optString("query")))
             "memory_retain" -> PalomaToolOutcome(hindsightRetain(secrets, args.optString("content"), args.optString("context", "paloma-razr")))
@@ -131,6 +144,19 @@ object PalomaMcpClients {
                     )
                 } else {
                     PalomaToolOutcome("Failed to capture screenshot; fall back to phone_get_screen.", triggeredPhoneControl = true)
+                }
+            }
+            "phone_take_photo" -> {
+                val lens = args.optString("lens", "back").trim().lowercase(Locale.US)
+                val dataUrl = captureCameraPhotoDataUrl(context, front = lens == "front")
+                if (dataUrl != null) {
+                    PalomaToolOutcome(
+                        output = "Captured photo with ${if (lens == "front") "front" else "back"} camera (attached as image).",
+                        triggeredPhoneControl = false,
+                        imageDataUrl = dataUrl,
+                    )
+                } else {
+                    PalomaToolOutcome("Failed to capture camera photo (ensure CAMERA permission is granted).")
                 }
             }
             "phone_long_press" -> {
@@ -212,11 +238,16 @@ object PalomaMcpClients {
                 val x = args.optInt("x", 0)
                 val y = args.optInt("y", 0)
                 val d = activeDisplayId(context)
-                runRoot("input -d $d tap $x $y")
+                val a11yOk = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
+                    ?.dispatchTapGesture(d, x.toFloat(), y.toFloat()) == true
+                if (!a11yOk) runRoot("input -d $d tap $x $y")
+                Thread.sleep(300L)
                 PalomaToolOutcome("Tapped ($x, $y) on display $d", triggeredPhoneControl = true)
             }
             "phone_type" -> {
                 val rawText = args.optString("text").trim()
+                val submitRaw = args.optString("submit", "true").trim().lowercase(Locale.US)
+                val shouldSubmit = submitRaw != "false" && submitRaw != "0" && submitRaw != "no"
                 val d = activeDisplayId(context)
                 val setViaA11y = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
                     ?.setFocusedText(d, rawText) == true
@@ -228,8 +259,9 @@ object PalomaMcpClients {
                         .replace("'", "")
                     runRoot("input -d $d text \"$ascii\"")
                 }
-                runRoot("input -d $d keyevent 66")
-                PalomaToolOutcome("Typed '$rawText' and pressed Enter on display $d", triggeredPhoneControl = true)
+                if (shouldSubmit) runRoot("input -d $d keyevent 66")
+                val suffix = if (shouldSubmit) " and pressed Enter" else ""
+                PalomaToolOutcome("Typed '$rawText'$suffix on display $d", triggeredPhoneControl = true)
             }
             "phone_swipe" -> {
                 val x1 = args.optInt("x1")
@@ -415,8 +447,20 @@ object PalomaMcpClients {
 
     private fun captureScreenDataUrl(context: Context): String? {
         return try {
+            val d = activeDisplayId(context)
             val tmpFile = File(context.cacheDir, "paloma_see_screen.png")
-            runRoot("screencap -p '${tmpFile.absolutePath}' && chmod 644 '${tmpFile.absolutePath}'")
+            if (d != 0) {
+                val physIds = runRootCapture("dumpsys SurfaceFlinger --display-id | awk '/Display / {print \$2}'")
+                    .lines().map { it.trim() }.filter { it.isNotEmpty() }
+                val targetPhys = physIds.getOrNull(1)
+                if (targetPhys != null) {
+                    runRoot("screencap -d $targetPhys -p '${tmpFile.absolutePath}' && chmod 644 '${tmpFile.absolutePath}'")
+                } else {
+                    runRoot("screencap -p '${tmpFile.absolutePath}' && chmod 644 '${tmpFile.absolutePath}'")
+                }
+            } else {
+                runRoot("screencap -p '${tmpFile.absolutePath}' && chmod 644 '${tmpFile.absolutePath}'")
+            }
             if (!tmpFile.exists() || tmpFile.length() < 1000L) return null
             val raw = android.graphics.BitmapFactory.decodeFile(tmpFile.absolutePath) ?: return null
             val targetW = 540
@@ -433,6 +477,100 @@ object PalomaMcpClients {
         } catch (t: Throwable) {
             android.util.Log.w("PalomaMCP", "captureScreenDataUrl failed: ${t.message}")
             null
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun captureCameraPhotoDataUrl(context: Context, front: Boolean = false): String? {
+        val cm = context.getSystemService(Context.CAMERA_SERVICE) as? android.hardware.camera2.CameraManager ?: return null
+        val desiredFacing = if (front) {
+            android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT
+        } else {
+            android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+        }
+        val cameraId = try {
+            cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) == desiredFacing
+            } ?: cm.cameraIdList.firstOrNull()
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+
+        val thread = android.os.HandlerThread("PalomaCamera").apply { start() }
+        val handler = android.os.Handler(thread.looper)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var jpegBytes: ByteArray? = null
+        var cameraDevice: android.hardware.camera2.CameraDevice? = null
+        val reader = android.media.ImageReader.newInstance(640, 480, android.graphics.ImageFormat.JPEG, 2)
+        reader.setOnImageAvailableListener({ r ->
+            try {
+                r.acquireLatestImage()?.use { img ->
+                    val buf = img.planes[0].buffer
+                    val bytes = ByteArray(buf.remaining())
+                    buf.get(bytes)
+                    jpegBytes = bytes
+                }
+            } catch (_: Throwable) {
+            } finally {
+                latch.countDown()
+            }
+        }, handler)
+
+        return try {
+            cm.openCamera(cameraId, object : android.hardware.camera2.CameraDevice.StateCallback() {
+                override fun onOpened(camera: android.hardware.camera2.CameraDevice) {
+                    cameraDevice = camera
+                    try {
+                        @Suppress("DEPRECATION")
+                        camera.createCaptureSession(
+                            listOf(reader.surface),
+                            object : android.hardware.camera2.CameraCaptureSession.StateCallback() {
+                                override fun onConfigured(session: android.hardware.camera2.CameraCaptureSession) {
+                                    try {
+                                        val req = camera.createCaptureRequest(android.hardware.camera2.CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                                            addTarget(reader.surface)
+                                            set(android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                                            set(android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE_ON)
+                                        }
+                                        session.capture(req.build(), null, handler)
+                                    } catch (_: Throwable) {
+                                        latch.countDown()
+                                    }
+                                }
+                                override fun onConfigureFailed(session: android.hardware.camera2.CameraCaptureSession) {
+                                    latch.countDown()
+                                }
+                            },
+                            handler,
+                        )
+                    } catch (_: Throwable) {
+                        latch.countDown()
+                    }
+                }
+                override fun onDisconnected(camera: android.hardware.camera2.CameraDevice) {
+                    camera.close()
+                    latch.countDown()
+                }
+                override fun onError(camera: android.hardware.camera2.CameraDevice, error: Int) {
+                    camera.close()
+                    latch.countDown()
+                }
+            }, handler)
+            latch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            val rawBytes = jpegBytes ?: return null
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+            val out = java.io.ByteArrayOutputStream()
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 74, out)
+            bmp.recycle()
+            val b64 = android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+            "data:image/jpeg;base64,$b64"
+        } catch (t: Throwable) {
+            android.util.Log.w("PalomaMCP", "captureCameraPhotoDataUrl failed: ${t.message}")
+            null
+        } finally {
+            try { cameraDevice?.close() } catch (_: Throwable) {}
+            try { reader.close() } catch (_: Throwable) {}
+            try { thread.quitSafely() } catch (_: Throwable) {}
         }
     }
 
