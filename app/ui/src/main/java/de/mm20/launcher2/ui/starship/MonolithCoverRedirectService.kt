@@ -114,6 +114,59 @@ class MonolithCoverRedirectService : AccessibilityService() {
         return false
     }
 
+    /**
+     * Universal native node click/long-click at (x, y) via AccessibilityNodeInfo.ACTION_CLICK.
+     * Works reliably even on bottom sheets, attachment buttons, and keyboard-occluded toolbars.
+     */
+    fun clickNodeAt(displayId: Int, x: Int, y: Int, longPress: Boolean = false): Boolean {
+        val windows = windowsOnAllDisplays.get(displayId)
+            ?.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?.sortedByDescending { it.layer }
+            .orEmpty()
+        val action = if (longPress) {
+            android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK
+        } else {
+            android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK
+        }
+        for (w in windows) {
+            val root = w.root ?: continue
+            val target = findSmallestClickableAt(root, x, y, longPress)
+            if (target != null && target.performAction(action)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun findSmallestClickableAt(
+        node: android.view.accessibility.AccessibilityNodeInfo?,
+        x: Int,
+        y: Int,
+        longPress: Boolean,
+    ): android.view.accessibility.AccessibilityNodeInfo? {
+        if (node == null || !node.isVisibleToUser) return null
+        val r = android.graphics.Rect()
+        node.getBoundsInScreen(r)
+        if (!r.contains(x, y)) return null
+        var best: android.view.accessibility.AccessibilityNodeInfo? = null
+        var bestArea = Long.MAX_VALUE
+        for (i in 0 until node.childCount) {
+            val childMatch = findSmallestClickableAt(node.getChild(i), x, y, longPress)
+            if (childMatch != null) {
+                val cr = android.graphics.Rect()
+                childMatch.getBoundsInScreen(cr)
+                val area = cr.width().toLong() * cr.height().toLong()
+                if (area < bestArea) {
+                    bestArea = area
+                    best = childMatch
+                }
+            }
+        }
+        if (best != null) return best
+        val ok = if (longPress) node.isLongClickable else (node.isClickable || node.isEditable)
+        return if (ok) node else null
+    }
+
     private fun findFirstEditable(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
         if (node == null) return null
         if (node.isEditable && node.isVisibleToUser) return node

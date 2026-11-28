@@ -316,19 +316,26 @@ object PalomaMcpClients {
         val y = targetY
         val svc = de.mm20.launcher2.ui.starship.MonolithCoverRedirectService.instance
         if (longPress) {
-            val ok = svc?.dispatchSwipeGesture(d, x.toFloat(), y.toFloat(), x.toFloat(), y.toFloat(), 720L) == true
+            val ok = svc?.clickNodeAt(d, x, y, longPress = true) == true ||
+                svc?.dispatchSwipeGesture(d, x.toFloat(), y.toFloat(), x.toFloat(), y.toFloat(), 720L) == true
             if (!ok) runRoot("input -d $d swipe $x $y $x $y 720")
             Thread.sleep(450L)
-            return PalomaToolOutcome("Long-pressed $label at ($x, $y) on display $d.", triggeredPhoneControl = true)
+            val afterTree = phoneGetIndexedScreenTree(context)
+            return PalomaToolOutcome("Long-pressed $label at ($x, $y) on display $d.\n\n$afterTree", triggeredPhoneControl = true)
         } else {
-            val ok = svc?.dispatchTapGesture(d, x.toFloat(), y.toFloat()) == true
+            val ok = svc?.clickNodeAt(d, x, y, longPress = false) == true ||
+                svc?.dispatchTapGesture(d, x.toFloat(), y.toFloat()) == true
             if (!ok) runRoot("input -d $d tap $x $y")
             Thread.sleep(400L)
-            val note = if (beforeTree != null) {
-                val afterTree = phoneGetRawScreenTree(context)
-                if (afterTree != beforeTree) " Screen updated." else " WARNING: screen unchanged."
-            } else ""
-            return PalomaToolOutcome("Tapped $label at ($x, $y) on display $d.$note", triggeredPhoneControl = true)
+            val afterRaw = phoneGetRawScreenTree(context)
+            val changed = beforeTree == null || afterRaw != beforeTree
+            val afterIndexed = phoneGetIndexedScreenTree(context)
+            val statusNote = if (changed) "Screen updated:" else "WARNING: screen unchanged (try a different element or scroll)."
+            return PalomaToolOutcome(
+                if (changed) "Tapped $label at ($x, $y). $statusNote\n\n$afterIndexed"
+                else "Tapped $label at ($x, $y). $statusNote",
+                triggeredPhoneControl = true,
+            )
         }
     }
 
