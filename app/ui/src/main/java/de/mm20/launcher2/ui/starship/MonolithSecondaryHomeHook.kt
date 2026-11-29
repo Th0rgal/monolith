@@ -56,6 +56,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                 hookHideLauncherFromFgsManager(lpparam)
             }
             "com.motorola.clockface" -> hookLockscreenClock(lpparam)
+            "com.motorola.launcher3" -> hookRecentsBlurredWallpaper(lpparam)
         }
     }
 
@@ -170,6 +171,61 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
         } catch (t: Throwable) {
             XposedBridge.log("MonolithSecondaryHomeHook: F13 key hook error")
             XposedBridge.log(t)
+        }
+    }
+
+    private fun hookRecentsBlurredWallpaper(lpparam: XC_LoadPackage.LoadPackageParam) {
+        // 1. Enable live wallpaper + GPU background blur on Motorola Quickstep RecentsActivity
+        try {
+            val recentsCls = XposedHelpers.findClass(
+                "com.android.quickstep.RecentsActivity",
+                lpparam.classLoader,
+            )
+            XposedBridge.hookAllMethods(
+                recentsCls,
+                "onResume",
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val act = param.thisObject as? android.app.Activity ?: return
+                        val w = act.window ?: return
+                        w.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+                        w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                            w.setBackgroundBlurRadius(56)
+                        }
+                    }
+                },
+            )
+            XposedBridge.log("MonolithSecondaryHomeHook: hooked RecentsActivity for blurred wallpaper")
+        } catch (t: Throwable) {
+            XposedBridge.log("MonolithSecondaryHomeHook: RecentsActivity hook error: ${t.message}")
+        }
+
+        // 2. Replace opaque Material You brown ScrimView with subtle translucent frosted veil
+        try {
+            val scrimCls = XposedHelpers.findClass(
+                "com.android.launcher3.views.ScrimView",
+                lpparam.classLoader,
+            )
+            XposedHelpers.findAndHookMethod(
+                scrimCls,
+                "setBackgroundColor",
+                Int::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val color = param.args[0] as? Int ?: return
+                        val alpha = android.graphics.Color.alpha(color)
+                        if (alpha > 40) {
+                            val dark = isGlobalDarkMode(param.thisObject as? View)
+                            param.args[0] = if (dark) 0x38000000 else 0x28FFFFFF
+                        }
+                    }
+                },
+            )
+            XposedBridge.log("MonolithSecondaryHomeHook: hooked ScrimView for translucent frosted veil")
+        } catch (t: Throwable) {
+            XposedBridge.log("MonolithSecondaryHomeHook: ScrimView hook error: ${t.message}")
         }
     }
 

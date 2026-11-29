@@ -4,5 +4,6 @@
         <item>system</item>
         <item>com.android.systemui</item>
         <item>com.motorola.clockface</item>
+        <item>com.motorola.launcher3</item>
     </string-array>
 </resources>
