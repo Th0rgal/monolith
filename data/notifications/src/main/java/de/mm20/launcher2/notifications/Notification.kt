@@ -21,6 +21,7 @@ data class Notification(
     val extras: Bundle,
     val flags: Int = 0,
     val contentIntent: PendingIntent?,
+    val actions: List<android.app.Notification.Action> = emptyList(),
 ) {
     constructor(
         sbn: StatusBarNotification,
@@ -38,6 +39,7 @@ data class Notification(
         extras = sbn.notification.extras,
         flags = sbn.notification.flags,
         contentIntent = sbn.notification.contentIntent,
+        actions = sbn.notification.actions?.toList().orEmpty(),
     )
 
     constructor(
@@ -54,7 +56,9 @@ data class Notification(
         isClearable = notification.isClearable,
         smallIcon = notification.smallIcon,
         extras = notification.extras,
-        contentIntent = notification.contentIntent
+        flags = notification.flags,
+        contentIntent = notification.contentIntent,
+        actions = notification.actions,
     )
 
     val mediaSessionToken: MediaSession.Token?

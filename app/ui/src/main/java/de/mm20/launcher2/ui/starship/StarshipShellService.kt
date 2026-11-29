@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -788,23 +789,33 @@ class StarshipShellService : Service() {
                     setViewTreeSavedStateRegistryOwner(owner)
                     setContent {
                         val pUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
-                        // Show the bottom-left cover Dynamic Island pill ONLY during ControllingPhone
-                        // (when another app occupies the top half); avoid redundancy with the full cover overlay card.
-                        val showCoverIsland = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
+                        val notifRepo = remember {
+                            try {
+                                org.koin.core.context.GlobalContext.getOrNull()
+                                    ?.get<de.mm20.launcher2.notifications.NotificationRepository>()
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
+                        val activeNotifs by remember(notifRepo) {
+                            notifRepo?.notifications ?: kotlinx.coroutines.flow.flowOf(emptyList())
+                        }.collectAsState(initial = emptyList())
+                        val fujiCoverNotif = remember(activeNotifs) {
+                            activeNotifs.firstOrNull { n ->
+                                n.packageName == "md.thomas.fujibridge" &&
+                                    (n.extras.getBoolean("fuji_active", false) || !n.isClearable)
+                            }
+                        }
+                        // Show the bottom-left cover Dynamic Island pill during ControllingPhone
+                        // OR while Fuji Bridge is actively importing in the background.
+                        val showPalomaCover = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
+                        val showCoverIsland = showPalomaCover || fujiCoverNotif != null
                         SideEffect {
                             val target = if (showCoverIsland) View.VISIBLE else View.GONE
                             if (this.visibility != target) this.visibility = target
                         }
-                        if (showCoverIsland) {
-                            val label = when {
-                                pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening ->
-                                    pUi.liveTranscript.ifBlank { "Listening…" }
-                                pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Thinking -> "Thinking…"
-                                pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone ->
-                                    pUi.latestProseBanner.ifBlank { "Controlling phone…" }
-                                pUi.latestProseBanner.isNotBlank() -> pUi.latestProseBanner
-                                else -> "Paloma"
-                            }
+                        if (showPalomaCover) {
+                            val label = pUi.latestProseBanner.ifBlank { "Controlling phone…" }
                             Row(
                                 modifier = Modifier
                                     .padding(start = 10.dp, bottom = 10.dp)
@@ -823,16 +834,52 @@ class StarshipShellService : Service() {
                                     modifier = Modifier
                                         .size(8.dp)
                                         .clip(CircleShape)
-                                        .background(
-                                            when (pUi.phase) {
-                                                de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening -> Color(0xFF199E70)
-                                                de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone -> Color(0xFFF59E0B)
-                                                else -> Color(0xFF60A5FA)
-                                            }
-                                        ),
+                                        .background(Color(0xFFF59E0B)),
                                 )
                                 Text(
                                     text = label,
+                                    color = Color(0xFFFAFAFA),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                        } else if (fujiCoverNotif != null) {
+                            val idx = fujiCoverNotif.extras.getInt("fuji_index", 0)
+                            val cnt = fujiCoverNotif.extras.getInt("fuji_count", 0)
+                            val mbps = fujiCoverNotif.extras.getDouble("fuji_speed_mbps", 0.0)
+                            val coverLabel = if (cnt > 0) {
+                                String.format("Fuji %d/%d · %.1f MB/s", idx, cnt, mbps)
+                            } else {
+                                fujiCoverNotif.text ?: "Fuji importing…"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .padding(start = 10.dp, bottom = 10.dp)
+                                    .widthIn(min = 132.dp, max = 196.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color(0xEE000000))
+                                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        try {
+                                            fujiCoverNotif.contentIntent?.send()
+                                        } catch (_: Throwable) {
+                                            launchPackage("md.thomas.fujibridge")
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF199E70)),
+                                )
+                                Text(
+                                    text = coverLabel,
                                     color = Color(0xFFFAFAFA),
                                     fontSize = 11.sp,
                                     maxLines = 1,
@@ -919,12 +966,18 @@ private fun StarshipDynamicIsland(
             isOrb && isApproval && n.key != dismissedOrbKey
         }
     }
+    val fujiNotif = remember(activeNotifs) {
+        activeNotifs.firstOrNull { n ->
+            n.packageName == "md.thomas.fujibridge" &&
+                (n.extras.getBoolean("fuji_active", false) || !n.isClearable)
+        }
+    }
     var expanded by remember { mutableStateOf(false) }
 
     val palomaControlling = palomaUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
     val agentActive = agent.phase != AgentPhase.Idle
     val isExpanded = expanded || agentActive
-    val visible = palomaControlling || orbApprovalNotif != null || isExpanded || media != null
+    val visible = palomaControlling || orbApprovalNotif != null || fujiNotif != null || isExpanded || media != null
     LaunchedEffect(visible) { onVisibilityChange(visible) }
     if (!visible) return
 
@@ -1006,6 +1059,36 @@ private fun StarshipDynamicIsland(
                 de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopActiveRun()
             },
             onExpand = { onStartVoice() },
+        )
+        return
+    }
+
+    if (fujiNotif != null && !agentActive) {
+        FujiBridgeDynamicIslandPill(
+            notif = fujiNotif,
+            cutoutWidthDp = cutoutWidthDp,
+            pillHeightDp = pillHeightDp,
+            expanded = expanded,
+            onToggleExpand = { expanded = !expanded },
+            onOpen = {
+                expanded = false
+                try {
+                    fujiNotif.contentIntent?.send()
+                } catch (_: Throwable) {
+                    onLaunch("md.thomas.fujibridge")
+                }
+            },
+            onStop = {
+                expanded = false
+                val stopAct = fujiNotif.actions.firstOrNull {
+                    it.title?.toString()?.contains("stop", ignoreCase = true) == true
+                } ?: fujiNotif.actions.firstOrNull()
+                try {
+                    stopAct?.actionIntent?.send()
+                } catch (_: Throwable) {
+                    onLaunch("md.thomas.fujibridge")
+                }
+            },
         )
         return
     }
@@ -1186,6 +1269,216 @@ private fun StarshipDynamicIsland(
                                 expanded = false
                                 onLaunch("md.thomas.sidesystem")
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FujiBridgeDynamicIslandPill(
+    notif: de.mm20.launcher2.notifications.Notification,
+    cutoutWidthDp: Float,
+    pillHeightDp: Float,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onOpen: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val idx = notif.extras.getInt("fuji_index", 0)
+    val cnt = notif.extras.getInt("fuji_count", 0)
+    val extraFrac = notif.extras.getFloat("fuji_fraction", -1f)
+    val fraction = when {
+        extraFrac >= 0f -> extraFrac.coerceIn(0f, 1f)
+        notif.progress != null && notif.progressMax != null && notif.progressMax!! > 0 ->
+            (notif.progress!!.toFloat() / notif.progressMax!!.toFloat()).coerceIn(0f, 1f)
+        cnt > 0 -> (idx.toFloat() / cnt.toFloat()).coerceIn(0f, 1f)
+        else -> 0f
+    }
+    val speedMbps = notif.extras.getDouble("fuji_speed_mbps", 0.0)
+    val fileName = notif.extras.getString("fuji_file").orEmpty()
+    val phase = notif.extras.getString("fuji_phase").orEmpty().ifBlank { notif.text ?: "Importing…" }
+    val transport = notif.extras.getString("fuji_transport").orEmpty().ifBlank { "Wi-Fi" }
+    val counterLabel = if (cnt > 0) "$idx/$cnt" else "…"
+
+    val corner = if (expanded) 24.dp else 22.dp
+    val borderColor = if (expanded) Color(0xFF2B2B2D) else Color.White.copy(alpha = 0.16f)
+
+    Box(
+        modifier = Modifier
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onToggleExpand,
+            )
+            .padding(bottom = if (expanded) 0.dp else 8.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .clip(RoundedCornerShape(corner))
+                .background(Color(0xFF000000))
+                .border(1.dp, borderColor, RoundedCornerShape(corner))
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium,
+                    )
+                )
+                .padding(horizontal = 12.dp, vertical = if (expanded) 10.dp else 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (!expanded) {
+                Row(
+                    modifier = Modifier.height((pillHeightDp - 8f).coerceIn(28f, 36f).dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier.width(56.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF199E70)),
+                        )
+                        Text(
+                            text = "FUJI",
+                            color = Color(0xFFF4F4F5),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width((cutoutWidthDp + 4f).dp))
+                    Row(
+                        modifier = Modifier.width(56.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Text(
+                            text = counterLabel,
+                            color = Color(0xFF86AEE4),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .padding(top = 1.dp, bottom = 3.dp)
+                        .width((112f + cutoutWidthDp + 4f).dp)
+                        .height(2.5.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.White.copy(alpha = 0.14f)),
+                ) {
+                    if (fraction > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction)
+                                .height(2.5.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xFF86AEE4)),
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.widthIn(min = 264.dp, max = 324.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Spacer(modifier = Modifier.height((pillHeightDp - 14f).coerceAtLeast(18f).dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF199E70)),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "FUJI BRIDGE · ${transport.uppercase()}",
+                            color = Color(0xFF9A9A98),
+                            fontSize = 10.sp,
+                            letterSpacing = 0.7.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (cnt > 0) {
+                            Text(
+                                text = "$idx / $cnt",
+                                color = Color(0xFF86AEE4),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (fileName.isNotEmpty()) fileName else phase,
+                            color = Color(0xFFF4F4F5),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (speedMbps > 0.05) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = String.format("%.1f MB/s", speedMbps),
+                                color = Color(0xFF9A9A98),
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xFF242426)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(if (fraction > 0f) fraction else 0.15f)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xFF86AEE4)),
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IslandPillBtn("Open", Modifier.weight(1f), onOpen)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF2A1616))
+                                .border(1.dp, Color(0xFFE05D5D).copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                .clickable(onClick = onStop),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Stop",
+                                color = Color(0xFFE05D5D),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }
