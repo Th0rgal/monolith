@@ -40,9 +40,13 @@ object MonolithDesign {
     const val CURATED_KEY_PACKAGES = "pinned_packages"
 
     val DEFAULT_CURATED_PACKAGES = listOf(
+        "md.thomas.orb.preview",
         "md.th0rgal.orbvoice",
-        "sh.sandboxed.dashboard.preview",
+        "md.th0rgal.foliophotos",
+        "md.thomas.fujibridge",
         "md.thomas.sidesystem",
+        "md.thomas.omarchdroid",
+        "com.th0rgal.razrairdrop",
         "com.motorola.camera5",
         "com.spotify.music",
         "org.telegram.messenger",
@@ -155,10 +159,10 @@ object MonolithDesign {
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
 
-        if (pkg.startsWith("sh.sandboxed")) {
+        if (pkg.startsWith("sh.sandboxed") || pkg.startsWith("md.thomas.orb")) {
             canvas.drawColor(0xFF000000.toInt())
             val fg = (drawable as? AdaptiveIconDrawable)?.foreground ?: drawable
-            val fgScale = if (drawable is AdaptiveIconDrawable) 1.18f else 0.78f
+            val fgScale = if (drawable is AdaptiveIconDrawable) 1.12f else 0.74f
             canvas.withScale(fgScale, fgScale, sizePx / 2f, sizePx / 2f) {
                 fg.bounds = Rect(0, 0, sizePx, sizePx)
                 fg.draw(canvas)
