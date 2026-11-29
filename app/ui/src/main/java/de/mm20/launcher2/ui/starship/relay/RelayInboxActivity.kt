@@ -1,17 +1,24 @@
 package de.mm20.launcher2.ui.starship.relay
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,9 +51,13 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,6 +93,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -156,86 +168,78 @@ private fun relayPalette(isDark: Boolean): RelayPalette = if (isDark) {
 }
 
 private val URL_REGEX = Regex("https?://[^\\s<>\"'\\)]+", RegexOption.IGNORE_CASE)
-private val TG_REACTION_REGEX = Regex("^(\\S+)\\s+to\\s+(?:your\\s+)?\"(.+)\"$", RegexOption.DOT_MATCHES_ALL)
-private val WA_REACTION_REGEX = Regex("^Reacted\\s+(\\S+)\\s+to\\s+\"(.+)\"$", RegexOption.DOT_MATCHES_ALL)
-private val PHOTO_REACTION_REGEX = Regex("^(?:Reacted\\s+)?(\\S+)\\s+to\\s+(?:your\\s+|a\\s+)?(?:photo|image|video|message)\\.?$", RegexOption.IGNORE_CASE)
 
-private data class ParsedReaction(
-    val emoji: String,
-    val snippet: String,
-    val targetsOutgoing: Boolean,
-    val targetsMedia: Boolean = false,
-)
-
-private data class ProcessedThread(
-    val displayMessages: List<RelayMessage>,
-    val reactionsByMessageId: Map<Long, List<Pair<String, Int>>>,
-)
-
-private fun processThreadReactions(messages: List<RelayMessage>): ProcessedThread {
-    val hiddenIds = HashSet<Long>()
-    // targetMsgId -> list of (senderLower, emoji) to deduplicate per sender
-    val rawReactions = LinkedHashMap<Long, MutableList<Pair<String, String>>>()
-
-    for ((idx, m) in messages.withIndex()) {
-        if (m.isOutgoing || m.kind != RelayAttachments.Kind.TEXT) continue
-        val parsed = parseReaction(m.body) ?: continue
-
-        val target = findReactionTarget(messages, idx, parsed)
-        if (target != null) {
-            hiddenIds.add(m.id)
-            val list = rawReactions.getOrPut(target.id) { mutableListOf() }
-            val senderKey = m.sender.trim().lowercase()
-            // Deduplicate identical (sender, emoji)
-            if (list.none { it.first == senderKey && it.second == parsed.emoji }) {
-                list.add(senderKey to parsed.emoji)
-            }
-        }
-    }
-
-    val grouped = HashMap<Long, List<Pair<String, Int>>>(rawReactions.size)
-    for ((targetId, pairs) in rawReactions) {
-        val counts = LinkedHashMap<String, Int>()
-        for ((_, emoji) in pairs) {
-            counts[emoji] = (counts[emoji] ?: 0) + 1
-        }
-        grouped[targetId] = counts.entries.map { it.key to it.value }
-    }
-
-    val display = if (hiddenIds.isEmpty()) messages else messages.filter { it.id !in hiddenIds }
-    return ProcessedThread(displayMessages = display, reactionsByMessageId = grouped)
+private sealed interface InboxFilter {
+    data object All : InboxFilter
+    data object Unread : InboxFilter
+    data class Channel(val channel: RelayChannel) : InboxFilter
+    data object Alerts : InboxFilter
+    data object Archived : InboxFilter
 }
 
-private fun findReactionTarget(
-    messages: List<RelayMessage>,
-    reactionIdx: Int,
-    reaction: ParsedReaction,
-): RelayMessage? {
-    val normSnippet = reaction.snippet.trim().replace(Regex("\\s+"), " ").lowercase()
-    var bestFallback: RelayMessage? = null
+/** Single-clip audio playback coordinator for inline voice notes inside Relay threads. */
+private object RelayAudioPlayer {
+    private var player: MediaPlayer? = null
+    private var activePath: String? = null
+    private val _playingPath = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val playingPath: kotlinx.coroutines.flow.StateFlow<String?> = _playingPath
 
-    for (i in (reactionIdx - 1) downTo 0) {
-        val cand = messages[i]
-        if (parseReaction(cand.body) != null) continue
-        if (reaction.targetsOutgoing && !cand.isOutgoing) continue
-
-        if (reaction.targetsMedia) {
-            if (cand.kind != RelayAttachments.Kind.TEXT || !cand.mediaPath.isNullOrBlank()) {
-                return cand
+    fun toggle(path: String): Boolean {
+        val current = player
+        if (activePath == path && current != null) {
+            return try {
+                if (current.isPlaying) {
+                    current.pause()
+                    _playingPath.value = null
+                    false
+                } else {
+                    current.start()
+                    _playingPath.value = path
+                    true
+                }
+            } catch (_: Throwable) {
+                stop()
+                false
             }
-            continue
         }
-
-        val candNorm = cand.body.trim().replace(Regex("\\s+"), " ").lowercase()
-        if (candNorm.isEmpty() || normSnippet.isEmpty()) continue
-
-        if (candNorm == normSnippet) return cand
-        val prefixLen = minOf(24, normSnippet.length, candNorm.length)
-        if (prefixLen >= 6 && (candNorm.contains(normSnippet) || normSnippet.contains(candNorm) || candNorm.startsWith(normSnippet.take(prefixLen)))) {
-            if (bestFallback == null) bestFallback = cand
+        stop()
+        return try {
+            val mp = MediaPlayer().apply {
+                setDataSource(path)
+                setOnCompletionListener {
+                    _playingPath.value = null
+                    runCatching { seekTo(0) }
+                }
+                prepare()
+                start()
+            }
+            player = mp
+            activePath = path
+            _playingPath.value = path
+            true
+        } catch (_: Throwable) {
+            stop()
+            false
         }
     }
-    return bestFallback
+
+    fun progressFor(path: String): Pair<Int, Int>? {
+        val mp = player ?: return null
+        if (activePath != path) return null
+        return try {
+            mp.currentPosition.coerceAtLeast(0) to mp.duration.coerceAtLeast(1)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun stop() {
+        runCatching { player?.stop() }
+        runCatching { player?.release() }
+        player = null
+        activePath = null
+        _playingPath.value = null
+    }
 }
 
 /**
@@ -252,6 +256,7 @@ class RelayInboxActivity : ComponentActivity() {
         RelayStore.init(this)
         RelayStore.purgeSystemNoiseContacts(this)
         RelayAvatars.backfillShortcutAvatarsAsync(this)
+        RelayMediaClient.pruneMediaCacheAsync(this)
         setContent {
             RelayInboxRoot(palette = relayPalette(isDark))
         }
@@ -264,6 +269,11 @@ class RelayInboxActivity : ComponentActivity() {
         RelayMediaClient.syncPendingAsync(this)
         RelayAvatars.backfillShortcutAvatarsAsync(this)
     }
+
+    override fun onStop() {
+        super.onStop()
+        RelayAudioPlayer.stop()
+    }
 }
 
 @Composable
@@ -272,14 +282,18 @@ private fun RelayInboxRoot(palette: RelayPalette) {
     val contacts by RelayStore.contacts.collectAsState()
     val msgVersion by RelayStore.messagesVersion.collectAsState()
     var selectedContactId by remember { mutableStateOf<Long?>(null) }
+    var targetMessageId by remember { mutableStateOf<Long?>(null) }
     var unreadOnEntryIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showMergeDialogFor by remember { mutableStateOf<RelayContact?>(null) }
+    var showUnmergeDialogFor by remember { mutableStateOf<RelayContact?>(null) }
     var showDeleteDialogFor by remember { mutableStateOf<RelayContact?>(null) }
 
     val selectedContact = contacts.firstOrNull { it.id == selectedContactId }
 
     BackHandler(enabled = selectedContact != null) {
+        RelayAudioPlayer.stop()
         selectedContactId = null
+        targetMessageId = null
         unreadOnEntryIds = emptySet()
     }
 
@@ -295,10 +309,23 @@ private fun RelayInboxRoot(palette: RelayPalette) {
             RelayConversationList(
                 contacts = contacts,
                 palette = palette,
-                onSelect = { c ->
+                onSelect = { c, jumpToMsgId ->
                     unreadOnEntryIds = RelayStore.getUnreadLocalMessageIds(context, c.id)
                     RelayStore.markReadLocally(context, c.id)
+                    targetMessageId = jumpToMsgId
                     selectedContactId = c.id
+                },
+                onTogglePin = { c ->
+                    RelayStore.setContactPinned(context, c.id, !c.isPinned)
+                },
+                onToggleArchive = { c ->
+                    RelayStore.setContactArchived(context, c.id, !c.isArchived)
+                },
+                onMarkReadRemote = { c ->
+                    RelayNotificationIngestor.sendMarkAsRead(context, c)
+                },
+                onRequestDelete = { c ->
+                    showDeleteDialogFor = c
                 },
                 onRefresh = {
                     RelayTextSync.syncNowAsync(context)
@@ -321,16 +348,33 @@ private fun RelayInboxRoot(palette: RelayPalette) {
                 allContacts = contacts,
                 messages = messages,
                 unreadOnEntryIds = unreadOnEntryIds,
+                initialHighlightMessageId = targetMessageId,
                 palette = palette,
                 onBack = {
+                    RelayAudioPlayer.stop()
                     selectedContactId = null
+                    targetMessageId = null
                     unreadOnEntryIds = emptySet()
                 },
                 onMarkSeenRemote = {
                     RelayNotificationIngestor.sendMarkAsRead(context, selectedContact)
                     unreadOnEntryIds = emptySet()
                 },
+                onTogglePin = {
+                    RelayStore.setContactPinned(context, selectedContact.id, !selectedContact.isPinned)
+                },
+                onToggleArchive = {
+                    val archiving = !selectedContact.isArchived
+                    RelayStore.setContactArchived(context, selectedContact.id, archiving)
+                    if (archiving) {
+                        RelayAudioPlayer.stop()
+                        selectedContactId = null
+                        targetMessageId = null
+                        unreadOnEntryIds = emptySet()
+                    }
+                },
                 onRequestMerge = { showMergeDialogFor = selectedContact },
+                onRequestUnmerge = { showUnmergeDialogFor = selectedContact },
                 onRequestDelete = { showDeleteDialogFor = selectedContact },
                 onSend = { identity, text ->
                     val ok = RelayNotificationIngestor.sendReply(context, selectedContact.id, identity, text)
@@ -370,6 +414,7 @@ private fun RelayInboxRoot(palette: RelayPalette) {
                         RelayStore.deleteContact(context, deleteTarget.id)
                         if (selectedContactId == deleteTarget.id) {
                             selectedContactId = null
+                            targetMessageId = null
                             unreadOnEntryIds = emptySet()
                         }
                         showDeleteDialogFor = null
@@ -380,6 +425,74 @@ private fun RelayInboxRoot(palette: RelayPalette) {
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteDialogFor = null }) {
+                    Text("Cancel", fontFamily = OrbBodyFontFamily, color = palette.fgMuted)
+                }
+            },
+        )
+    }
+
+    val unmergeTarget = showUnmergeDialogFor
+    if (unmergeTarget != null && unmergeTarget.identities.size > 1) {
+        AlertDialog(
+            onDismissRequest = { showUnmergeDialogFor = null },
+            containerColor = palette.surface,
+            titleContentColor = palette.fgStrong,
+            textContentColor = palette.fgMuted,
+            title = {
+                Text(
+                    text = "Unlink channel from “${unmergeTarget.displayName}”",
+                    fontFamily = OrbBodyFontFamily,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(unmergeTarget.identities, key = { it.id }) { id ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.surfaceHover)
+                                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    RelayStore.unmergeIdentity(context, id.id)
+                                    showUnmergeDialogFor = null
+                                }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = id.rawTitle.ifBlank { unmergeTarget.displayName },
+                                    fontFamily = OrbBodyFontFamily,
+                                    color = palette.fgStrong,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = id.channel.label,
+                                    fontFamily = OrbMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = palette.fgSubtle,
+                                )
+                            }
+                            Text(
+                                text = "Split",
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 12.5.sp,
+                                color = palette.blue,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showUnmergeDialogFor = null }) {
                     Text("Cancel", fontFamily = OrbBodyFontFamily, color = palette.fgMuted)
                 }
             },
@@ -454,26 +567,65 @@ private fun RelayInboxRoot(palette: RelayPalette) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RelayConversationList(
     contacts: List<RelayContact>,
     palette: RelayPalette,
-    onSelect: (RelayContact) -> Unit,
+    onSelect: (RelayContact, Long?) -> Unit,
+    onTogglePin: (RelayContact) -> Unit,
+    onToggleArchive: (RelayContact) -> Unit,
+    onMarkReadRemote: (RelayContact) -> Unit,
+    onRequestDelete: (RelayContact) -> Unit,
     onRefresh: () -> Unit,
 ) {
+    val context = LocalContext.current
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
     val shortDateFmt = remember { SimpleDateFormat("MMM d", Locale.US) }
-    var activeFilter by remember { mutableStateOf<RelayChannel?>(null) }
+    var activeFilter by remember { mutableStateOf<InboxFilter>(InboxFilter.All) }
     var searchQuery by remember { mutableStateOf("") }
+    var messageHits by remember { mutableStateOf<List<RelaySearchHit>>(emptyList()) }
 
-    val filtered = remember(contacts, activeFilter, searchQuery) {
+    val contactsById = remember(contacts) { contacts.associateBy { it.id } }
+    val transactionalIds = remember(contacts) {
         contacts.filter { c ->
-            val matchesChannel = activeFilter == null || c.identities.any { it.channel == activeFilter }
-            val q = searchQuery.trim()
-            val matchesQuery = q.isEmpty() ||
-                c.displayName.contains(q, ignoreCase = true) ||
-                c.lastMessage?.body?.contains(q, ignoreCase = true) == true
-            matchesChannel && matchesQuery
+            isTransactionalSmsSender(c.displayName, c.identities, c.lastMessage?.body)
+        }.map { it.id }.toSet()
+    }
+    val archivedCount = remember(contacts) { contacts.count { it.isArchived } }
+    val alertsCount = remember(contacts, transactionalIds) {
+        contacts.count { !it.isArchived && it.id in transactionalIds }
+    }
+    val unreadThreadsCount = remember(contacts, transactionalIds) {
+        contacts.count { !it.isArchived && it.id !in transactionalIds && it.unreadLocalCount > 0 }
+    }
+
+    LaunchedEffect(searchQuery, contacts) {
+        val q = searchQuery.trim()
+        if (q.length < 2) {
+            messageHits = emptyList()
+        } else {
+            messageHits = withContext(Dispatchers.IO) {
+                RelayStore.searchMessages(context, q, limit = 30)
+            }
+        }
+    }
+
+    val trimmedQuery = searchQuery.trim()
+    val filtered = remember(contacts, activeFilter, trimmedQuery, transactionalIds) {
+        contacts.filter { c ->
+            val isAlert = c.id in transactionalIds
+            val matchesFilter = when (val f = activeFilter) {
+                InboxFilter.All -> !c.isArchived && (trimmedQuery.isNotEmpty() || !isAlert)
+                InboxFilter.Unread -> !c.isArchived && !isAlert && c.unreadLocalCount > 0
+                is InboxFilter.Channel -> !c.isArchived && c.identities.any { it.channel == f.channel }
+                InboxFilter.Alerts -> !c.isArchived && isAlert
+                InboxFilter.Archived -> c.isArchived
+            }
+            val matchesQuery = trimmedQuery.isEmpty() ||
+                c.displayName.contains(trimmedQuery, ignoreCase = true) ||
+                c.lastMessage?.body?.contains(trimmedQuery, ignoreCase = true) == true
+            matchesFilter && matchesQuery
         }
     }
 
@@ -483,7 +635,7 @@ private fun RelayConversationList(
             .padding(top = 12.dp),
     ) {
         // Header
-        val totalUnread = contacts.sumOf { it.unreadLocalCount }
+        val totalUnread = contacts.filter { !it.isArchived && it.id !in transactionalIds }.sumOf { it.unreadLocalCount }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -548,7 +700,7 @@ private fun RelayConversationList(
             Box(modifier = Modifier.weight(1f)) {
                 if (searchQuery.isEmpty()) {
                     Text(
-                        text = "Search contacts or messages…",
+                        text = "Search contacts or full history…",
                         fontFamily = OrbBodyFontFamily,
                         color = palette.fgSubtle,
                         fontSize = 13.5.sp,
@@ -580,7 +732,7 @@ private fun RelayConversationList(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Quiet Monochrome Channel Filter Pills
+        // Quiet Monochrome Filter Pills
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -591,23 +743,57 @@ private fun RelayConversationList(
         ) {
             FilterPill(
                 label = "All",
-                selected = activeFilter == null,
+                selected = activeFilter is InboxFilter.All,
                 palette = palette,
-                onClick = { activeFilter = null },
+                onClick = { activeFilter = InboxFilter.All },
             )
+            if (unreadThreadsCount > 0 || activeFilter is InboxFilter.Unread) {
+                FilterPill(
+                    label = if (unreadThreadsCount > 0) "Unread · $unreadThreadsCount" else "Unread",
+                    selected = activeFilter is InboxFilter.Unread,
+                    palette = palette,
+                    onClick = {
+                        activeFilter = if (activeFilter is InboxFilter.Unread) InboxFilter.All else InboxFilter.Unread
+                    },
+                )
+            }
             RelayChannel.entries.forEach { ch ->
+                val isSel = (activeFilter as? InboxFilter.Channel)?.channel == ch
                 FilterPill(
                     label = ch.label,
-                    selected = activeFilter == ch,
+                    selected = isSel,
                     palette = palette,
-                    onClick = { activeFilter = if (activeFilter == ch) null else ch },
+                    onClick = {
+                        activeFilter = if (isSel) InboxFilter.All else InboxFilter.Channel(ch)
+                    },
+                )
+            }
+            if (alertsCount > 0 || activeFilter is InboxFilter.Alerts) {
+                FilterPill(
+                    label = if (alertsCount > 0) "Alerts · $alertsCount" else "Alerts",
+                    selected = activeFilter is InboxFilter.Alerts,
+                    palette = palette,
+                    onClick = {
+                        activeFilter = if (activeFilter is InboxFilter.Alerts) InboxFilter.All else InboxFilter.Alerts
+                    },
+                )
+            }
+            if (archivedCount > 0 || activeFilter is InboxFilter.Archived) {
+                FilterPill(
+                    label = if (archivedCount > 0) "Archived · $archivedCount" else "Archived",
+                    selected = activeFilter is InboxFilter.Archived,
+                    palette = palette,
+                    onClick = {
+                        activeFilter = if (activeFilter is InboxFilter.Archived) InboxFilter.All else InboxFilter.Archived
+                    },
                 )
             }
         }
 
         Box(modifier = Modifier.fillMaxWidth().height(0.5.dp).background(palette.divider))
 
-        if (filtered.isEmpty()) {
+        val showMessageHits = trimmedQuery.length >= 2 && messageHits.isNotEmpty()
+        if (filtered.isEmpty() && !showMessageHits) {
             Box(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
@@ -626,7 +812,8 @@ private fun RelayConversationList(
             }
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                itemsIndexed(filtered, key = { _, c -> c.id }) { idx, contact ->
+                itemsIndexed(filtered, key = { _, c -> "c_${c.id}" }) { idx, contact ->
+                    var showRowMenu by remember(contact.id) { mutableStateOf(false) }
                     val channelsText = contact.identities.map { it.channel.code }.distinct().joinToString("·")
                     val lastTs = contact.lastMessage?.timestamp
                     val timeLabel = if (lastTs != null) {
@@ -646,122 +833,310 @@ private fun RelayConversationList(
                         prefix + content
                     }.orEmpty()
 
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onSelect(contact) },
+                            .combinedClickable(
+                                onClick = { onSelect(contact, null) },
+                                onLongClick = { showRowMenu = true },
+                            ),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RelayContactAvatar(
-                                contact = contact,
-                                size = 40.dp,
-                                fontSize = 15.sp,
-                                palette = palette,
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = contact.displayName,
-                                        fontFamily = OrbBodyFontFamily,
-                                        color = palette.fgStrong,
-                                        fontSize = 15.sp,
-                                        fontWeight = if (contact.unreadLocalCount > 0) FontWeight.SemiBold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    if (channelsText.isNotEmpty()) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RelayContactAvatar(
+                                    contact = contact,
+                                    size = 40.dp,
+                                    fontSize = 15.sp,
+                                    palette = palette,
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
                                         Text(
-                                            text = channelsText,
-                                            fontFamily = OrbMonoFontFamily,
-                                            fontSize = 9.5.sp,
-                                            color = palette.fgSubtle,
+                                            text = contact.displayName,
+                                            fontFamily = OrbBodyFontFamily,
+                                            color = palette.fgStrong,
+                                            fontSize = 15.sp,
+                                            fontWeight = if (contact.unreadLocalCount > 0) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                    }
-                                    if (timeLabel.isNotEmpty()) {
-                                        Text(
-                                            text = timeLabel,
-                                            fontFamily = OrbMonoFontFamily,
-                                            fontSize = 10.sp,
-                                            color = palette.fgSubtle,
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = previewText,
-                                        fontFamily = OrbBodyFontFamily,
-                                        color = if (contact.unreadLocalCount > 0) palette.fgStrong.copy(alpha = 0.85f) else palette.fgMuted,
-                                        fontSize = 13.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    when {
-                                        contact.unreadLocalCount > 1 -> {
-                                            Box(
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        if (contact.isPinned) {
+                                            Text(
+                                                text = "PIN",
+                                                fontFamily = OrbMonoFontFamily,
+                                                fontSize = 8.5.sp,
+                                                color = palette.fgMuted,
                                                 modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .background(palette.blue)
-                                                    .padding(horizontal = 6.dp, vertical = 1.dp),
-                                            ) {
-                                                Text(
-                                                    text = contact.unreadLocalCount.toString(),
-                                                    fontFamily = OrbMonoFontFamily,
-                                                    fontSize = 9.5.sp,
-                                                    color = palette.bg,
-                                                    fontWeight = FontWeight.SemiBold,
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(palette.surfaceHover)
+                                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                        }
+                                        if (channelsText.isNotEmpty()) {
+                                            Text(
+                                                text = channelsText,
+                                                fontFamily = OrbMonoFontFamily,
+                                                fontSize = 9.5.sp,
+                                                color = palette.fgSubtle,
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                        }
+                                        if (timeLabel.isNotEmpty()) {
+                                            Text(
+                                                text = timeLabel,
+                                                fontFamily = OrbMonoFontFamily,
+                                                fontSize = 10.sp,
+                                                color = palette.fgSubtle,
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = previewText,
+                                            fontFamily = OrbBodyFontFamily,
+                                            color = if (contact.unreadLocalCount > 0) palette.fgStrong.copy(alpha = 0.85f) else palette.fgMuted,
+                                            fontSize = 13.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        when {
+                                            contact.unreadLocalCount > 1 -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(CircleShape)
+                                                        .background(palette.blue)
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                ) {
+                                                    Text(
+                                                        text = contact.unreadLocalCount.toString(),
+                                                        fontFamily = OrbMonoFontFamily,
+                                                        fontSize = 9.5.sp,
+                                                        color = palette.bg,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
+                                            }
+                                            contact.unreadLocalCount == 1 -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(palette.blue),
                                                 )
                                             }
-                                        }
-                                        contact.unreadLocalCount == 1 -> {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(7.dp)
-                                                    .clip(CircleShape)
-                                                    .background(palette.blue),
-                                            )
-                                        }
-                                        contact.hasUnacknowledgedRemote -> {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(6.dp)
-                                                    .clip(CircleShape)
-                                                    .background(palette.unseenSenderDot),
-                                            )
+                                            contact.hasUnacknowledgedRemote -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(palette.unseenSenderDot),
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
+                            if (idx < filtered.lastIndex) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 70.dp, end = 18.dp)
+                                        .height(0.5.dp)
+                                        .background(palette.divider),
+                                )
+                            }
                         }
-                        if (idx < filtered.lastIndex) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 70.dp, end = 18.dp)
-                                    .height(0.5.dp)
-                                    .background(palette.divider),
+
+                        DropdownMenu(
+                            expanded = showRowMenu,
+                            onDismissRequest = { showRowMenu = false },
+                            containerColor = palette.surface,
+                        ) {
+                            if (!contact.isArchived) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (contact.isPinned) "Unpin" else "Pin to top",
+                                            fontFamily = OrbBodyFontFamily,
+                                            fontSize = 14.sp,
+                                            color = palette.fgStrong,
+                                        )
+                                    },
+                                    onClick = {
+                                        showRowMenu = false
+                                        onTogglePin(contact)
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (contact.isArchived) "Unarchive" else "Archive",
+                                        fontFamily = OrbBodyFontFamily,
+                                        fontSize = 14.sp,
+                                        color = palette.fgStrong,
+                                    )
+                                },
+                                onClick = {
+                                    showRowMenu = false
+                                    onToggleArchive(contact)
+                                },
+                            )
+                            if (contact.hasUnacknowledgedRemote || contact.unreadLocalCount > 0) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Mark read",
+                                            fontFamily = OrbBodyFontFamily,
+                                            fontSize = 14.sp,
+                                            color = palette.fgStrong,
+                                        )
+                                    },
+                                    onClick = {
+                                        showRowMenu = false
+                                        onMarkReadRemote(contact)
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Remove thread",
+                                        fontFamily = OrbBodyFontFamily,
+                                        fontSize = 14.sp,
+                                        color = palette.red,
+                                    )
+                                },
+                                onClick = {
+                                    showRowMenu = false
+                                    onRequestDelete(contact)
+                                },
                             )
                         }
                     }
                 }
+
+                // Full-Text Message History Search Results
+                if (showMessageHits) {
+                    item(key = "msg_search_header") {
+                        Text(
+                            text = "MESSAGES · ${messageHits.size}",
+                            fontFamily = OrbMonoFontFamily,
+                            fontSize = 10.sp,
+                            letterSpacing = 1.2.sp,
+                            color = palette.fgSubtle,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 6.dp),
+                        )
+                    }
+                    items(messageHits, key = { "hit_${it.message.id}" }) { hit ->
+                        val hitContact = contactsById[hit.contactId]
+                        val tsLabel = if (isSameDay(hit.message.timestamp, System.currentTimeMillis())) {
+                            timeFmt.format(Date(hit.message.timestamp))
+                        } else {
+                            shortDateFmt.format(Date(hit.message.timestamp))
+                        }
+                        val snippet = remember(hit.message.body, trimmedQuery, palette.blue, palette.fgStrong) {
+                            buildHighlightedSnippet(
+                                body = hit.message.body.replace('\n', ' '),
+                                query = trimmedQuery,
+                                highlightColor = palette.blue,
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = hitContact != null) {
+                                    if (hitContact != null) onSelect(hitContact, hit.message.id)
+                                }
+                                .padding(horizontal = 18.dp, vertical = 9.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = hit.contactName,
+                                    fontFamily = OrbBodyFontFamily,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.fgStrong,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${hit.message.channel.code} · $tsLabel",
+                                    fontFamily = OrbMonoFontFamily,
+                                    fontSize = 9.5.sp,
+                                    color = palette.fgSubtle,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = snippet,
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 13.sp,
+                                color = palette.fgMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp)
+                                .height(0.5.dp)
+                                .background(palette.divider),
+                        )
+                    }
+                }
             }
+        }
+    }
+}
+
+private fun buildHighlightedSnippet(
+    body: String,
+    query: String,
+    highlightColor: Color,
+) = buildAnnotatedString {
+    val clean = body.trim()
+    val idx = clean.indexOf(query, ignoreCase = true)
+    val startOffset = if (idx > 32) idx - 24 else 0
+    val prefix = if (startOffset > 0) "…" else ""
+    val slice = clean.substring(startOffset, minOf(clean.length, startOffset + 140))
+    append(prefix)
+    append(slice)
+    if (idx >= 0) {
+        val matchStart = prefix.length + (idx - startOffset)
+        val matchEnd = (matchStart + query.length).coerceAtMost(prefix.length + slice.length)
+        if (matchStart in 0 until matchEnd) {
+            addStyle(
+                SpanStyle(color = highlightColor, fontWeight = FontWeight.SemiBold),
+                start = matchStart,
+                end = matchEnd,
+            )
         }
     }
 }

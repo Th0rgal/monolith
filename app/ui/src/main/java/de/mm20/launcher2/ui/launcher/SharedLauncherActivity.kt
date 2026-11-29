@@ -498,9 +498,7 @@ abstract class SharedLauncherActivity(
                                     // glass cards on Home (bottom dock bar, search bar) blur the
                                     // exact wallpaper pixels behind them, AND full-screen blur
                                     // engages smoothly on Search, Apps, and Today.
-                                    val wallpaperHazeState = rememberHazeState(
-                                        blurEnabled = isAtLeastApiLevel(33)
-                                    )
+                                    val wallpaperHazeState = rememberHazeState()
                                     val homeBlurProgress by de.mm20.launcher2.ui.starship.MonolithDesign.homeBlurProgress.collectAsState()
                                     val homeBlurRadius = (28f * homeBlurProgress.coerceIn(0f, 1f)).dp
                                     val isLiveHingeActive = remember {

@@ -31,7 +31,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.hazeBlur
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -147,13 +149,19 @@ fun SearchBar(
                 if (useDrawerBlur) {
                     Modifier
                         .clip(RoundedCornerShape(24.dp))
-                        .hazeEffect(
-                            state = drawerHazeState,
-                            style = dev.chrisbanes.haze.HazeStyle(
-                                backgroundColor = blurTintBase,
-                                blurRadius = 36.dp,
-                                tint = dev.chrisbanes.haze.HazeTint(blurTintBase.copy(alpha = 0.56f)),
-                            )
+                        .hazeBlur(
+                            input = HazeInput.Backdrop(drawerHazeState),
+                            style = dev.chrisbanes.haze.blur.HazeBlurStyle {
+                                backgroundColor(blurTintBase)
+                                blurRadius(36.dp)
+                                colorEffects(
+                                    listOf(
+                                        dev.chrisbanes.haze.blur.HazeColorEffect.tint(
+                                            blurTintBase.copy(alpha = 0.56f)
+                                        )
+                                    )
+                                )
+                            }
                         )
                 } else {
                     Modifier

@@ -373,16 +373,40 @@ object RelayAvatars {
                         }
                     }
 
-                    // Step 2: For Telegram contacts/groups, try authoritative DGX group/profile photo once per session
+                    // Step 2: Try authoritative DGX cached profile/group photo once per session
+                    // (for Telegram always refresh once so groups get real group photo; for WA/SG when missing file)
+                    val hasValidFileBeforeGateway = !contact.avatarPath.isNullOrBlank() && File(contact.avatarPath).isFile
                     val tgIdentity = contact.identities.firstOrNull { it.channel == RelayChannel.TELEGRAM }
-                    if (tgIdentity != null && gatewaySyncedContacts.add(contact.id)) {
-                        val jidQuery = tgIdentity.externalKey.ifBlank {
+                    val primaryGatewayIdentity = tgIdentity ?: contact.identities.firstOrNull {
+                        it.channel == RelayChannel.WHATSAPP || it.channel == RelayChannel.SIGNAL
+                    }
+                    val shouldQueryGateway = primaryGatewayIdentity != null &&
+                        (tgIdentity != null || !hasValidFileBeforeGateway) &&
+                        gatewaySyncedContacts.add(contact.id)
+
+                    if (shouldQueryGateway && primaryGatewayIdentity != null) {
+                        val jidQuery = primaryGatewayIdentity.externalKey.ifBlank {
+                            primaryGatewayIdentity.conversationKey.takeIf { !looksLikeBase64Hash(it) }.orEmpty()
+                        }.ifBlank {
+                            primaryGatewayIdentity.phoneOrHandle
+                        }.ifBlank {
                             matchedShortcutPair?.second?.id?.let { sid ->
-                                extractTelegramChatId(sid)?.let { "tg:$it" } ?: sid
+                                if (primaryGatewayIdentity.channel == RelayChannel.TELEGRAM) {
+                                    extractTelegramChatId(sid)?.let { "tg:$it" } ?: sid
+                                } else {
+                                    sid
+                                }
                             }.orEmpty()
                         }
                         val finalFile = File(avatarDir(appContext), "contact_${contact.id}.jpg")
-                        if (fetchGatewayAvatar(appContext, "TG", jidQuery, contact.displayName, finalFile)) {
+                        if (fetchGatewayAvatar(
+                                context = appContext,
+                                channelCode = primaryGatewayIdentity.channel.code,
+                                chatJid = jidQuery,
+                                displayName = sanitizeDisplayName(contact.displayName),
+                                targetFile = finalFile,
+                            )
+                        ) {
                             RelayStore.updateContactAvatarPath(appContext, contact.id, finalFile.absolutePath)
                             continue
                         }

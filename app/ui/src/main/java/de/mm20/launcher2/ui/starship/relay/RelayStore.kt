@@ -72,6 +72,14 @@ data class RelayContact(
     val unreadLocalCount: Int,
     val hasUnacknowledgedRemote: Boolean,
     val avatarPath: String? = null,
+    val isPinned: Boolean = false,
+    val isArchived: Boolean = false,
+)
+
+data class RelaySearchHit(
+    val contactId: Long,
+    val contactName: String,
+    val message: RelayMessage,
 )
 
 /**
@@ -80,7 +88,7 @@ data class RelayContact(
  * cached notification avatars, and background sync of WhatsApp and SMS messages to Hindsight.
  */
 object RelayStore {
-    private const val DB_VERSION = 4
+    private const val DB_VERSION = 5
     private const val OUTGOING_SENDER = "Thomas"
     private const val MESSAGE_COLUMNS =
         "id, contact_id, channel, conversation_key, sender, body, timestamp, " +
@@ -154,12 +162,14 @@ object RelayStore {
     ): Long {
         val hasLocalImage = !mediaPath.isNullOrBlank()
         if (body.isBlank() && !hasNotificationImage && !hasLocalImage) return -1L
+        val cleanTitle = sanitizeDisplayName(rawTitle).ifBlank { rawTitle.trim() }
+        val cleanSender = sanitizeDisplayName(sender).ifBlank { cleanTitle }
         val database = db(context)
         val contactId = findOrCreateContactForIdentity(
             database = database,
             channel = channel,
             conversationKey = conversationKey,
-            rawTitle = rawTitle,
+            rawTitle = cleanTitle,
             phoneOrHandle = phoneOrHandle,
             externalKey = externalKey,
         )
@@ -198,7 +208,7 @@ object RelayStore {
             put("contact_id", contactId)
             put("channel", channel.code)
             put("conversation_key", conversationKey)
-            put("sender", sender.ifBlank { rawTitle })
+            put("sender", cleanSender)
             put("body", body)
             put("timestamp", timestamp)
             put("is_outgoing", 0)
@@ -354,7 +364,7 @@ object RelayStore {
         if (cleanBody.isEmpty() || chatJid.isBlank() || timestampMs <= 0L) return false
 
         val cleanChatJid = chatJid.trim()
-        val cleanChatName = chatName.trim()
+        val cleanChatName = sanitizeDisplayName(chatName)
         val phoneDigits = normalizePhoneDigits(chatPhone).ifBlank {
             // Only extract phone digits from chatJid if it is NOT a WhatsApp @lid or Telegram tg: id
             if (cleanChatJid.endsWith("@lid", ignoreCase = true) ||
@@ -799,6 +809,121 @@ object RelayStore {
         notifyMessagesChanged()
     }
 
+    fun setContactPinned(context: Context, contactId: Long, pinned: Boolean) {
+        val database = db(context)
+        val cv = ContentValues().apply { put("is_pinned", if (pinned) 1 else 0) }
+        database.update("contacts", cv, "id=?", arrayOf(contactId.toString()))
+        notifyMessagesChanged()
+    }
+
+    fun setContactArchived(context: Context, contactId: Long, archived: Boolean) {
+        val database = db(context)
+        val cv = ContentValues().apply {
+            put("is_archived", if (archived) 1 else 0)
+            if (archived) put("is_pinned", 0)
+        }
+        database.update("contacts", cv, "id=?", arrayOf(contactId.toString()))
+        notifyMessagesChanged()
+    }
+
+    /**
+     * Splits a linked identity out of a multi-identity contact back into its own standalone contact,
+     * moving messages belonging to `(channel, conversation_key)` with it.
+     */
+    fun unmergeIdentity(context: Context, identityId: Long): Long? {
+        val database = db(context)
+        var newContactId: Long? = null
+        database.beginTransaction()
+        try {
+            val row = database.rawQuery(
+                "SELECT contact_id, channel, conversation_key, raw_title FROM identities WHERE id=? LIMIT 1",
+                arrayOf(identityId.toString()),
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    listOf(
+                        c.getLong(0).toString(),
+                        c.getString(1).orEmpty(),
+                        c.getString(2).orEmpty(),
+                        c.getString(3).orEmpty(),
+                    )
+                } else {
+                    null
+                }
+            } ?: return null
+
+            val oldContactId = row[0].toLong()
+            val channelCode = row[1]
+            val convKey = row[2]
+            val rawTitle = sanitizeDisplayName(row[3]).ifBlank { convKey }
+
+            val idCount = database.rawQuery(
+                "SELECT COUNT(*) FROM identities WHERE contact_id=?",
+                arrayOf(oldContactId.toString()),
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            if (idCount <= 1) return null
+
+            val cv = ContentValues().apply { put("display_name", rawTitle) }
+            val createdId = database.insert("contacts", null, cv)
+            if (createdId <= 0L) return null
+
+            database.execSQL(
+                "UPDATE identities SET contact_id=? WHERE id=?",
+                arrayOf(createdId.toString(), identityId.toString()),
+            )
+            database.execSQL(
+                "UPDATE messages SET contact_id=? WHERE contact_id=? AND channel=? AND conversation_key=?",
+                arrayOf(createdId.toString(), oldContactId.toString(), channelCode, convKey),
+            )
+            database.setTransactionSuccessful()
+            newContactId = createdId
+        } finally {
+            database.endTransaction()
+        }
+        if (newContactId != null) notifyMessagesChanged()
+        return newContactId
+    }
+
+    /** Full-text case-insensitive search across all stored message bodies, newest first. */
+    fun searchMessages(context: Context, query: String, limit: Int = 30): List<RelaySearchHit> {
+        val q = query.trim()
+        if (q.length < 2) return emptyList()
+        val database = db(context)
+        val escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        val pattern = "%$escaped%"
+        val out = mutableListOf<RelaySearchHit>()
+        val mCols = MESSAGE_COLUMNS.split(",").joinToString(", ") { "m.${it.trim()}" }
+        database.rawQuery(
+            "SELECT $mCols, c.display_name " +
+                "FROM messages m INNER JOIN contacts c ON c.id = m.contact_id " +
+                "WHERE m.body LIKE ? ESCAPE '\\' " +
+                "ORDER BY m.timestamp DESC LIMIT ?",
+            arrayOf(pattern, limit.coerceIn(1, 100).toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val msg = readMessageRow(c)
+                val cName = c.getString(18).orEmpty()
+                out.add(RelaySearchHit(contactId = msg.contactId, contactName = cName, message = msg))
+            }
+        }
+        return out
+    }
+
+    /** Returns local media file paths referenced by active view-once rows or recent messages so cache pruning keeps them. */
+    fun getProtectedMediaPaths(context: Context): Set<String> {
+        val database = db(context)
+        val out = HashSet<String>()
+        database.rawQuery(
+            "SELECT media_path FROM messages WHERE media_path IS NOT NULL AND media_path != '' " +
+                "AND (ephemeral='view_once' OR id IN (SELECT id FROM messages WHERE media_path IS NOT NULL ORDER BY timestamp DESC LIMIT 100))",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                c.getString(0)?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+            }
+        }
+        return out
+    }
+
     fun mergeContacts(context: Context, sourceContactId: Long, targetContactId: Long) {
         if (sourceContactId == targetContactId) return
         val database = db(context)
@@ -973,7 +1098,7 @@ object RelayStore {
         val cursor = if (contactId != null) {
             database.rawQuery(
                 "SELECT $MESSAGE_COLUMNS FROM messages " +
-                    "WHERE contact_id=? AND channel IN ('WA','TG') " +
+                    "WHERE contact_id=? AND channel IN ('WA','TG','SG') " +
                     "AND (media_path IS NULL OR media_path='') AND state != 'purged' " +
                     "AND timestamp >= ? ORDER BY timestamp DESC LIMIT ?",
                 arrayOf(contactId.toString(), sinceMs.toString(), limit.toString()),
@@ -981,7 +1106,7 @@ object RelayStore {
         } else {
             database.rawQuery(
                 "SELECT $MESSAGE_COLUMNS FROM messages " +
-                    "WHERE channel IN ('WA','TG') " +
+                    "WHERE channel IN ('WA','TG','SG') " +
                     "AND (media_path IS NULL OR media_path='') AND state != 'purged' " +
                     "AND timestamp >= ? ORDER BY timestamp DESC LIMIT ?",
                 arrayOf(sinceMs.toString(), limit.toString()),
@@ -1009,7 +1134,7 @@ object RelayStore {
         phoneOrHandle: String,
         externalKey: String,
     ): Long {
-        val normTitle = rawTitle.trim()
+        val normTitle = sanitizeDisplayName(rawTitle)
         val cleanPhone = phoneOrHandle.trim()
         val cleanExt = externalKey.trim()
 
@@ -1094,11 +1219,20 @@ object RelayStore {
     fun refreshContacts() {
         val helper = dbHelper ?: return
         val database = helper.readableDatabase
-        val contactRows = mutableListOf<Triple<Long, String, String?>>()
-        database.rawQuery("SELECT id, display_name, avatar_path FROM contacts", null).use { c ->
+        data class ContactDbRow(val id: Long, val name: String, val avatarPath: String?, val isPinned: Boolean, val isArchived: Boolean)
+        val contactRows = mutableListOf<ContactDbRow>()
+        database.rawQuery("SELECT id, display_name, avatar_path, is_pinned, is_archived FROM contacts", null).use { c ->
             while (c.moveToNext()) {
                 val av = if (c.isNull(2)) null else c.getString(2).takeIf { it.isNotBlank() }
-                contactRows.add(Triple(c.getLong(0), c.getString(1), av))
+                contactRows.add(
+                    ContactDbRow(
+                        id = c.getLong(0),
+                        name = c.getString(1),
+                        avatarPath = av,
+                        isPinned = c.getInt(3) == 1,
+                        isArchived = c.getInt(4) == 1,
+                    )
+                )
             }
         }
 
@@ -1121,7 +1255,8 @@ object RelayStore {
             }
         }
 
-        val result = contactRows.map { (cid, name, avatarPath) ->
+        val result = contactRows.map { row ->
+            val cid = row.id
             val lastMsg = database.rawQuery(
                 "SELECT $MESSAGE_COLUMNS FROM messages WHERE contact_id=? ORDER BY timestamp DESC LIMIT 1",
                 arrayOf(cid.toString()),
@@ -1142,14 +1277,19 @@ object RelayStore {
             }
             RelayContact(
                 id = cid,
-                displayName = name,
+                displayName = row.name,
                 identities = identitiesByContact[cid].orEmpty(),
                 lastMessage = lastMsg,
                 unreadLocalCount = unreadLocal,
                 hasUnacknowledgedRemote = unackRemote > 0,
-                avatarPath = avatarPath,
+                avatarPath = row.avatarPath,
+                isPinned = row.isPinned,
+                isArchived = row.isArchived,
             )
-        }.sortedByDescending { it.lastMessage?.timestamp ?: 0L }
+        }.sortedWith(
+            compareByDescending<RelayContact> { it.isPinned }
+                .thenByDescending { it.lastMessage?.timestamp ?: 0L },
+        )
 
         _contacts.value = result
     }
@@ -1163,7 +1303,9 @@ object RelayStore {
                 CREATE TABLE contacts (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     display_name TEXT NOT NULL,
-                    avatar_path TEXT DEFAULT ''
+                    avatar_path TEXT DEFAULT '',
+                    is_pinned INTEGER NOT NULL DEFAULT 0,
+                    is_archived INTEGER NOT NULL DEFAULT 0
                 )
                 """.trimIndent()
             )
@@ -1274,6 +1416,45 @@ object RelayStore {
                         "WHERE m2.contact_id=messages.contact_id AND m2.channel=messages.channel AND m2.is_outgoing=1" +
                         ")",
                 )
+            }
+            if (oldVersion < 5) {
+                val contactCols = existingColumns(db, "contacts")
+                if ("is_pinned" !in contactCols) {
+                    db.execSQL("ALTER TABLE contacts ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0")
+                }
+                if ("is_archived" !in contactCols) {
+                    db.execSQL("ALTER TABLE contacts ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0")
+                }
+                // Sanitize existing Unicode bidi/isolate markers & leading WhatsApp pushname tildes
+                val contactFixes = mutableListOf<Pair<Long, String>>()
+                db.rawQuery("SELECT id, display_name FROM contacts", null).use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getLong(0)
+                        val raw = c.getString(1).orEmpty()
+                        val cleaned = sanitizeDisplayName(raw)
+                        if (cleaned.isNotBlank() && cleaned != raw) {
+                            contactFixes.add(id to cleaned)
+                        }
+                    }
+                }
+                for ((id, cleaned) in contactFixes) {
+                    val cv = ContentValues().apply { put("display_name", cleaned) }
+                    db.update("contacts", cv, "id=?", arrayOf(id.toString()))
+                }
+                val senderFixes = mutableListOf<Pair<String, String>>()
+                db.rawQuery("SELECT DISTINCT sender FROM messages", null).use { c ->
+                    while (c.moveToNext()) {
+                        val raw = c.getString(0).orEmpty()
+                        val cleaned = sanitizeDisplayName(raw)
+                        if (cleaned.isNotBlank() && cleaned != raw) {
+                            senderFixes.add(raw to cleaned)
+                        }
+                    }
+                }
+                for ((raw, cleaned) in senderFixes) {
+                    val cv = ContentValues().apply { put("sender", cleaned) }
+                    db.update("messages", cv, "sender=?", arrayOf(raw))
+                }
             }
         }
     }

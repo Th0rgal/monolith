@@ -14,7 +14,9 @@ import androidx.compose.ui.unit.dp
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
 import de.mm20.launcher2.ui.starship.LocalWallpaperHazeState
 import de.mm20.launcher2.ui.theme.transparency.transparency
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.hazeBlur
 
 @Composable
 fun LauncherCard(
@@ -62,13 +64,13 @@ fun LauncherCard(
         modifier = if (useWallHaze) {
             modifier
                 .clip(shape)
-                .hazeEffect(
-                    state = wallHaze!!,
-                    style = dev.chrisbanes.haze.HazeStyle(
-                        backgroundColor = color,
-                        blurRadius = 20.dp,
-                        tint = dev.chrisbanes.haze.HazeTint(color),
-                    ),
+                .hazeBlur(
+                    input = HazeInput.Backdrop(wallHaze!!),
+                    style = dev.chrisbanes.haze.blur.HazeBlurStyle {
+                        backgroundColor(color)
+                        blurRadius(20.dp)
+                        colorEffects(listOf(dev.chrisbanes.haze.blur.HazeColorEffect.tint(color)))
+                    },
                 )
         } else {
             modifier
