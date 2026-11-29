@@ -71,11 +71,7 @@ object RelayAttachments {
         RegexOption.IGNORE_CASE,
     )
     private val MEDIA_EMOJI_PREFIX = Regex("^(?:📷|🎥|📹|🎬|🎤|🎙️?|🎵|🔊|📄|📎|💟|🖼️?)\\s*")
-    private val PHOTO_EMOJI_PREFIX = Regex("^(?:📷|🖼️?|💟)\\s*")
-    private val VIDEO_EMOJI_PREFIX = Regex("^(?:🎥|📹|🎬)\\s*")
-    private val AUDIO_EMOJI_PREFIX = Regex("^(?:🎤|🎙️?|🎵|🔊)\\s*")
-    private val DOC_EMOJI_PREFIX = Regex("^(?:📄|📎)\\s*")
-    private val BRACKET_TAG_REGEX = Regex("^\\[(Image|Photo|Video|Audio|Voice|Document|Sticker)\\](?:\\s+.*)?$", RegexOption.IGNORE_CASE)
+    private val PHOTO_EMOJI_PREFIX = Regex("^(?:📷|🖼️?)\\s*")
 
     // Full-sentence media placeholder patterns (EN + FR)
     private val SENT_PLACEHOLDER_RULES: List<PatternRule> = listOf(
@@ -196,43 +192,22 @@ object RelayAttachments {
         }
         if (trimmed.isEmpty()) return PLAIN_TEXT
 
-        // Telegram & Signal prefix media notifications/captions with emoji or ① (view-once/TTL)
-        if (channel == RelayChannel.TELEGRAM || channel == RelayChannel.SIGNAL) {
+        // Telegram prefixes photo notifications/captions with 🖼, 📷, or ① (view-once/TTL photo)
+        if (channel == RelayChannel.TELEGRAM) {
             if (hasViewOnceGlyph || PHOTO_EMOJI_PREFIX.containsMatchIn(withoutGlyph)) {
                 return Attachment(Kind.IMAGE, ephemeral, State.PLACEHOLDER)
-            }
-            if (VIDEO_EMOJI_PREFIX.containsMatchIn(withoutGlyph)) {
-                return Attachment(Kind.VIDEO, ephemeral, State.PLACEHOLDER)
-            }
-            if (AUDIO_EMOJI_PREFIX.containsMatchIn(withoutGlyph)) {
-                return Attachment(Kind.AUDIO, ephemeral, State.PLACEHOLDER)
-            }
-            if (DOC_EMOJI_PREFIX.containsMatchIn(withoutGlyph)) {
-                return Attachment(Kind.DOCUMENT, ephemeral, State.PLACEHOLDER)
             }
             if (hasViewOnceWording && (withoutGlyph.contains("photo", ignoreCase = true) || withoutGlyph.contains("image", ignoreCase = true))) {
                 return Attachment(Kind.IMAGE, Ephemeral.VIEW_ONCE, State.PLACEHOLDER)
             }
-            val matchedSent = SENT_PLACEHOLDER_RULES.firstOrNull { it.regex.matches(withoutGlyph) }
-            if (matchedSent != null) {
-                return Attachment(matchedSent.kind, ephemeral, State.PLACEHOLDER)
+            if (SENT_PLACEHOLDER_RULES.any { it.kind == Kind.IMAGE && it.regex.matches(withoutGlyph) }) {
+                return Attachment(Kind.IMAGE, ephemeral, State.PLACEHOLDER)
             }
             return PLAIN_TEXT
         }
 
         if (channel != RelayChannel.WHATSAPP) {
             return PLAIN_TEXT
-        }
-
-        // Handle bracket tags synced from wa-memory ([Image], [Video], [Document], etc.)
-        BRACKET_TAG_REGEX.matchEntire(withoutGlyph)?.let { m ->
-            val kind = when (m.groupValues[1].lowercase()) {
-                "image", "photo", "sticker" -> Kind.IMAGE
-                "video" -> Kind.VIDEO
-                "audio", "voice" -> Kind.AUDIO
-                else -> Kind.DOCUMENT
-            }
-            return Attachment(kind, ephemeral, State.PLACEHOLDER)
         }
 
         val hasMediaEmoji = MEDIA_EMOJI_PREFIX.containsMatchIn(withoutGlyph)
@@ -251,19 +226,6 @@ object RelayAttachments {
             val matchedShort = SHORT_PLACEHOLDER_RULES.firstOrNull { it.regex.matches(core) }
             if (matchedShort != null) {
                 return Attachment(matchedShort.kind, ephemeral, State.PLACEHOLDER)
-            }
-            // Captioned WA emoji prefixes (e.g. "📷 Lunch today", "🎥 Demo", "🎤 Voice message")
-            if (hasMediaEmoji) {
-                val emojiKind = when {
-                    PHOTO_EMOJI_PREFIX.containsMatchIn(withoutGlyph) -> Kind.IMAGE
-                    VIDEO_EMOJI_PREFIX.containsMatchIn(withoutGlyph) -> Kind.VIDEO
-                    AUDIO_EMOJI_PREFIX.containsMatchIn(withoutGlyph) -> Kind.AUDIO
-                    DOC_EMOJI_PREFIX.containsMatchIn(withoutGlyph) -> Kind.DOCUMENT
-                    else -> null
-                }
-                if (emojiKind != null) {
-                    return Attachment(emojiKind, ephemeral, State.PLACEHOLDER)
-                }
             }
         }
 

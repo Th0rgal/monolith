@@ -85,7 +85,7 @@ object RelayNotificationIngestor {
         val rawTitleUnstripped = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
             ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
             ?: return
-        val rawTitle = sanitizeDisplayName(GROUP_COUNT_SUFFIX_REGEX.replace(rawTitleUnstripped, ""))
+        val rawTitle = GROUP_COUNT_SUFFIX_REGEX.replace(rawTitleUnstripped, "").trim()
         if (rawTitle.isBlank()) return
 
         val messagingStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notif)
@@ -153,7 +153,7 @@ object RelayNotificationIngestor {
                 mediaSha256 = localMedia?.first,
             )
             if (cid > 0L) resolvedContactId = cid
-            if (!hasImg && (channel == RelayChannel.WHATSAPP || channel == RelayChannel.TELEGRAM || channel == RelayChannel.SIGNAL) &&
+            if (!hasImg && (channel == RelayChannel.WHATSAPP || channel == RelayChannel.TELEGRAM) &&
                 RelayAttachments.classify(channel, body, false).state == RelayAttachments.State.PLACEHOLDER
             ) {
                 hasMediaPlaceholder = true
@@ -174,7 +174,7 @@ object RelayNotificationIngestor {
                 } ?: if (idx == lastIdx) extraPictureSaved else null
 
                 if (text.isBlank() && msgMedia == null) continue
-                val sender = sanitizeDisplayName(m.person?.name?.toString().orEmpty()).ifBlank { rawTitle }
+                val sender = m.person?.name?.toString()?.trim().orEmpty().ifBlank { rawTitle }
                 ingestMessage(
                     sender = sender,
                     body = text,
