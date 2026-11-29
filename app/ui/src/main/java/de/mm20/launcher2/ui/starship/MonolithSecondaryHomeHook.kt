@@ -192,7 +192,33 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                         w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                             w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                            w.setBackgroundBlurRadius(56)
+                            val anim = android.animation.ValueAnimator.ofInt(0, 56).apply {
+                                duration = 240L
+                                interpolator = android.view.animation.DecelerateInterpolator()
+                                addUpdateListener { va ->
+                                    try {
+                                        w.setBackgroundBlurRadius(va.animatedValue as Int)
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+                            }
+                            anim.start()
+                        }
+                    }
+                },
+            )
+            XposedBridge.hookAllMethods(
+                recentsCls,
+                "onPause",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val act = param.thisObject as? android.app.Activity ?: return
+                        val w = act.window ?: return
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                            try {
+                                w.setBackgroundBlurRadius(0)
+                            } catch (_: Throwable) {
+                            }
                         }
                     }
                 },
