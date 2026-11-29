@@ -5,9 +5,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -15,11 +17,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.LinkAnnotation
@@ -109,6 +114,8 @@ private data class RelayPalette(
     val fgSubtle: Color,
     val blue: Color,
     val red: Color,
+    val amber: Color,
+    val green: Color,
     val unreadMeBubble: Color,
     val unseenSenderBubble: Color,
     val unseenSenderDot: Color,
@@ -130,6 +137,8 @@ private fun relayPalette(isDark: Boolean): RelayPalette = if (isDark) {
         fgSubtle = Color(0xFF66666D),
         blue = Color(0xFF86AEE4),
         red = Color(0xFFE05D5D),
+        amber = Color(0xFFE5A43B),
+        green = Color(0xFF4ADE80),
         // Soft slate blue (borderless) for messages unread by Thomas
         unreadMeBubble = Color(0xFF192B44),
         // Soft lighter gray (borderless) for messages read by Thomas, unseen by sender
@@ -154,6 +163,8 @@ private fun relayPalette(isDark: Boolean): RelayPalette = if (isDark) {
         fgSubtle = Color(0xFF8890A0),
         blue = Color(0xFF2D6FD1),
         red = Color(0xFFCC3B3B),
+        amber = Color(0xFFD08312),
+        green = Color(0xFF1E9E56),
         // Soft sky blue (borderless) for messages unread by Thomas
         unreadMeBubble = Color(0xFFE0ECFD),
         // Soft light gray (borderless) for messages read by Thomas, unseen by sender
@@ -257,6 +268,7 @@ class RelayInboxActivity : ComponentActivity() {
         RelayStore.purgeSystemNoiseContacts(this)
         RelayAvatars.backfillShortcutAvatarsAsync(this)
         RelayMediaClient.pruneMediaCacheAsync(this)
+        RelayBridgeClient.refreshStatusAsync(this)
         setContent {
             RelayInboxRoot(palette = relayPalette(isDark))
         }
@@ -268,6 +280,7 @@ class RelayInboxActivity : ComponentActivity() {
         RelaySmsSync.syncAsync(this)
         RelayMediaClient.syncPendingAsync(this)
         RelayAvatars.backfillShortcutAvatarsAsync(this)
+        RelayBridgeClient.refreshStatusAsync(this)
     }
 
     override fun onStop() {
@@ -281,12 +294,15 @@ private fun RelayInboxRoot(palette: RelayPalette) {
     val context = LocalContext.current
     val contacts by RelayStore.contacts.collectAsState()
     val msgVersion by RelayStore.messagesVersion.collectAsState()
+    val bridges by RelayBridgeClient.bridges.collectAsState()
     var selectedContactId by remember { mutableStateOf<Long?>(null) }
     var targetMessageId by remember { mutableStateOf<Long?>(null) }
     var unreadOnEntryIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showMergeDialogFor by remember { mutableStateOf<RelayContact?>(null) }
     var showUnmergeDialogFor by remember { mutableStateOf<RelayContact?>(null) }
     var showDeleteDialogFor by remember { mutableStateOf<RelayContact?>(null) }
+    var showBridgesDialog by remember { mutableStateOf(false) }
+    var autoReconnectChannel by remember { mutableStateOf<String?>(null) }
 
     val selectedContact = contacts.firstOrNull { it.id == selectedContactId }
 
@@ -308,12 +324,17 @@ private fun RelayInboxRoot(palette: RelayPalette) {
         if (selectedContact == null) {
             RelayConversationList(
                 contacts = contacts,
+                bridges = bridges,
                 palette = palette,
                 onSelect = { c, jumpToMsgId ->
                     unreadOnEntryIds = RelayStore.getUnreadLocalMessageIds(context, c.id)
                     RelayStore.markReadLocally(context, c.id)
                     targetMessageId = jumpToMsgId
                     selectedContactId = c.id
+                },
+                onOpenBridges = { initialChannel ->
+                    autoReconnectChannel = initialChannel
+                    showBridgesDialog = true
                 },
                 onTogglePin = { c ->
                     RelayStore.setContactPinned(context, c.id, !c.isPinned)
@@ -332,6 +353,7 @@ private fun RelayInboxRoot(palette: RelayPalette) {
                     RelaySmsSync.syncNowAsync(context)
                     RelayMediaClient.syncPendingAsync(context)
                     RelayAvatars.backfillShortcutAvatarsAsync(context, forceGatewayRefresh = true)
+                    RelayBridgeClient.refreshStatusAsync(context)
                 },
             )
         } else {
@@ -565,14 +587,28 @@ private fun RelayInboxRoot(palette: RelayPalette) {
             },
         )
     }
+
+    if (showBridgesDialog) {
+        RelayBridgesDialog(
+            bridges = bridges,
+            initialReconnectChannel = autoReconnectChannel,
+            palette = palette,
+            onDismiss = {
+                showBridgesDialog = false
+                autoReconnectChannel = null
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RelayConversationList(
     contacts: List<RelayContact>,
+    bridges: List<RelayBridgeStatus>,
     palette: RelayPalette,
     onSelect: (RelayContact, Long?) -> Unit,
+    onOpenBridges: (String?) -> Unit,
     onTogglePin: (RelayContact) -> Unit,
     onToggleArchive: (RelayContact) -> Unit,
     onMarkReadRemote: (RelayContact) -> Unit,
@@ -672,6 +708,38 @@ private fun RelayConversationList(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                 }
+                val disconnectedBridges = remember(bridges) { bridges.filter { !it.connected } }
+                val bridgeDotColor = when {
+                    bridges.isEmpty() -> palette.fgSubtle
+                    disconnectedBridges.isEmpty() -> palette.green
+                    disconnectedBridges.any { it.status == "needs_link" || it.status == "offline" } -> palette.amber
+                    else -> palette.amber
+                }
+                Row(
+                    modifier = Modifier
+                        .alignByBaseline()
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.surface)
+                        .border(0.75.dp, if (disconnectedBridges.isNotEmpty()) palette.amber.copy(alpha = 0.55f) else palette.border, RoundedCornerShape(999.dp))
+                        .clickable { onOpenBridges(null) }
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(bridgeDotColor),
+                    )
+                    Text(
+                        text = "Sync",
+                        fontFamily = OrbMonoFontFamily,
+                        fontSize = 9.5.sp,
+                        color = if (disconnectedBridges.isNotEmpty()) palette.fgStrong else palette.fgMuted,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "⟳",
                     fontFamily = OrbBodyFontFamily,
@@ -682,6 +750,64 @@ private fun RelayConversationList(
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onRefresh)
                         .padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            }
+        }
+
+        // Actionable Bridge Disconnection Warning Banner (Signal / WhatsApp / Telegram)
+        val offlineBridges = remember(bridges) { bridges.filter { !it.connected } }
+        if (offlineBridges.isNotEmpty()) {
+            val primaryOffline = offlineBridges.first()
+            val names = offlineBridges.joinToString(" & ") { it.label }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 10.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.surface)
+                    .border(0.75.dp, palette.amber.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                    .clickable { onOpenBridges(primaryOffline.channel) }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(palette.amber),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "$names disconnected",
+                        fontFamily = OrbBodyFontFamily,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.fgStrong,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = primaryOffline.detail.ifBlank { "Desktop outgoing messages & media won't sync" },
+                        fontFamily = OrbBodyFontFamily,
+                        fontSize = 11.5.sp,
+                        color = palette.fgMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = "Reconnect",
+                    fontFamily = OrbBodyFontFamily,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.bg,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.fgStrong)
+                        .clickable { onOpenBridges(primaryOffline.channel) }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
         }
@@ -2712,4 +2838,393 @@ private fun RelaySenderAvatar(
             )
         }
     }
+}
+
+@Composable
+private fun RelayBridgesDialog(
+    bridges: List<RelayBridgeStatus>,
+    initialReconnectChannel: String?,
+    palette: RelayPalette,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busyChannel by remember { mutableStateOf<String?>(null) }
+    var activePairing by remember { mutableStateOf<RelayBridgePairing?>(null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
+
+    fun startReconnect(channel: String, forceRelink: Boolean = false) {
+        if (busyChannel != null) return
+        busyChannel = channel
+        errorMessage = null
+        statusNotice = null
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                RelayBridgeClient.triggerReconnectBlocking(
+                    context = context,
+                    channelCode = channel,
+                    forceRelink = forceRelink,
+                )
+            }
+            busyChannel = null
+            if (!res.ok) {
+                errorMessage = res.error.ifBlank { "Unable to reconnect $channel" }
+            } else if (res.pairing != null) {
+                activePairing = res.pairing
+            } else if (res.status == "connected" || res.mode == "restarted") {
+                activePairing = null
+                statusNotice = "$channel reconnected"
+            }
+        }
+    }
+
+    // Refresh immediately on open and auto-start if triggered from the warning banner
+    LaunchedEffect(Unit) {
+        val fresh = withContext(Dispatchers.IO) { RelayBridgeClient.fetchStatusBlocking(context) }.orEmpty()
+        val existingPairing = fresh.firstNotNullOfOrNull { it.pairing }
+        if (existingPairing != null) {
+            activePairing = existingPairing
+        } else if (!initialReconnectChannel.isNullOrBlank()) {
+            val target = fresh.firstOrNull { it.channel.equals(initialReconnectChannel, ignoreCase = true) }
+            if (target == null || !target.connected) {
+                startReconnect(initialReconnectChannel, forceRelink = target?.status == "needs_link")
+            }
+        }
+    }
+
+    // Live-poll bridge status every 2.5s while a pairing session is open
+    LaunchedEffect(activePairing?.channel, activePairing?.state) {
+        val current = activePairing ?: return@LaunchedEffect
+        while (activePairing?.channel == current.channel) {
+            delay(2_500L)
+            val fresh = withContext(Dispatchers.IO) { RelayBridgeClient.fetchStatusBlocking(context) }.orEmpty()
+            val target = fresh.firstOrNull { it.channel == current.channel }
+            if (target != null && target.connected) {
+                activePairing = null
+                statusNotice = "${target.label} connected"
+                RelayTextSync.syncNowAsync(context)
+                break
+            }
+            if (target?.pairing != null) {
+                activePairing = target.pairing
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        titleContentColor = palette.fgStrong,
+        textContentColor = palette.fgMuted,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Sync Bridges",
+                    fontFamily = OrbBodyFontFamily,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "⟳",
+                    fontFamily = OrbBodyFontFamily,
+                    fontSize = 15.sp,
+                    color = palette.fgMuted,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { RelayBridgeClient.refreshStatusAsync(context) }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val list = bridges.ifEmpty {
+                    listOf(
+                        RelayBridgeStatus("SG", "Signal", "offline", false, "Checking…", "", false, true),
+                        RelayBridgeStatus("WA", "WhatsApp", "offline", false, "Checking…", "", false, true),
+                        RelayBridgeStatus("TG", "Telegram", "offline", false, "Checking…", "", false, true),
+                    )
+                }
+
+                for (bridge in list) {
+                    val dotColor = when {
+                        bridge.connected -> palette.green
+                        bridge.status == "reconnecting" -> palette.blue
+                        bridge.status == "needs_link" -> palette.amber
+                        else -> palette.red
+                    }
+                    val isBusy = busyChannel == bridge.channel
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.surfaceHover)
+                            .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = bridge.label,
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.fgStrong,
+                            )
+                            Text(
+                                text = if (isBusy) "Starting reconnect…" else bridge.detail.ifBlank { bridge.status },
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 11.5.sp,
+                                color = palette.fgMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = when {
+                                isBusy -> "…"
+                                bridge.connected -> "Relink"
+                                else -> "Reconnect"
+                            },
+                            fontFamily = OrbBodyFontFamily,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (bridge.connected) palette.fgMuted else palette.bg,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (bridge.connected) palette.surface else palette.fgStrong)
+                                .border(0.75.dp, if (bridge.connected) palette.border else palette.fgStrong, RoundedCornerShape(999.dp))
+                                .clickable(enabled = busyChannel == null) {
+                                    startReconnect(bridge.channel, forceRelink = bridge.connected || bridge.status == "needs_link")
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                if (!statusNotice.isNullOrBlank()) {
+                    Text(
+                        text = statusNotice.orEmpty(),
+                        fontFamily = OrbBodyFontFamily,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.green,
+                    )
+                }
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage.orEmpty(),
+                        fontFamily = OrbBodyFontFamily,
+                        fontSize = 12.sp,
+                        color = palette.red,
+                    )
+                }
+
+                val pairing = activePairing
+                if (pairing != null) {
+                    val qrBitmap = remember(pairing.qrPngB64) {
+                        if (pairing.qrPngB64.isBlank()) {
+                            null
+                        } else {
+                            runCatching {
+                                val bytes = Base64.decode(pairing.qrPngB64, Base64.DEFAULT)
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            }.getOrNull()
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.bg)
+                            .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "PAIRING · ${pairing.channel} · WAITING",
+                            fontFamily = OrbMonoFontFamily,
+                            fontSize = 9.5.sp,
+                            letterSpacing = 1.sp,
+                            color = palette.blue,
+                        )
+
+                        if (pairing.instructions.isNotBlank()) {
+                            Text(
+                                text = pairing.instructions,
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = palette.fgMuted,
+                            )
+                        }
+
+                        if (pairing.pairCode.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.surface)
+                                    .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
+                                    .clickable { copyToClipboard(context, pairing.pairCode) }
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = pairing.pairCode,
+                                    fontFamily = OrbMonoFontFamily,
+                                    fontSize = 22.sp,
+                                    letterSpacing = 2.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.fgStrong,
+                                )
+                            }
+                        }
+
+                        // Primary same-phone action buttons
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (pairing.deepLink.isNotBlank()) {
+                                val appLabel = when (pairing.channel) {
+                                    "SG" -> "Open in Signal"
+                                    "TG" -> "Open in Telegram"
+                                    else -> "Open app"
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(palette.fgStrong)
+                                        .clickable {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(pairing.deepLink))
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                )
+                                            }.onFailure {
+                                                copyToClipboard(context, pairing.deepLink)
+                                            }
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = appLabel,
+                                        fontFamily = OrbBodyFontFamily,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.bg,
+                                    )
+                                }
+                            } else if (pairing.pairCode.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(palette.fgStrong)
+                                        .clickable {
+                                            copyToClipboard(context, pairing.pairCode)
+                                            runCatching {
+                                                context.packageManager.getLaunchIntentForPackage(RelayChannel.WHATSAPP.packageName)
+                                                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    ?.let { context.startActivity(it) }
+                                            }
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Copy & Open WhatsApp",
+                                        fontFamily = OrbBodyFontFamily,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.bg,
+                                    )
+                                }
+                            }
+
+                            val copyVal = pairing.deepLink.ifBlank { pairing.pairCode.ifBlank { pairing.qrPayload } }
+                            if (copyVal.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(palette.surface)
+                                        .border(0.75.dp, palette.border, RoundedCornerShape(999.dp))
+                                        .clickable { copyToClipboard(context, copyVal) }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Copy",
+                                        fontFamily = OrbBodyFontFamily,
+                                        fontSize = 12.5.sp,
+                                        color = palette.fgStrong,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (qrBitmap != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White)
+                                    .padding(10.dp),
+                            ) {
+                                Image(
+                                    bitmap = qrBitmap.asImageBitmap(),
+                                    contentDescription = "Pairing QR code",
+                                    modifier = Modifier.size(184.dp),
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Cancel pairing",
+                            fontFamily = OrbBodyFontFamily,
+                            fontSize = 12.sp,
+                            color = palette.fgMuted,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    val ch = pairing.channel
+                                    activePairing = null
+                                    scope.launch(Dispatchers.IO) {
+                                        RelayBridgeClient.cancelReconnectBlocking(context, ch)
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done", fontFamily = OrbBodyFontFamily, color = palette.fgStrong)
+            }
+        },
+    )
 }
