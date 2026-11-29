@@ -207,6 +207,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                             try {
                                 lastRecentsBlur = 0
+                                w.attributes = w.attributes.apply { blurBehindRadius = 0 }
                                 w.setBackgroundBlurRadius(0)
                             } catch (_: Throwable) {
                             }
@@ -247,6 +248,9 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                                 (ctx as? android.app.Activity)?.window?.let { w ->
                                     try {
                                         w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                                        w.attributes = w.attributes.apply {
+                                            blurBehindRadius = targetBlur
+                                        }
                                         w.setBackgroundBlurRadius(targetBlur)
                                     } catch (_: Throwable) {
                                     }
