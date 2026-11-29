@@ -3,6 +3,7 @@ package de.mm20.launcher2.themes.transparencies
 import android.content.Context
 import de.mm20.launcher2.database.AppDatabase
 import de.mm20.launcher2.themes.DefaultThemeId
+import de.mm20.launcher2.themes.OrbGlassTransparenciesId
 import de.mm20.launcher2.themes.R
 import de.mm20.launcher2.themes.SemiTransparentId
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +30,7 @@ class TransparenciesRepository(
     fun get(id: UUID): Flow<Transparencies?> {
         if (id == DefaultThemeId) return flowOf(default)
         if (id == SemiTransparentId) return flowOf(semiTransparent)
+        if (id == OrbGlassTransparenciesId) return flowOf(orbGlass)
         return database.themeDao().getTransparencies(id).map { it?.let { Transparencies(it) } }
     }
 
@@ -58,10 +60,21 @@ class TransparenciesRepository(
 
     private fun getBuiltIn(): List<Transparencies> {
         return listOf(
+            orbGlass,
             default,
             semiTransparent,
         )
     }
+
+    private val orbGlass: Transparencies
+        get() = Transparencies(
+            id = OrbGlassTransparenciesId,
+            builtIn = true,
+            name = "Orb Glass",
+            background = 0.28f,
+            surface = 0.46f,
+            elevatedSurface = 0.62f,
+        )
 
     private val default: Transparencies
         get() = Transparencies(

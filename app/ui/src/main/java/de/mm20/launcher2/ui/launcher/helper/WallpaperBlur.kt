@@ -16,19 +16,20 @@ fun WallpaperBlur(blurRadius: () -> Int) {
 
     val radius = blurRadius()
     LaunchedEffect(radius) {
+        val window = (context as Activity).window
+        val windowAttributes = window.attributes
         if (radius > 0) {
-            val windowAttributes = (context as Activity).window.attributes
             windowAttributes.flags =
                 windowAttributes.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-            context.window.attributes = windowAttributes
-            context.window.setBackgroundBlurRadius(radius)
+            windowAttributes.blurBehindRadius = radius
+            window.attributes = windowAttributes
+            window.setBackgroundBlurRadius(radius)
         } else {
-            val windowAttributes = (context as Activity).window.attributes
             windowAttributes.flags =
                 windowAttributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
-            context.window.attributes = windowAttributes
-            context.window.setBackgroundBlurRadius(0)
+            windowAttributes.blurBehindRadius = 0
+            window.attributes = windowAttributes
+            window.setBackgroundBlurRadius(0)
         }
-
     }
 }

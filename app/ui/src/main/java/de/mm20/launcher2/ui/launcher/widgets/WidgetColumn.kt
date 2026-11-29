@@ -1,14 +1,16 @@
 package de.mm20.launcher2.ui.launcher.widgets
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
@@ -117,7 +119,7 @@ fun WidgetColumn(
                                 swapThresholds[i][0] = it.positionInParent().y
                                 swapThresholds[i][1] = it.positionInParent().y + it.size.height
                             }
-                            .padding(top = if (i > 0) 8.dp else 0.dp)
+                            .padding(top = if (i > 0) 12.dp else 0.dp)
                             .offset {
                                 IntOffset(0, offsetY.value.toInt())
                             },
@@ -158,11 +160,19 @@ fun WidgetColumn(
                 else R.string.menu_edit_widgets,
             )
 
-            Button(
+            OutlinedButton(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = 12.dp),
                 contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+                ),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.42f),
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
                 onClick = {
                     if (!editMode) {
                         onEditModeChange(true)

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActionScope
 import androidx.compose.foundation.text.KeyboardActions
@@ -29,6 +30,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import dev.chrisbanes.haze.hazeEffect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -59,6 +62,7 @@ fun SearchBar(
     onUnfocus: () -> Unit = {},
     reverse: Boolean = false,
     darkColors: Boolean = false,
+    drawerHazeState: dev.chrisbanes.haze.HazeState? = null,
     readOnly: Boolean = false,
     menu: @Composable RowScope.() -> Unit = {},
     actions: @Composable ColumnScope.() -> Unit = {},
@@ -102,10 +106,10 @@ fun SearchBar(
             }
         }) {
         when {
-            it == SearchBarLevel.Active -> MaterialTheme.transparency.surface
+            it == SearchBarLevel.Active -> 0.94f
             style != SearchBarStyle.Transparent -> 1f
-            it == SearchBarLevel.Resting -> 0f
-            else -> 1f
+            it == SearchBarLevel.Resting -> 0.42f
+            else -> 0.92f
         }
     }
 
@@ -133,11 +137,31 @@ fun SearchBar(
         else 1f
     }
 
+    val useDrawerBlur = drawerHazeState != null && (level == SearchBarLevel.Active || level == SearchBarLevel.Raised)
+    val blurTintBase = MaterialTheme.colorScheme.surfaceContainer
+
     LauncherCard(
         modifier = modifier
-            .alpha(opacity),
-        backgroundOpacity = backgroundOpacity,
-        elevation = elevation
+            .alpha(opacity)
+            .then(
+                if (useDrawerBlur) {
+                    Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .hazeEffect(
+                            state = drawerHazeState,
+                            style = dev.chrisbanes.haze.HazeStyle(
+                                backgroundColor = blurTintBase,
+                                blurRadius = 36.dp,
+                                tint = dev.chrisbanes.haze.HazeTint(blurTintBase.copy(alpha = 0.56f)),
+                            )
+                        )
+                } else {
+                    Modifier
+                }
+            ),
+        backgroundOpacity = if (useDrawerBlur) 0.22f else backgroundOpacity,
+        elevation = elevation,
+        shape = RoundedCornerShape(24.dp),
     ) {
         CompositionLocalProvider(
             LocalContentColor provides contentColor

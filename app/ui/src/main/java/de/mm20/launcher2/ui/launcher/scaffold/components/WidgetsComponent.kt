@@ -114,13 +114,13 @@ internal class WidgetsComponent(
             modifier = modifier
                 .nestedScroll(scrollConnection)
                 .verticalScroll(scrollState)
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = 16.dp)
                 .padding(top = topPadding)
                 .padding(insets),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             WidgetColumn(
-                modifier = Modifier.widthIn(max = 900.dp).fillMaxHeight(),
+                modifier = Modifier.widthIn(max = 680.dp).fillMaxHeight(),
                 editMode = editMode,
                 onEditModeChange = {
                     scope.launch { state.lock(hideSearchBar = true) }

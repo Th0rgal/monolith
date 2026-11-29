@@ -1,81 +1,50 @@
 package de.mm20.launcher2.ui.theme.typography.fontfamily
 
 import android.content.Context
-import androidx.compose.ui.text.ExperimentalTextApi
-import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import de.mm20.launcher2.ui.R
 
-fun getDeviceHeadlineFontFamily(context: Context): FontFamily {
-    val configResId = context.resources
-        .getIdentifier("config_headlineFontFamily", "string", "android")
-    
-    if (configResId != 0) {
-        val fontFamily = context.resources.getString(configResId)
+// Orb / Omarchnix typography pairing:
+// - Big Display / Clock ONLY: Michelangelus (OrbDisplaySerifFontFamily)
+// - All UI / Search / Titles / Labels: IBM Plex Sans (OrbBodyFontFamily)
+val OrbDisplaySerifFontFamily = FontFamily(
+    Font(R.font.orb_michelangelus_regular, FontWeight.Thin),
+    Font(R.font.orb_michelangelus_regular, FontWeight.ExtraLight),
+    Font(R.font.orb_michelangelus_regular, FontWeight.Light),
+    Font(R.font.orb_michelangelus_regular, FontWeight.Normal),
+    Font(R.font.orb_michelangelus_regular, FontWeight.Medium),
+    Font(R.font.orb_michelangelus_bold, FontWeight.SemiBold),
+    Font(R.font.orb_michelangelus_bold, FontWeight.Bold),
+    Font(R.font.orb_michelangelus_bold, FontWeight.ExtraBold),
+    Font(R.font.orb_michelangelus_bold, FontWeight.Black),
+)
 
-        if (fontFamily.isBlank()) return FontFamily.SansSerif
+val OrbBodyFontFamily = FontFamily(
+    Font(R.font.orb_ibm_plex_sans_regular, FontWeight.Thin),
+    Font(R.font.orb_ibm_plex_sans_regular, FontWeight.ExtraLight),
+    Font(R.font.orb_ibm_plex_sans_regular, FontWeight.Light),
+    Font(R.font.orb_ibm_plex_sans_regular, FontWeight.Normal),
+    Font(R.font.orb_ibm_plex_sans_medium, FontWeight.Medium),
+    Font(R.font.orb_ibm_plex_sans_bold, FontWeight.SemiBold),
+    Font(R.font.orb_ibm_plex_sans_bold, FontWeight.Bold),
+    Font(R.font.orb_ibm_plex_sans_bold, FontWeight.ExtraBold),
+    Font(R.font.orb_ibm_plex_sans_bold, FontWeight.Black),
+)
 
-        return try {
-            FontFamily(
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Thin, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.ExtraLight, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Light, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Normal, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Medium, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.SemiBold, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Bold, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.ExtraBold, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Black, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Thin, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.ExtraLight, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Light, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Normal, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Medium, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.SemiBold, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Bold, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.ExtraBold, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Black, style = FontStyle.Italic),
-            )
-        } catch (e: IllegalArgumentException) {
-            FontFamily.SansSerif
-        }
-    }
+val OrbMonoFontFamily = FontFamily(
+    Font(R.font.orb_lilex_regular, FontWeight.Thin),
+    Font(R.font.orb_lilex_regular, FontWeight.ExtraLight),
+    Font(R.font.orb_lilex_regular, FontWeight.Light),
+    Font(R.font.orb_lilex_regular, FontWeight.Normal),
+    Font(R.font.orb_lilex_medium, FontWeight.Medium),
+    Font(R.font.orb_lilex_bold, FontWeight.SemiBold),
+    Font(R.font.orb_lilex_bold, FontWeight.Bold),
+    Font(R.font.orb_lilex_bold, FontWeight.ExtraBold),
+    Font(R.font.orb_lilex_bold, FontWeight.Black),
+)
 
-    return FontFamily.SansSerif
-    
-}
+fun getDeviceHeadlineFontFamily(context: Context): FontFamily = OrbBodyFontFamily
 
-fun getDeviceBodyFontFamily(context: Context): FontFamily {
-    val configResId = context.resources
-        .getIdentifier("config_bodyFontFamily", "string", "android")
-
-    if (configResId != 0) {
-        val fontFamily = context.resources.getString(configResId)
-
-        if (fontFamily.isBlank()) return FontFamily.SansSerif
-
-        return try {
-            FontFamily(
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Thin, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.ExtraLight, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Light, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Normal, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Medium, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.SemiBold, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Bold, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.ExtraBold, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Black, style = FontStyle.Normal),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Thin, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.ExtraLight, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Light, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Normal, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Medium, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.SemiBold, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Bold, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.ExtraBold, style = FontStyle.Italic),
-                Font(DeviceFontFamilyName(fontFamily), weight = FontWeight.Black, style = FontStyle.Italic),
-            )
-        } catch (e: IllegalArgumentException) {
-            FontFamily.SansSerif
-        }
-    }
-    return FontFamily.SansSerif
-}
+fun getDeviceBodyFontFamily(context: Context): FontFamily = OrbBodyFontFamily

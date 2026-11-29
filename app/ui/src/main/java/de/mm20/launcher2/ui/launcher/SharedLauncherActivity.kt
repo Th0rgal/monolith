@@ -10,8 +10,20 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.blur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.blur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +67,7 @@ import de.mm20.launcher2.ui.launcher.scaffold.ScaffoldGesture
 import de.mm20.launcher2.ui.launcher.scaffold.SearchBarPosition
 import de.mm20.launcher2.ui.launcher.scaffold.components.ClockAndWidgetsHomeComponent
 import de.mm20.launcher2.ui.launcher.scaffold.components.ClockHomeComponent
+import de.mm20.launcher2.ui.launcher.scaffold.components.CuratedAppsComponent
 import de.mm20.launcher2.ui.launcher.scaffold.components.DismissComponent
 import de.mm20.launcher2.ui.launcher.scaffold.components.FeedComponent
 import de.mm20.launcher2.ui.launcher.scaffold.components.LaunchComponent
@@ -121,12 +134,14 @@ abstract class SharedLauncherActivity(
             val snackbarHostState = remember { SnackbarHostState() }
             val wallpaperColors by wallpaperColorsAsState()
             val dimBackground by viewModel.dimBackground.collectAsState()
+            val preferDarkOverWallpaper = !dimBackground &&
+                (!androidx.compose.foundation.isSystemInDarkTheme() || wallpaperColors.supportsDarkText)
             CompositionLocalProvider(
                 LocalEnterHomeTransitionManager provides enterHomeTransitionManager,
                 LocalWindowSize provides windowSize,
                 LocalSnackbarHostState provides snackbarHostState,
                 LocalWallpaperColors provides wallpaperColors,
-                LocalPreferDarkContentOverWallpaper provides (!dimBackground && wallpaperColors.supportsDarkText),
+                LocalPreferDarkContentOverWallpaper provides preferDarkOverWallpaper,
                 LocalBottomSheetManager provides bottomSheetManager,
             ) {
                 LauncherTheme {
@@ -136,10 +151,12 @@ abstract class SharedLauncherActivity(
 
                         val chargingAnimation by viewModel.chargingAnimation.collectAsState()
 
+                        val darkTheme = LocalDarkTheme.current
+                        val preferDarkSystemIcons = !darkTheme || wallpaperColors.supportsDarkText
                         val lightStatus =
-                            !dimBackground && (statusBarColor == SystemBarColors.Dark || statusBarColor == SystemBarColors.Auto && wallpaperColors.supportsDarkText)
+                            !dimBackground && (statusBarColor == SystemBarColors.Dark || statusBarColor == SystemBarColors.Auto && preferDarkSystemIcons)
                         val lightNav =
-                            !dimBackground && (navBarColor == SystemBarColors.Dark || navBarColor == SystemBarColors.Auto && wallpaperColors.supportsDarkText)
+                            !dimBackground && (navBarColor == SystemBarColors.Dark || navBarColor == SystemBarColors.Auto && preferDarkSystemIcons)
 
                         val hideStatus by viewModel.hideStatusBar.collectAsState()
                         val hideNav by viewModel.hideNavBar.collectAsState()
@@ -160,6 +177,18 @@ abstract class SharedLauncherActivity(
 
                         if (gestures == null || widgetsOnHomeScreen == null) return@ProvideCompositionLocals
 
+                        LaunchedEffect(Unit) {
+                            try {
+                                startForegroundService(
+                                    Intent(
+                                        this@SharedLauncherActivity,
+                                        de.mm20.launcher2.ui.starship.StarshipShellService::class.java
+                                    )
+                                )
+                            } catch (_: Throwable) {
+                            }
+                        }
+
                         LaunchedEffect(fixedRotation) {
                             requestedOrientation = if (fixedRotation) {
                                 ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -168,7 +197,6 @@ abstract class SharedLauncherActivity(
                             }
                         }
 
-                        val darkTheme = LocalDarkTheme.current
                         val darkSearchBar = LocalPreferDarkContentOverWallpaper.current
                                 && searchBarColor == SearchBarColors.Auto || searchBarColor == SearchBarColors.Dark
 
@@ -249,6 +277,10 @@ abstract class SharedLauncherActivity(
                                         reverse = reverseSearchResults,
                                         openKeyboard = searchBarAutofocus,
                                     )
+                                    val swipeUpSpotlightComponent = SearchComponent(
+                                        reverse = reverseSearchResults,
+                                        openKeyboard = false,
+                                    )
                                     val dismissComponent =
                                         DismissComponent(this@SharedLauncherActivity)
                                     ScaffoldConfiguration(
@@ -272,6 +304,10 @@ abstract class SharedLauncherActivity(
                                     val searchComponent = SearchComponent(
                                         reverse = reverseSearchResults,
                                         openKeyboard = searchBarAutofocus,
+                                    )
+                                    val swipeUpSpotlightComponent = SearchComponent(
+                                        reverse = reverseSearchResults,
+                                        openKeyboard = false,
                                     )
 
                                     fun getScaffoldGesture(
@@ -358,20 +394,18 @@ abstract class SharedLauncherActivity(
                                             ClockHomeComponent
                                         },
                                         searchComponent = searchComponent,
-                                        swipeUp = getScaffoldGesture(
-                                            gestures.swipeUpAction,
-                                            gestures.swipeUpApp,
-                                            Gesture.SwipeUp,
+                                        swipeUp = ScaffoldGesture(
+                                            component = swipeUpSpotlightComponent,
+                                            animation = ScaffoldAnimation.Push,
                                         ),
                                         swipeDown = getScaffoldGesture(
                                             gestures.swipeDownAction,
                                             gestures.swipeDownApp,
                                             Gesture.SwipeDown,
                                         ),
-                                        swipeLeft = getScaffoldGesture(
-                                            gestures.swipeLeftAction,
-                                            gestures.swipeLeftApp,
-                                            Gesture.SwipeLeft,
+                                        swipeLeft = ScaffoldGesture(
+                                            component = CuratedAppsComponent,
+                                            animation = ScaffoldAnimation.Push,
                                         ),
                                         swipeRight = getScaffoldGesture(
                                             gestures.swipeRightAction,
@@ -411,18 +445,148 @@ abstract class SharedLauncherActivity(
                                 }
                             }
 
-                            LauncherScaffold(
-                                config = config,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        scaleX =
-                                            0.5f + enterTransitionProgress.value * 0.005f
-                                        scaleY =
-                                            0.5f + enterTransitionProgress.value * 0.005f
-                                        alpha = enterTransitionProgress.value * 0.01f
+                            androidx.compose.foundation.layout.BoxWithConstraints(
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                val cutoutPad = androidx.compose.foundation.layout.WindowInsets.displayCutout.asPaddingValues()
+                                val cutoutBottom = cutoutPad.calculateBottomPadding()
+                                val cutoutEnd = cutoutPad.calculateEndPadding(androidx.compose.ui.platform.LocalLayoutDirection.current)
+                                val isWideScreen = maxWidth >= 640.dp
+                                val isCoverScreen = !isWideScreen &&
+                                    (maxHeight < 620.dp || maxWidth < 380.dp || cutoutBottom > 0.dp)
+                                val cameraSafeEndPadding = androidx.compose.ui.unit.max(230.dp, cutoutEnd + 14.dp)
+                                var coverSearchOpen by remember { mutableStateOf(false) }
+
+                                if (isCoverScreen && !coverSearchOpen) {
+                                    de.mm20.launcher2.ui.starship.StarshipPocketHome(
+                                        cameraSafeEndPadding = cameraSafeEndPadding,
+                                        onOpenSearch = { coverSearchOpen = true },
+                                    )
+                                    val coverPalomaUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
+                                    if (coverPalomaUi.overlayVisible) {
+                                        de.mm20.launcher2.ui.starship.paloma.PalomaPerimeterAura(
+                                            phase = coverPalomaUi.phase,
+                                            amplitude = coverPalomaUi.micAmplitude,
+                                            isDark = LocalDarkTheme.current,
+                                        )
+                                        androidx.compose.foundation.layout.Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = androidx.compose.ui.Alignment.BottomCenter,
+                                        ) {
+                                            de.mm20.launcher2.ui.starship.paloma.PalomaBottomOverlayCard(
+                                                ui = coverPalomaUi,
+                                                isDark = LocalDarkTheme.current,
+                                                onOpenFullApp = {
+                                                    val chatIntent = android.content.Intent(
+                                                        this@SharedLauncherActivity,
+                                                        de.mm20.launcher2.ui.starship.paloma.PalomaChatActivity::class.java,
+                                                    ).apply {
+                                                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                    startActivity(chatIntent)
+                                                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this@SharedLauncherActivity)
+                                                },
+                                                onDismiss = {
+                                                    de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
+                                                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this@SharedLauncherActivity)
+                                                },
+                                            )
+                                        }
                                     }
-                            )
+                                } else {
+                                    // Live wallpaper backdrop registered as Haze source so frosted
+                                    // glass cards on Home (bottom dock bar, search bar) blur the
+                                    // exact wallpaper pixels behind them, AND full-screen blur
+                                    // engages smoothly on Search, Apps, and Today.
+                                    val wallpaperHazeState = rememberHazeState(
+                                        blurEnabled = isAtLeastApiLevel(33)
+                                    )
+                                    val homeBlurProgress by de.mm20.launcher2.ui.starship.MonolithDesign.homeBlurProgress.collectAsState()
+                                    val homeBlurRadius = (28f * homeBlurProgress.coerceIn(0f, 1f)).dp
+                                    val isLiveHingeActive = remember {
+                                        try {
+                                            android.app.WallpaperManager.getInstance(this@SharedLauncherActivity)
+                                                .wallpaperInfo?.serviceName?.contains("MonolithLiveWallpaperService") == true
+                                        } catch (_: Throwable) {
+                                            false
+                                        }
+                                    }
+                                    val composeWallAlpha = if (isLiveHingeActive) {
+                                        (homeBlurProgress * 1.4f).coerceIn(0f, 1f)
+                                    } else {
+                                        1f
+                                    }
+                                    androidx.compose.foundation.layout.Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer { alpha = composeWallAlpha }
+                                            .hazeSource(state = wallpaperHazeState)
+                                    ) {
+                                        androidx.compose.animation.Crossfade(
+                                            targetState = LocalDarkTheme.current,
+                                            animationSpec = androidx.compose.animation.core.tween(
+                                                durationMillis = 380,
+                                                easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                                            ),
+                                            label = "homeWallpaperCrossfade",
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) { dark ->
+                                            val bmp = remember(dark) {
+                                                de.mm20.launcher2.ui.starship.MonolithDesign.loadWallpaperBitmap(dark)
+                                            }
+                                            if (bmp != null) {
+                                                androidx.compose.foundation.Image(
+                                                    bitmap = bmp,
+                                                    contentDescription = null,
+                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .then(if (homeBlurRadius > 0.5.dp) Modifier.blur(homeBlurRadius) else Modifier),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    CompositionLocalProvider(
+                                        de.mm20.launcher2.ui.starship.LocalWallpaperHazeState provides wallpaperHazeState
+                                    ) {
+                                        LauncherScaffold(
+                                            config = config,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer {
+                                                    scaleX =
+                                                        0.5f + enterTransitionProgress.value * 0.005f
+                                                    scaleY =
+                                                        0.5f + enterTransitionProgress.value * 0.005f
+                                                    alpha = enterTransitionProgress.value * 0.01f
+                                                }
+                                        )
+                                    }
+                                }
+
+                                // Subtle top status-bar gradient scrim so status bar time & icons
+                                // stay crisp over bright/busy wallpaper details (inverted per theme).
+                                val scrimBase = if (LocalDarkTheme.current) {
+                                    androidx.compose.ui.graphics.Color(0xFF09090B)
+                                } else {
+                                    androidx.compose.ui.graphics.Color(0xFFF7F7F5)
+                                }
+                                androidx.compose.foundation.layout.Box(
+                                    modifier = Modifier
+                                        .align(androidx.compose.ui.Alignment.TopCenter)
+                                        .fillMaxWidth()
+                                        .height(80.dp)
+                                        .background(
+                                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                                colorStops = arrayOf(
+                                                    0.0f to scrimBase.copy(alpha = if (LocalDarkTheme.current) 0.58f else 0.80f),
+                                                    0.52f to scrimBase.copy(alpha = if (LocalDarkTheme.current) 0.24f else 0.38f),
+                                                    1.0f to androidx.compose.ui.graphics.Color.Transparent,
+                                                )
+                                            )
+                                        )
+                                )
+                            }
 
                             SnackbarHost(
                                 snackbarHostState,

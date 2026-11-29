@@ -88,6 +88,7 @@ dependencies {
     implementation(libs.androidx.compose.material3adaptive.navigation3)
 
     implementation(libs.markdown)
+    implementation(libs.ktor.client.okhttp)
 
     implementation(libs.haze.core)
     implementation(libs.haze.blur)
@@ -155,4 +156,5 @@ dependencies {
     implementation(project(":services:favorites"))
     implementation(project(":services:feed"))
     implementation(project(":core:devicepose"))
+    compileOnly(files("libs/xposed-api-82.jar"))
 }

@@ -78,8 +78,10 @@ class ClockWidgetVM : ViewModel(), KoinComponent {
     }
 
     fun launchClockApp(context: Context) {
-        context.tryStartActivity(Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-        })
+        context.tryStartActivity(
+            Intent(context, de.mm20.launcher2.ui.starship.MonolithClockActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+        )
     }
 }

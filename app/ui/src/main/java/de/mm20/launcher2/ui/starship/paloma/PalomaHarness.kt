@@ -1,0 +1,982 @@
+package de.mm20.launcher2.ui.starship.paloma
+
+import android.content.Context
+import de.mm20.launcher2.ui.starship.StarshipLiveState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class PalomaPhase {
+    Idle,
+    Listening,
+    Thinking,
+    Streaming,
+    ControllingPhone,
+}
+
+data class PalomaToolTrace(
+    val name: String,
+    val summary: String,
+)
+
+data class PalomaMessage(
+    val id: Long = System.nanoTime(),
+    val role: String, // "user" | "assistant"
+    val text: String,
+    val tools: List<PalomaToolTrace> = emptyList(),
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
+data class PalomaUiState(
+    val phase: PalomaPhase = PalomaPhase.Idle,
+    val overlayVisible: Boolean = false,
+    val liveTranscript: String = "",
+    val streamingReply: String = "",
+    val latestProseBanner: String = "",
+    val activeStepLabel: String = "",
+    val micAmplitude: Float = 0f,
+    val isMuted: Boolean = false,
+    val backdropBlurEnabled: Boolean = true,
+    val messages: List<PalomaMessage> = emptyList(),
+)
+
+/**
+ * Shared live state + minimal Pi-style streaming harness for Paloma.
+ * Drives Voice Overlay, Dynamic Island Phone-Control mode, and PalomaChatActivity.
+ */
+object PalomaHarness {
+
+    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _state = MutableStateFlow(PalomaUiState())
+    val state = _state.asStateFlow()
+
+    @Volatile
+    private var activeJob: Job? = null
+    @Volatile
+    private var archivedMessageCount: Int = 0
+
+    private const val SYSTEM_PROMPT =
+        "You are Paloma, Thomas Marchand's voice-first personal assistant on his Motorola Razr 60 Ultra. " +
+            "VOICE STYLE (CRITICAL): Reply in the exact language Thomas speaks (even after English tool outputs, ALWAYS match Thomas's language — French if he spoke French). Be ultra-concise and conversational — " +
+            "default to 1-2 short, punchy spoken sentences (under 30 words total) with ZERO preamble, ZERO markdown headings, and ZERO bullet lists, unless Thomas explicitly asks for a detailed breakdown. " +
+            "Use tools when helpful: memory_recall/memory_retain for spark-memory, orb_start_mission/orb_list_missions for heavy tasks, " +
+            "web_search for live facts, and phone_* tools to inspect or control the phone. " +
+            "For phone control: use phone_open_app (fuzzy-matches any installed app; 'mail' opens Proton Mail), phone_open_url for searches, " +
+                "phone_screen(mode='tree'|'vision'|'both') to inspect UI with numbered [1],[2] elements, phone_tap(index/query/x,y,long_press) to tap, " +
+                "phone_type(text, submit='true'|'false'), phone_gesture(scroll|swipe|key|wait), phone_take_photo for camera, " +
+                "phone_context(notifications|calendar|contacts|clipboard|recent_files), and phone_system(timer|alarm|flashlight|volume|brightness|wifi|bluetooth|dnd|clipboard_set|compose_email|share_file) for instant native actions. " +
+                "MESSAGING RULE (CRITICAL): In WhatsApp, Telegram, or Signal, NEVER assume Enter sends the message — always pass submit='false' to phone_type, then call phone_screen and tap the Send/Envoyer button, and verify the message appears in the chat before saying it was sent! " +
+            "Always pass a brief 'comment' (3-6 words, e.g. 'Opening DirtyBiology channel') on phone_* tool calls so Thomas sees your live progress. " +
+            "LIVE NARRATION: Use speak(text) to talk to Thomas aloud WITHOUT ending your turn — ideal when asked to browse, scroll, and describe a feed (e.g. Twitter/X, news, messages) live: inspect screen -> speak(text) -> scroll -> inspect -> speak(text), then give a brief closing wrap-up at the end. " +
+            "Never narrate raw JSON or tool call syntax in your reply."
+
+    fun releaseBackdropBlur() {
+        _state.update { it.copy(backdropBlurEnabled = false) }
+    }
+
+    fun updateListening(transcript: String, amplitude: Float) {
+        _state.update {
+            it.copy(
+                phase = PalomaPhase.Listening,
+                overlayVisible = true,
+                backdropBlurEnabled = true,
+                liveTranscript = transcript,
+                streamingReply = "",
+                micAmplitude = amplitude.coerceIn(0f, 1f),
+            )
+        }
+    }
+
+    @Volatile
+    private var ttsJob: Job? = null
+    @Volatile
+    private var activeAudioTrack: android.media.AudioTrack? = null
+    @Volatile
+    private var activeTtsWebSocket: okhttp3.WebSocket? = null
+    @Volatile
+    private var ttsQueue: kotlinx.coroutines.channels.Channel<String>? = null
+
+    private fun createPcm24kTrack(): android.media.AudioTrack {
+        val sampleRate = 24_000
+        val minBuf = android.media.AudioTrack.getMinBufferSize(
+            sampleRate,
+            android.media.AudioFormat.CHANNEL_OUT_MONO,
+            android.media.AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(4096)
+        return android.media.AudioTrack.Builder()
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                android.media.AudioFormat.Builder()
+                    .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(minBuf * 4)
+            .setTransferMode(android.media.AudioTrack.MODE_STREAM)
+            .build()
+    }
+
+    private fun startStreamingTtsQueue(context: Context): kotlinx.coroutines.channels.Channel<String>? {
+        if (_state.value.isMuted) return null
+        val secrets = PalomaConfig.load(context)
+        if (!secrets.hasElevenLabsKey && !secrets.hasOpenAiKey) return null
+        stopSpeaking()
+        val ch = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        ttsQueue = ch
+
+        if (secrets.hasElevenLabsKey && secrets.elevenlabsModelId.contains("flash", ignoreCase = true)) {
+            ttsJob = scope.launch(Dispatchers.IO) {
+                var track: android.media.AudioTrack? = null
+                val doneLatch = java.util.concurrent.CountDownLatch(1)
+                val wsUrl = "wss://api.elevenlabs.io/v1/text-to-speech/${secrets.elevenlabsVoiceId}/stream-input" +
+                    "?model_id=${secrets.elevenlabsModelId}&output_format=pcm_24000&optimize_streaming_latency=3"
+                val wsReq = Request.Builder()
+                    .url(wsUrl)
+                    .header("xi-api-key", secrets.elevenlabsApiKey)
+                    .build()
+                val ws = PalomaConfig.httpClient.newWebSocket(
+                    wsReq,
+                    object : okhttp3.WebSocketListener() {
+                        override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) {
+                            val bos = JSONObject().apply {
+                                put("text", " ")
+                                put(
+                                    "voice_settings",
+                                    JSONObject().apply {
+                                        put("stability", 0.45)
+                                        put("similarity_boost", 0.78)
+                                        put("use_speaker_boost", true)
+                                    },
+                                )
+                                put("xi_api_key", secrets.elevenlabsApiKey)
+                            }.toString()
+                            webSocket.send(bos)
+                        }
+
+                        override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                            if (_state.value.isMuted) {
+                                webSocket.close(1000, "muted")
+                                doneLatch.countDown()
+                                return
+                            }
+                            try {
+                                val obj = JSONObject(text)
+                                val b64 = if (obj.isNull("audio")) "" else obj.optString("audio", "")
+                                if (b64.isNotEmpty()) {
+                                    val pcm = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                                    val evenLen = pcm.size and 1.inv()
+                                    if (evenLen > 0) {
+                                        if (track == null) {
+                                            track = createPcm24kTrack().also {
+                                                activeAudioTrack = it
+                                                it.play()
+                                            }
+                                        }
+                                        track?.write(pcm, 0, evenLen)
+                                    }
+                                }
+                                if (obj.optBoolean("isFinal", false)) {
+                                    doneLatch.countDown()
+                                }
+                            } catch (t: Throwable) {
+                                android.util.Log.w("PalomaTTS", "ElevenLabs WS parse error: ${t.message}")
+                            }
+                        }
+
+                        override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
+                            doneLatch.countDown()
+                        }
+
+                        override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) {
+                            android.util.Log.w("PalomaTTS", "ElevenLabs WS failed: ${t.message}")
+                            doneLatch.countDown()
+                        }
+                    },
+                )
+                activeTtsWebSocket = ws
+                try {
+                    for (rawSentence in ch) {
+                        if (_state.value.isMuted) break
+                        val clean = rawSentence.replace(Regex("[*_`#]+"), "").trim()
+                        if (clean.isEmpty()) continue
+                        val msg = JSONObject().apply {
+                            put("text", "$clean ")
+                            put("try_trigger_generation", true)
+                        }.toString()
+                        ws.send(msg)
+                    }
+                    ws.send(JSONObject().put("text", "").toString())
+                    doneLatch.await(25, java.util.concurrent.TimeUnit.SECONDS)
+                } catch (_: Throwable) {
+                } finally {
+                    try {
+                        ws.close(1000, "done")
+                    } catch (_: Throwable) {
+                    }
+                    if (activeTtsWebSocket === ws) activeTtsWebSocket = null
+                    try {
+                        track?.pause()
+                        track?.flush()
+                        track?.release()
+                    } catch (_: Throwable) {
+                    }
+                    if (activeAudioTrack === track) activeAudioTrack = null
+                }
+            }
+            return ch
+        }
+
+        ttsJob = scope.launch(Dispatchers.IO) {
+            var track: android.media.AudioTrack? = null
+            var lockedVoiceId: String? = null
+            var previousText = ""
+            try {
+                for (rawSentence in ch) {
+                    if (_state.value.isMuted) break
+                    val clean = rawSentence.replace(Regex("[*_`#]+"), "").trim()
+                    if (clean.isEmpty()) continue
+
+                    val req = if (secrets.hasElevenLabsKey) {
+                        val voiceId = lockedVoiceId ?: (
+                            if (looksFrench(clean)) secrets.elevenlabsVoiceIdFr else secrets.elevenlabsVoiceId
+                        ).also { lockedVoiceId = it }
+                        val elBody = JSONObject().apply {
+                            put("text", clean.take(1500))
+                            put("model_id", secrets.elevenlabsModelId)
+                            if (previousText.isNotEmpty()) {
+                                put("previous_text", previousText.takeLast(300))
+                            }
+                            put(
+                                "voice_settings",
+                                JSONObject().apply {
+                                    put("stability", 0.45)
+                                    put("similarity_boost", 0.78)
+                                    put("use_speaker_boost", true)
+                                },
+                            )
+                        }.toString()
+                        previousText = if (previousText.isEmpty()) clean else "$previousText $clean"
+                        Request.Builder()
+                            .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId/stream?output_format=pcm_24000")
+                            .header("xi-api-key", secrets.elevenlabsApiKey)
+                            .post(elBody.toRequestBody(JSON_MEDIA))
+                            .build()
+                    } else {
+                        val bodyJson = JSONObject().apply {
+                            put("model", secrets.openaiTtsModel)
+                            put("voice", "marin")
+                            put("input", clean.take(1500))
+                            put("response_format", "pcm")
+                            put("instructions", "Speak naturally, warmly, and concisely in the exact language of the text.")
+                        }.toString()
+                        Request.Builder()
+                            .url("https://api.openai.com/v1/audio/speech")
+                            .header("Authorization", "Bearer ${secrets.openaiApiKey}")
+                            .post(bodyJson.toRequestBody(JSON_MEDIA))
+                            .build()
+                    }
+
+                    PalomaConfig.httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            android.util.Log.w("PalomaTTS", "Streaming TTS HTTP ${resp.code}")
+                            return@use
+                        }
+                        if (track == null) {
+                            track = createPcm24kTrack().also {
+                                activeAudioTrack = it
+                                it.play()
+                            }
+                        }
+                        val stream = resp.body.byteStream()
+                        val buf = ByteArray(4096)
+                        var hasCarry = false
+                        var carryByte: Byte = 0
+                        while (ttsJob?.isActive == true && !_state.value.isMuted) {
+                            val offset = if (hasCarry) {
+                                buf[0] = carryByte
+                                1
+                            } else 0
+                            val n = stream.read(buf, offset, buf.size - offset)
+                            if (n <= 0) break
+                            val total = offset + n
+                            val evenLen = total and 1.inv()
+                            if (evenLen > 0) track?.write(buf, 0, evenLen)
+                            hasCarry = (total and 1) != 0
+                            if (hasCarry) carryByte = buf[total - 1]
+                        }
+                    }
+                }
+                // Let the hardware AudioTrack buffer drain the final syllable cleanly before closing
+                if (ttsJob?.isActive == true && !_state.value.isMuted && track != null) {
+                    val tailSilence = ByteArray(14_400) // ~300ms of 24kHz 16-bit mono silence
+                    track?.write(tailSilence, 0, tailSilence.size)
+                    kotlinx.coroutines.delay(340L)
+                }
+            } catch (t: Throwable) {
+                if (t !is CancellationException) {
+                    android.util.Log.w("PalomaTTS", "Streaming TTS failed: ${t.message}")
+                }
+            } finally {
+                try {
+                    if (ttsJob?.isActive == true && !_state.value.isMuted) {
+                        track?.stop()
+                    } else {
+                        track?.pause()
+                        track?.flush()
+                    }
+                    track?.release()
+                } catch (_: Throwable) {
+                }
+                if (activeAudioTrack === track) activeAudioTrack = null
+            }
+        }
+        return ch
+    }
+
+    private val FRENCH_WORD_REGEX = Regex(
+        """\b(je|tu|il|elle|nous|vous|ils|elles|les|des|une|est|sont|pour|avec|dans|sur|pas|que|qui|mais|bonjour|salut|oui|non|merci|voilà|c'est|j'ai|qu'il|d'un|l'écran)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun looksFrench(text: String): Boolean {
+        if (text.any { it in "éèêëàâùûôîïçœæÉÈÊËÀÂÙÛÔÎÏÇŒÆ" }) return true
+        return FRENCH_WORD_REGEX.containsMatchIn(text)
+    }
+
+    fun enqueueSpokenUpdate(context: Context, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        _state.update {
+            it.copy(
+                latestProseBanner = clean,
+                activeStepLabel = clean.take(48),
+            )
+        }
+        if (_state.value.isMuted) return
+        val existing = ttsQueue
+        val ch = if (existing != null && !existing.isClosedForSend) {
+            existing
+        } else {
+            startStreamingTtsQueue(context)
+        }
+        ch?.trySend(clean)
+    }
+
+    private fun speakReply(context: Context, text: String) {
+        val ch = startStreamingTtsQueue(context) ?: return
+        ch.trySend(text)
+        ch.close()
+    }
+
+    fun stopSpeaking() {
+        ttsQueue?.close()
+        ttsQueue = null
+        try {
+            activeTtsWebSocket?.cancel()
+        } catch (_: Throwable) {
+        }
+        activeTtsWebSocket = null
+        ttsJob?.cancel()
+        ttsJob = null
+        val t = activeAudioTrack
+        activeAudioTrack = null
+        try {
+            t?.pause()
+            t?.flush()
+            t?.stop()
+            t?.release()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun showError(message: String) {
+        stopSpeaking()
+        _state.update {
+            it.copy(
+                overlayVisible = true,
+                phase = PalomaPhase.Idle,
+                micAmplitude = 0f,
+                streamingReply = message,
+                latestProseBanner = message,
+            )
+        }
+    }
+
+    fun toggleMute() {
+        val nextMuted = !_state.value.isMuted
+        if (nextMuted) stopSpeaking()
+        _state.update { it.copy(isMuted = nextMuted) }
+    }
+
+    fun stopActiveRun() {
+        activeJob?.cancel()
+        activeJob = null
+        stopSpeaking()
+        _state.update {
+            it.copy(
+                phase = PalomaPhase.Idle,
+                micAmplitude = 0f,
+            )
+        }
+    }
+
+    fun dismissOverlay(context: Context) {
+        stopActiveRun()
+        _state.update {
+            it.copy(
+                overlayVisible = false,
+                phase = PalomaPhase.Idle,
+                liveTranscript = "",
+                streamingReply = "",
+                latestProseBanner = "",
+            )
+        }
+        archiveConversationIfNeeded(context)
+    }
+
+    fun clearConversation(context: Context) {
+        archiveConversationIfNeeded(context)
+        stopActiveRun()
+        archivedMessageCount = 0
+        _state.update {
+            it.copy(
+                messages = emptyList(),
+                liveTranscript = "",
+                streamingReply = "",
+                latestProseBanner = "",
+            )
+        }
+    }
+
+    fun submitPrompt(context: Context, rawPrompt: String, showOverlay: Boolean = true) {
+        MonolithSpeechService.stopCapture()
+        val prompt = rawPrompt.trim()
+        if (prompt.isEmpty()) return
+
+        activeJob?.cancel()
+        val userMsg = PalomaMessage(role = "user", text = prompt)
+        _state.update {
+            it.copy(
+                overlayVisible = showOverlay || it.overlayVisible,
+                phase = PalomaPhase.Thinking,
+                liveTranscript = prompt,
+                streamingReply = "",
+                micAmplitude = 0f,
+                messages = it.messages + userMsg,
+            )
+        }
+
+        activeJob = scope.launch {
+            try {
+                // 1. Fast <50ms local reflex bypass for trivial commands
+                tryLocalReflex(context, prompt)?.let { reflexReply ->
+                    val msg = PalomaMessage(role = "assistant", text = reflexReply)
+                    _state.update {
+                        it.copy(
+                            phase = PalomaPhase.Idle,
+                            streamingReply = reflexReply,
+                            latestProseBanner = reflexReply,
+                            messages = it.messages + msg,
+                        )
+                    }
+                    return@launch
+                }
+
+                // 2. Bounded Pi-style streaming tool-calling loop on OrbRouter builtin/fast
+                runAgentLoop(context)
+            } catch (_: CancellationException) {
+                _state.update { it.copy(phase = PalomaPhase.Idle) }
+            } catch (t: Throwable) {
+                val err = "Couldn't reach Paloma: ${t.message?.take(90) ?: "network error"}"
+                _state.update {
+                    it.copy(
+                        phase = PalomaPhase.Idle,
+                        streamingReply = err,
+                        latestProseBanner = err,
+                        messages = it.messages + PalomaMessage(role = "assistant", text = err),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun tryLocalReflex(context: Context, raw: String): String? {
+        val low = raw.lowercase()
+        return when {
+            low in listOf("pause", "pause music", "stop music") -> {
+                StarshipLiveState.media.value?.controller?.transportControls?.pause()
+                "Paused playback."
+            }
+            low in listOf("play", "resume", "resume music") -> {
+                StarshipLiveState.media.value?.controller?.transportControls?.play()
+                "Resumed playback."
+            }
+            low in listOf("next", "next track", "next song", "skip") -> {
+                StarshipLiveState.media.value?.controller?.transportControls?.skipToNext()
+                "Skipped to next track."
+            }
+            low == "dark mode" -> {
+                PalomaMcpClients.runRoot("cmd uimode night yes")
+                "Switched to Dark mode."
+            }
+            low == "light mode" -> {
+                PalomaMcpClients.runRoot("cmd uimode night no")
+                "Switched to Light mode."
+            }
+            low in listOf("go home", "home") -> {
+                PalomaMcpClients.runRoot("input keyevent KEYCODE_HOME")
+                "Returned home."
+            }
+            else -> null
+        }
+    }
+
+    private fun runAgentLoop(context: Context) {
+        val secrets = PalomaConfig.load(context)
+        if (!secrets.hasRouterKey) {
+            val msg = "Paloma secrets not provisioned yet (missing paloma_secrets.json)."
+            _state.update {
+                it.copy(
+                    phase = PalomaPhase.Idle,
+                    streamingReply = msg,
+                    latestProseBanner = msg,
+                    messages = it.messages + PalomaMessage(role = "assistant", text = msg),
+                )
+            }
+            return
+        }
+
+        val apiMessages = JSONArray().apply {
+            put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
+            _state.value.messages.takeLast(12).forEach { m ->
+                put(JSONObject().put("role", m.role).put("content", m.text))
+            }
+        }
+        val toolsSchema = PalomaMcpClients.buildToolSchemas()
+        val executedTools = mutableListOf<PalomaToolTrace>()
+        var controllingPhone = false
+        var lastNarrationMs = 0L
+        val narrationEnabled = context.getSharedPreferences("paloma_prefs", Context.MODE_PRIVATE)
+            .getBoolean("voice_narration", true)
+        val milestoneTools = setOf("phone_open_app", "phone_open_url", "sidesystem_exec", "phone_take_photo", "orb_start_mission")
+        var spokeViaTool = false
+
+        fun enqueueSessionSpeech(text: String) {
+            val clean = text.trim()
+            if (clean.isEmpty() || _state.value.isMuted) return
+            val existing = ttsQueue
+            val ch = if (existing != null && !existing.isClosedForSend) {
+                existing
+            } else {
+                startStreamingTtsQueue(context)
+            }
+            ch?.trySend(clean)
+        }
+
+        try {
+        for (step in 0 until 25) {
+            val sentenceBuf = StringBuilder()
+            val fullTextBuf = StringBuilder()
+            var streamedAnySpeech = false
+
+            val responseJson = streamRouterWithFailover(
+                secrets = secrets,
+                messages = apiMessages,
+                tools = toolsSchema,
+                allowTools = true,
+                onTextDelta = { delta ->
+                    fullTextBuf.append(delta)
+                    sentenceBuf.append(delta)
+                    val curText = fullTextBuf.toString()
+                    _state.update {
+                        it.copy(
+                            phase = if (controllingPhone) PalomaPhase.ControllingPhone else PalomaPhase.Streaming,
+                            streamingReply = curText,
+                            latestProseBanner = curText,
+                        )
+                    }
+                    // Flush clause/sentence-by-sentence to streaming TTS as soon as the first natural pause arrives
+                    val sbStr = sentenceBuf.toString()
+                    val boundaryIdx = listOf(". ", "? ", "! ", "\n", ", ", "; ")
+                        .map { sbStr.indexOf(it) }
+                        .filter { it >= 16 }
+                        .minOrNull()
+                    if (boundaryIdx != null) {
+                        val sentence = sbStr.substring(0, boundaryIdx + 1).trim()
+                        sentenceBuf.delete(0, boundaryIdx + 2)
+                        if (sentence.isNotEmpty()) {
+                            enqueueSessionSpeech(sentence)
+                            streamedAnySpeech = true
+                        }
+                    }
+                },
+            )
+            val choice = responseJson.optJSONArray("choices")?.optJSONObject(0) ?: break
+            val msgObj = choice.optJSONObject("message") ?: break
+            val content = if (msgObj.isNull("content")) "" else msgObj.optString("content", "").trim()
+            val toolCalls = msgObj.optJSONArray("tool_calls")
+
+            if (toolCalls == null || toolCalls.length() == 0) {
+                var finalReply = content
+                if (finalReply.isBlank() && executedTools.isNotEmpty()) {
+                    // Model finished tool calls without prose: force a concise spoken answer.
+                    apiMessages.put(
+                        JSONObject().put("role", "user").put(
+                            "content",
+                            "Now give a direct, concise spoken answer (1-2 sentences) to Thomas in the EXACT SAME LANGUAGE as his last message, based on what you just did and saw."
+                        )
+                    )
+                    val summaryJson = try {
+                        callRouterWithFailover(secrets, apiMessages, toolsSchema, allowTools = false)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    val summaryMsg = summaryJson?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                    val summaryText = if (summaryMsg == null || summaryMsg.isNull("content")) "" else summaryMsg.optString("content", "").trim()
+                    if (summaryText.isNotEmpty()) finalReply = summaryText
+                }
+                finalReply = finalReply.ifBlank { "Done." }
+                _state.update {
+                    it.copy(
+                        phase = PalomaPhase.Idle,
+                        backdropBlurEnabled = true,
+                        activeStepLabel = "",
+                        streamingReply = finalReply,
+                        latestProseBanner = finalReply,
+                        messages = it.messages + PalomaMessage(
+                            role = "assistant",
+                            text = finalReply,
+                            tools = executedTools.toList(),
+                        ),
+                    )
+                }
+                if (streamedAnySpeech) {
+                    val tail = sentenceBuf.toString().trim()
+                    if (tail.isNotEmpty()) enqueueSessionSpeech(tail)
+                } else {
+                    enqueueSessionSpeech(finalReply)
+                }
+                return
+            }
+
+            apiMessages.put(msgObj)
+            for (i in 0 until toolCalls.length()) {
+                val tc = toolCalls.optJSONObject(i) ?: continue
+                val tcId = tc.optString("id", "call_$i")
+                val fn = tc.optJSONObject("function") ?: continue
+                val fnName = fn.optString("name")
+                val fnArgs = try {
+                    JSONObject(fn.optString("arguments", "{}"))
+                } catch (_: Throwable) {
+                    JSONObject()
+                }
+                val stepLabel = PalomaMcpClients.describeToolStep(fnName, fnArgs)
+                if (fnName == "speak") spokeViaTool = true
+                if (fnName.startsWith("phone_") && fnName != "phone_save_note") {
+                    controllingPhone = true
+                    _state.update {
+                        it.copy(
+                            phase = PalomaPhase.ControllingPhone,
+                            backdropBlurEnabled = false,
+                            activeStepLabel = stepLabel,
+                        )
+                    }
+                } else {
+                    _state.update { it.copy(activeStepLabel = stepLabel) }
+                }
+                if (narrationEnabled && !spokeViaTool && fnName in milestoneTools && stepLabel.isNotBlank()) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastNarrationMs >= 4000L) {
+                        lastNarrationMs = now
+                        enqueueSessionSpeech(stepLabel)
+                    }
+                }
+                val outcome = PalomaMcpClients.executeTool(context, secrets, fnName, fnArgs)
+                if (outcome.triggeredPhoneControl) {
+                    controllingPhone = true
+                    _state.update {
+                        it.copy(
+                            phase = PalomaPhase.ControllingPhone,
+                            backdropBlurEnabled = false,
+                            activeStepLabel = stepLabel,
+                        )
+                    }
+                }
+                executedTools.add(PalomaToolTrace(name = fnName, summary = outcome.output.take(120)))
+                apiMessages.put(JSONObject().apply {
+                    put("role", "tool")
+                    put("tool_call_id", tcId)
+                    put("content", outcome.output)
+                })
+                if (outcome.imageDataUrl != null) {
+                    apiMessages.put(JSONObject().apply {
+                        put("role", "user")
+                        put(
+                            "content",
+                            JSONArray()
+                                .put(JSONObject().put("type", "text").put("text", "Visual screenshot of the current phone screen:"))
+                                .put(
+                                    JSONObject()
+                                        .put("type", "image_url")
+                                        .put("image_url", JSONObject().put("url", outcome.imageDataUrl))
+                                ),
+                        )
+                    })
+                }
+            }
+        }
+
+        val fallbackReply = "J'ai terminé les étapes demandées."
+        _state.update {
+            it.copy(
+                phase = PalomaPhase.Idle,
+                backdropBlurEnabled = true,
+                activeStepLabel = "",
+                streamingReply = fallbackReply,
+                latestProseBanner = fallbackReply,
+                messages = it.messages + PalomaMessage(
+                    role = "assistant",
+                    text = fallbackReply,
+                    tools = executedTools.toList(),
+                ),
+            )
+        }
+        enqueueSessionSpeech(fallbackReply)
+        } finally {
+            ttsQueue?.close()
+        }
+    }
+
+    private fun streamRouterWithFailover(
+        secrets: PalomaSecrets,
+        messages: JSONArray,
+        tools: JSONArray,
+        allowTools: Boolean = true,
+        onTextDelta: (String) -> Unit,
+    ): JSONObject {
+        val payload = JSONObject().apply {
+            put("model", secrets.model)
+            put("messages", messages)
+            if (allowTools) {
+                put("tools", tools)
+                put("tool_choice", "auto")
+            }
+            put("max_tokens", 1024)
+            put("reasoning_effort", if (secrets.model.contains("deepseek", ignoreCase = true)) "none" else "low")
+            put("stream", true)
+        }.toString()
+
+        val endpoints = listOf(secrets.orbrouterPrimary, secrets.orbrouterFallback).distinct()
+        var lastError: Throwable? = null
+        for (base in endpoints) {
+            try {
+                val req = Request.Builder()
+                    .url("$base/chat/completions")
+                    .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+                    .post(payload.toRequestBody(JSON_MEDIA))
+                    .build()
+                PalomaConfig.httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val errBody = resp.body.string()
+                        lastError = RuntimeException("HTTP ${resp.code}: ${errBody.take(120)}")
+                        return@use
+                    }
+                    val contentAcc = StringBuilder()
+                    val toolCallsByIndex = linkedMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>()
+                    resp.body.charStream().buffered().useLines { lines ->
+                        for (raw in lines) {
+                            val line = raw.trim()
+                            if (!line.startsWith("data:")) continue
+                            val data = line.removePrefix("data:").trim()
+                            if (data == "[DONE]" || data.isEmpty()) break
+                            val chunk = try { JSONObject(data) } catch (_: Throwable) { continue }
+                            val delta = chunk.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
+                            if (!delta.isNull("content")) {
+                                val piece = delta.optString("content", "")
+                                if (piece.isNotEmpty()) {
+                                    contentAcc.append(piece)
+                                    onTextDelta(piece)
+                                }
+                            }
+                            val tcArr = delta.optJSONArray("tool_calls")
+                            if (tcArr != null) {
+                                for (i in 0 until tcArr.length()) {
+                                    val tc = tcArr.optJSONObject(i) ?: continue
+                                    val idx = tc.optInt("index", i)
+                                    val entry = toolCallsByIndex.getOrPut(idx) {
+                                        Triple(StringBuilder(), StringBuilder(), StringBuilder())
+                                    }
+                                    val id = tc.optString("id", "")
+                                    if (id.isNotEmpty()) entry.first.append(id)
+                                    val fn = tc.optJSONObject("function")
+                                    if (fn != null) {
+                                        val name = fn.optString("name", "")
+                                        if (name.isNotEmpty()) entry.second.append(name)
+                                        val args = fn.optString("arguments", "")
+                                        if (args.isNotEmpty()) entry.third.append(args)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val msgOut = JSONObject().apply {
+                        put("role", "assistant")
+                        put("content", contentAcc.toString())
+                        if (toolCallsByIndex.isNotEmpty()) {
+                            val arr = JSONArray()
+                            for ((idx, triple) in toolCallsByIndex) {
+                                arr.put(JSONObject().apply {
+                                    put("id", triple.first.toString().ifBlank { "call_$idx" })
+                                    put("type", "function")
+                                    put("function", JSONObject().apply {
+                                        put("name", triple.second.toString())
+                                        put("arguments", triple.third.toString())
+                                    })
+                                })
+                            }
+                            put("tool_calls", arr)
+                        }
+                    }
+                    return JSONObject().put(
+                        "choices",
+                        JSONArray().put(JSONObject().put("message", msgOut))
+                    )
+                }
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+        throw lastError ?: RuntimeException("All OrbRouter endpoints failed")
+    }
+
+    private fun callRouterWithFailover(
+        secrets: PalomaSecrets,
+        messages: JSONArray,
+        tools: JSONArray,
+        allowTools: Boolean = true,
+    ): JSONObject {
+        val payload = JSONObject().apply {
+            put("model", secrets.model)
+            put("messages", messages)
+            if (allowTools) {
+                put("tools", tools)
+                put("tool_choice", "auto")
+            }
+            put("max_tokens", 1024)
+            put("reasoning_effort", if (secrets.model.contains("deepseek", ignoreCase = true)) "none" else "low")
+        }.toString()
+
+        val endpoints = listOf(secrets.orbrouterPrimary, secrets.orbrouterFallback).distinct()
+        var lastError: Throwable? = null
+        for (base in endpoints) {
+            try {
+                val req = Request.Builder()
+                    .url("$base/chat/completions")
+                    .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+                    .post(payload.toRequestBody(JSON_MEDIA))
+                    .build()
+                PalomaConfig.httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) return JSONObject(body)
+                    lastError = RuntimeException("HTTP ${resp.code}: ${body.take(120)}")
+                }
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+        throw lastError ?: RuntimeException("All OrbRouter endpoints failed")
+    }
+
+    /**
+     * Automatically summarizes and archives non-trivial conversations to Hindsight (spark-memory)
+     * when the overlay is dismissed or the chat ends. If the phone is offline, the session is
+     * persisted to `pending_hindsight.jsonl` and flushed automatically once connectivity returns.
+     */
+    fun archiveConversationIfNeeded(context: Context) {
+        val msgs = _state.value.messages
+        val newMsgs = if (msgs.size >= 2 && msgs.size > archivedMessageCount) {
+            val slice = msgs.drop(archivedMessageCount)
+            if (slice.any { it.text.length >= 24 }) {
+                archivedMessageCount = msgs.size
+                slice
+            } else null
+        } else null
+
+        val queueFile = java.io.File(context.filesDir, "pending_hindsight.jsonl")
+        if (newMsgs == null && !queueFile.exists()) return
+
+        scope.launch {
+            val secrets = PalomaConfig.load(context)
+            if (!secrets.hasHindsightKey) return@launch
+
+            val pending = mutableListOf<String>()
+            if (queueFile.exists()) {
+                try {
+                    queueFile.readLines().filter { it.isNotBlank() }.forEach { pending.add(it) }
+                } catch (_: Throwable) {
+                }
+            }
+            if (newMsgs != null) {
+                val transcript = newMsgs.joinToString("\n") { "${it.role.uppercase()}: ${it.text}" }.take(3000)
+                val entry = JSONObject().apply {
+                    put("content", "Paloma Razr conversation:\n$transcript")
+                    put("context", "paloma-razr-session")
+                }.toString()
+                pending.add(entry)
+            }
+            if (pending.isEmpty()) return@launch
+
+            val remaining = mutableListOf<String>()
+            var networkFailed = false
+            for (line in pending) {
+                if (networkFailed) {
+                    remaining.add(line)
+                    continue
+                }
+                val ok = try {
+                    val obj = JSONObject(line)
+                    val res = PalomaMcpClients.hindsightRetain(
+                        secrets = secrets,
+                        content = obj.optString("content"),
+                        contextTag = obj.optString("context", "paloma-razr-session"),
+                    )
+                    !res.startsWith("Hindsight retain failed") && !res.startsWith("Hindsight error")
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!ok) {
+                    networkFailed = true
+                    remaining.add(line)
+                }
+            }
+
+            try {
+                if (remaining.isEmpty()) {
+                    queueFile.delete()
+                } else {
+                    queueFile.writeText(remaining.joinToString("\n") + "\n")
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+}

@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.sp
 import de.mm20.launcher2.themes.typography.DefaultEmphasizedTextStyles
 import de.mm20.launcher2.themes.typography.DefaultTextStyles
 import de.mm20.launcher2.ui.theme.typography.fontfamily.GoogleSansFlex
+import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbDisplaySerifFontFamily
 import de.mm20.launcher2.ui.theme.typography.fontfamily.getDeviceBodyFontFamily
 import de.mm20.launcher2.ui.theme.typography.fontfamily.getDeviceHeadlineFontFamily
 import de.mm20.launcher2.themes.typography.FontFamily as ThemeFontFamily
@@ -34,7 +35,7 @@ fun typographyOf(typography: ThemeTypography): Typography {
                 DefaultTextStyles.displayLarge!!,
                 base.displayLarge,
                 fonts,
-            ),
+            ).copy(fontFamily = OrbDisplaySerifFontFamily),
             displayLargeEmphasized = emphasizedTextStyleOf(
                 typography.emphasizedStyles.displayLarge,
                 typography.styles.displayLarge,
@@ -42,13 +43,13 @@ fun typographyOf(typography: ThemeTypography): Typography {
                 DefaultTextStyles.displayLarge!!,
                 base.displayLargeEmphasized,
                 fonts,
-            ),
+            ).copy(fontFamily = OrbDisplaySerifFontFamily),
             displayMedium = textStyleOf(
                 typography.styles.displayMedium,
                 DefaultTextStyles.displayMedium!!,
                 base.displayMedium,
                 fonts,
-            ),
+            ).copy(fontFamily = OrbDisplaySerifFontFamily),
             displayMediumEmphasized = emphasizedTextStyleOf(
                 typography.emphasizedStyles.displayMedium,
                 typography.styles.displayMedium,
@@ -56,13 +57,13 @@ fun typographyOf(typography: ThemeTypography): Typography {
                 DefaultTextStyles.displayMedium!!,
                 base.displayMediumEmphasized,
                 fonts,
-            ),
+            ).copy(fontFamily = OrbDisplaySerifFontFamily),
             displaySmall = textStyleOf(
                 typography.styles.displaySmall,
                 DefaultTextStyles.displaySmall!!,
                 base.displaySmall,
                 fonts,
-            ),
+            ).copy(fontFamily = OrbDisplaySerifFontFamily),
             displaySmallEmphasized = emphasizedTextStyleOf(
                 typography.emphasizedStyles.displaySmall,
                 typography.styles.displaySmall,
@@ -70,7 +71,7 @@ fun typographyOf(typography: ThemeTypography): Typography {
                 DefaultTextStyles.displaySmall!!,
                 base.displaySmallEmphasized,
                 fonts,
-            ),
+            ).copy(fontFamily = OrbDisplaySerifFontFamily),
             headlineLarge = textStyleOf(
                 typography.styles.headlineLarge,
                 DefaultTextStyles.headlineLarge!!,

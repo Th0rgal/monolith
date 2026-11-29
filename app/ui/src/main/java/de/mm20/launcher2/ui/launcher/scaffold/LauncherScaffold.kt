@@ -1145,6 +1145,10 @@ internal fun LauncherScaffold(
             }
         }
 
+        LaunchedEffect(state.currentProgress) {
+            de.mm20.launcher2.ui.starship.MonolithDesign.homeBlurProgress.value = state.currentProgress
+        }
+
         if (config.wallpaperBlurRadius > 0.dp) {
             val maxRadius = config.wallpaperBlurRadius.toPixels()
             WallpaperBlur { (maxRadius * state.currentProgress).toInt() }
@@ -1350,11 +1354,22 @@ internal fun LauncherScaffold(
                 )
             }
 
+            val isSearchOpen = state.currentComponent is SearchComponent && state.isSettledOnSecondaryPage ||
+                    config.homeComponent is SearchComponent && !state.isSettledOnSecondaryPage
+            val drawerHazeState = remember { dev.chrisbanes.haze.HazeState() }
+
             SecondaryPage(
                 state = state,
                 config = config,
                 modifier = Modifier
-                    .fillMaxSize(),
+                    .fillMaxSize()
+                    .then(
+                        if (isSearchOpen) {
+                            Modifier.hazeSource(state = drawerHazeState)
+                        } else {
+                            Modifier
+                        }
+                    ),
                 insets = systemBarInsets
                     .let { if (state.currentComponent?.hasIme == true) it.union(WindowInsets.ime) else it }
                     .add(searchBarInsets).add(filterBarInsets)
@@ -1397,8 +1412,8 @@ internal fun LauncherScaffold(
                     } else null,
                     highlightedAction = highlightedResult as? SearchAction,
                     darkColors = config.darkSearchBar,
-                    isSearchOpen = state.currentComponent is SearchComponent && state.isSettledOnSecondaryPage ||
-                            config.homeComponent is SearchComponent && !state.isSettledOnSecondaryPage,
+                    isSearchOpen = isSearchOpen,
+                    drawerHazeState = if (isSearchOpen) drawerHazeState else null,
                 )
             }
             if (isFilterBarVisible) {
@@ -1510,7 +1525,7 @@ private fun SecondaryPage(
             .fillMaxSize()
             .secondaryPageAnimation(
                 state,
-                config.backgroundColor.copy(alpha = MaterialTheme.transparency.background),
+                config.backgroundColor.copy(alpha = MaterialTheme.transparency.background.coerceAtMost(0.38f)),
             )
         val composable = composables[component]
 

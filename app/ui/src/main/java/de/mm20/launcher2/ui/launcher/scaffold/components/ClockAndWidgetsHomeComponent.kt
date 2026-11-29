@@ -8,12 +8,18 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -94,39 +100,86 @@ internal object ClockAndWidgetsHomeComponent : ScaffoldComponent() {
             }
         }
 
-        Column(
-            modifier = modifier
-                .verticalScroll(scrollState, enabled = !state.isDragged)
-                .padding(horizontal = 8.dp)
-                .padding(top = topPadding)
-                .padding(insets),
-        ) {
-            val bottomPadding by animateDpAsState(
-                if (fillHeight == true && scrollState.value == 0) insets.calculateBottomPadding()
-                else 0.dp
-            )
+        val configuration = LocalConfiguration.current
+        val isTwoColumn = configuration.screenWidthDp >= 560 &&
+            configuration.screenWidthDp > configuration.screenHeightDp
 
-            ClockWidget(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    then if (fillHeight == true) {
-                        Modifier
-                            .padding(bottom = bottomPadding)
-                            .height(state.size.height.toDp() - insets.calculateTopPadding() - insets.calculateBottomPadding())
-                } else Modifier,
-                editMode = editMode,
-                fillScreenHeight = fillHeight == true,
-            )
-            WidgetColumn(
-                modifier = Modifier
-                    .padding(top = 16.dp),
-                editMode = editMode,
-                onEditModeChange = {
-                    scope.launch { state.lock(hideSearchBar = true) }
-                    editMode = it
-                },
-                parentId = WidgetScreenTarget.Default.id.toString(),
-            )
+        if (isTwoColumn) {
+            // Horizontal / foldable landscape: pin clock & date on the left,
+            // keep scrollable clickable dock & widgets on the right for thumb reach.
+            Row(
+                modifier = modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = topPadding)
+                    .padding(insets),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(0.44f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ClockWidget(
+                        modifier = Modifier.fillMaxWidth(),
+                        editMode = editMode,
+                        fillScreenHeight = false,
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(0.56f)
+                        .fillMaxHeight()
+                        .verticalScroll(scrollState, enabled = !state.isDragged),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    WidgetColumn(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        editMode = editMode,
+                        onEditModeChange = {
+                            scope.launch { state.lock(hideSearchBar = true) }
+                            editMode = it
+                        },
+                        parentId = WidgetScreenTarget.Default.id.toString(),
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = modifier
+                    .verticalScroll(scrollState, enabled = !state.isDragged)
+                    .padding(horizontal = 8.dp)
+                    .padding(top = topPadding)
+                    .padding(insets),
+            ) {
+                val bottomPadding by animateDpAsState(
+                    if (fillHeight == true && scrollState.value == 0) insets.calculateBottomPadding()
+                    else 0.dp
+                )
+
+                ClockWidget(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        then if (fillHeight == true) {
+                            Modifier
+                                .padding(bottom = bottomPadding)
+                                .height(state.size.height.toDp() - insets.calculateTopPadding() - insets.calculateBottomPadding())
+                    } else Modifier,
+                    editMode = editMode,
+                    fillScreenHeight = fillHeight == true,
+                )
+                WidgetColumn(
+                    modifier = Modifier
+                        .padding(top = 16.dp),
+                    editMode = editMode,
+                    onEditModeChange = {
+                        scope.launch { state.lock(hideSearchBar = true) }
+                        editMode = it
+                    },
+                    parentId = WidgetScreenTarget.Default.id.toString(),
+                )
+            }
         }
         if (editMode) {
             BackHandler {

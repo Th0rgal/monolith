@@ -47,6 +47,7 @@ fun LauncherSearchBar(
     isSearchOpen: Boolean = false,
     darkColors: Boolean = false,
     bottomSearchBar: Boolean = false,
+    drawerHazeState: dev.chrisbanes.haze.HazeState? = null,
     searchBarOffset: () -> Int = { 0 },
     onKeyboardActionGo: (KeyboardActionScope.() -> Unit)? = null
 ) {
@@ -70,13 +71,23 @@ fun LauncherSearchBar(
         SearchBar(
             modifier = Modifier
                 .align(if (bottomSearchBar) Alignment.BottomCenter else Alignment.TopCenter)
-                .padding(8.dp)
+                .then(
+                    if (bottomSearchBar) {
+                        // Concentric with the curved bottom corners of the display:
+                        // systemBarInsets already provides bottom gesture-bar clearance (~24dp),
+                        // so match horizontal inset (16dp) and avoid extra bottom padding.
+                        Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp)
+                    } else {
+                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    }
+                )
                 .offset { IntOffset(0, searchBarOffset()) },
             style = style, level = level(), value = value, onValueChange = {
                 searchVM.search(it)
             },
             reverse = bottomSearchBar,
             darkColors = darkColors,
+            drawerHazeState = drawerHazeState,
             menu = {
                 AnimatedVisibility(
                     hiddenItemsButtonEnabled && isSearchOpen && hiddenItems.isNotEmpty(),

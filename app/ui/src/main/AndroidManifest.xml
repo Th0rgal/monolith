@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR"/>
@@ -37,8 +38,137 @@
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
+            <meta-data
+                android:name="moto_cli_fullscreen_mode"
+                android:value="true" />
+            <meta-data
+                android:name="moto_cli_default_display_mode"
+                android:value="fullscreen" />
 
         </activity>
+
+        <activity
+            android:name=".starship.MonolithCoverActivity"
+            android:exported="true"
+            android:label="Monolith Cover"
+            android:launchMode="singleTask"
+            android:showWhenLocked="true"
+            android:taskAffinity="de.mm20.launcher2.cover"
+            android:theme="@style/LauncherTheme"
+            android:resizeableActivity="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.SECONDARY_HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="moto_cli_fullscreen_mode"
+                android:value="true" />
+            <meta-data
+                android:name="moto_cli_default_display_mode"
+                android:value="fullscreen" />
+        </activity>
+
+        <activity
+            android:name=".starship.CoverWallpaperConfigActivity"
+            android:exported="true"
+            android:label="Wallpapers"
+            android:launchMode="singleTask"
+            android:taskAffinity="de.mm20.launcher2.coverwp"
+            android:theme="@style/LauncherTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".starship.MonolithClockActivity"
+            android:exported="true"
+            android:label="Clock"
+            android:launchMode="singleTop"
+            android:theme="@style/LauncherTheme" />
+
+        <activity
+            android:name=".starship.relay.RelayInboxActivity"
+            android:exported="true"
+            android:label="Relay"
+            android:launchMode="singleTask"
+            android:taskAffinity="de.mm20.launcher2.relay"
+            android:theme="@style/LauncherTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".starship.relay.SecureImageActivity"
+            android:exported="false"
+            android:taskAffinity="de.mm20.launcher2.relay"
+            android:theme="@style/LauncherTheme" />
+
+        <activity
+            android:name=".starship.paloma.PalomaChatActivity"
+            android:exported="true"
+            android:label="Paloma"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/LauncherTheme" />
+
+        <service
+            android:name=".starship.paloma.MonolithSpeechService"
+            android:exported="true" />
+
+        <service
+            android:name=".starship.StarshipShellService"
+            android:exported="true"
+            android:foregroundServiceType="specialUse|microphone">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Active-only Dynamic Island and Dark/Light wallpaper sync" />
+        </service>
+
+        <service
+            android:name=".starship.MonolithCoverRedirectService"
+            android:exported="true"
+            android:label="Monolith Cover Home"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/monolith_cover_redirect_service" />
+        </service>
+
+        <service
+            android:name=".starship.MonolithLiveWallpaperService"
+            android:directBootAware="true"
+            android:exported="true"
+            android:label="Monolith Hinge Wallpaper"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/monolith_live_wallpaper" />
+        </service>
+
+        <service
+            android:name=".starship.MonolithStayAwakeTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_lock_idle_lock"
+            android:label="Stay Awake"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <activity
             android:name=".assistant.AssistantActivity"
@@ -98,6 +228,18 @@
                 <data android:mimeType="application/vnd.de.mm20.launcher2.theme" />
             </intent-filter>
         </activity>
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="Replaces Motorola Razr secondary cover launcher natively in system_server with MonolithCoverActivity" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="82" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposed_scope" />
     </application>
 
 </manifest>
