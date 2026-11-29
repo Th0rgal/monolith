@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
@@ -115,6 +116,21 @@
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/LauncherTheme" />
+
+        <activity
+            android:name=".starship.paloma.PalomaAgentApprovalActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <receiver
+            android:name=".starship.paloma.PalomaAgentStopReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="de.mm20.launcher2.paloma.AGENT_STOP" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".starship.paloma.MonolithSpeechService"
