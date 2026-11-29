@@ -198,19 +198,81 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                                 w.setBackgroundBlurRadius(0)
                             } catch (_: Throwable) {
                             }
-                            android.animation.ValueAnimator.ofInt(0, 72).apply {
-                                startDelay = 140L
-                                duration = 380L
-                                interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+
+                            // Subtle iPhone NameDrop-inspired luminous bloom expanding from the bottom gesture origin
+                            val decor = w.decorView
+                            val isDark = isGlobalDarkMode(decor)
+                            val bloomProgress = floatArrayOf(0f)
+                            val bloomPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                            val bloomDrawable = object : android.graphics.drawable.Drawable() {
+                                override fun draw(canvas: android.graphics.Canvas) {
+                                    val t = bloomProgress[0]
+                                    if (t <= 0.001f || t >= 0.999f) return
+                                    val bw = bounds.width().toFloat()
+                                    val bh = bounds.height().toFloat()
+                                    if (bw <= 0f || bh <= 0f) return
+                                    // Bell-curve alpha: rises softly then dissolves cleanly
+                                    val env = kotlin.math.sin(t * kotlin.math.PI).toFloat()
+                                    val peakAlpha = if (isDark) 0.16f else 0.22f
+                                    val aCore = (255f * peakAlpha * env).toInt().coerceIn(0, 255)
+                                    val aMid = (255f * peakAlpha * 0.55f * env).toInt().coerceIn(0, 255)
+                                    val radius = (bh * (0.22f + 1.15f * t)).coerceAtLeast(1f)
+                                    val cx = bw * 0.5f
+                                    val cy = bh * (1.02f - 0.18f * t)
+                                    val rCol = if (isDark) 244 else 255
+                                    val gCol = if (isDark) 240 else 252
+                                    val bCol = if (isDark) 232 else 245
+                                    bloomPaint.shader = android.graphics.RadialGradient(
+                                        cx, cy, radius,
+                                        intArrayOf(
+                                            android.graphics.Color.TRANSPARENT,
+                                            android.graphics.Color.argb(aMid, rCol, gCol, bCol),
+                                            android.graphics.Color.argb(aCore, rCol, gCol, bCol),
+                                            android.graphics.Color.TRANSPARENT,
+                                        ),
+                                        floatArrayOf(0f, 0.55f, 0.78f, 1f),
+                                        android.graphics.Shader.TileMode.CLAMP,
+                                    )
+                                    canvas.drawRect(0f, 0f, bw, bh, bloomPaint)
+                                }
+                                override fun setAlpha(alpha: Int) {}
+                                override fun setColorFilter(cf: android.graphics.ColorFilter?) {}
+                                @Deprecated("Deprecated in Java")
+                                override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+                            }
+                            bloomDrawable.setBounds(0, 0, decor.width.coerceAtLeast(1224), decor.height.coerceAtLeast(2992))
+                            try {
+                                decor.overlay.add(bloomDrawable)
+                            } catch (_: Throwable) {
+                            }
+
+                            val easeOutQuint = android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f)
+                            android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                                startDelay = 120L
+                                duration = 640L
+                                interpolator = easeOutQuint
                                 addUpdateListener { va ->
-                                    val r = va.animatedValue as Int
-                                    lastRecentsBlur = r
-                                    try {
-                                        w.attributes = w.attributes.apply { blurBehindRadius = r }
-                                        w.setBackgroundBlurRadius(r)
-                                    } catch (_: Throwable) {
+                                    val t = va.animatedValue as Float
+                                    bloomProgress[0] = t
+                                    bloomDrawable.invalidateSelf()
+                                    val r = (64f * t).toInt()
+                                    if (r != lastRecentsBlur) {
+                                        lastRecentsBlur = r
+                                        try {
+                                            w.attributes = w.attributes.apply { blurBehindRadius = r }
+                                            w.setBackgroundBlurRadius(r)
+                                        } catch (_: Throwable) {
+                                        }
                                     }
                                 }
+                                addListener(object : android.animation.AnimatorListenerAdapter() {
+                                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                                        try {
+                                            decor.overlay.remove(bloomDrawable)
+                                        } catch (_: Throwable) {
+                                        }
+                                    }
+                                })
                                 start()
                             }
                         }
