@@ -764,6 +764,7 @@ object RelayStore {
         sha256: String?,
         path: String?,
         mediaMsgId: String? = null,
+        kind: RelayAttachments.Kind? = null,
     ) {
         val database = db(context)
         val cv = ContentValues().apply {
@@ -771,6 +772,7 @@ object RelayStore {
             put("media_sha256", sha256)
             put("media_path", path)
             if (mediaMsgId != null) put("media_msg_id", mediaMsgId)
+            if (kind != null) put("kind", kind.dbValue)
         }
         database.update("messages", cv, "id=?", arrayOf(msgId.toString()))
         notifyMessagesChanged()
@@ -800,6 +802,42 @@ object RelayStore {
                 "SELECT $MESSAGE_COLUMNS FROM messages WHERE state='placeholder' " +
                     "ORDER BY timestamp DESC LIMIT 200",
                 null,
+            )
+        }
+        cursor.use { c ->
+            while (c.moveToNext()) out.add(readMessageRow(c))
+        }
+        return out
+    }
+
+    /**
+     * Returns recent WA/TG messages without a local media file (`state != 'purged'`) so
+     * server-archived photos (including captioned Telegram photos whose notification lacked `🖼`)
+     * can be attached cleanly.
+     */
+    fun recentMediaCandidateMessages(
+        context: Context,
+        contactId: Long?,
+        sinceMs: Long,
+        limit: Int = 80,
+    ): List<RelayMessage> {
+        val database = db(context)
+        val out = mutableListOf<RelayMessage>()
+        val cursor = if (contactId != null) {
+            database.rawQuery(
+                "SELECT $MESSAGE_COLUMNS FROM messages " +
+                    "WHERE contact_id=? AND channel IN ('WA','TG') " +
+                    "AND (media_path IS NULL OR media_path='') AND state != 'purged' " +
+                    "AND timestamp >= ? ORDER BY timestamp DESC LIMIT ?",
+                arrayOf(contactId.toString(), sinceMs.toString(), limit.toString()),
+            )
+        } else {
+            database.rawQuery(
+                "SELECT $MESSAGE_COLUMNS FROM messages " +
+                    "WHERE channel IN ('WA','TG') " +
+                    "AND (media_path IS NULL OR media_path='') AND state != 'purged' " +
+                    "AND timestamp >= ? ORDER BY timestamp DESC LIMIT ?",
+                arrayOf(sinceMs.toString(), limit.toString()),
             )
         }
         cursor.use { c ->

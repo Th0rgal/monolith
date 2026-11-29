@@ -67,7 +67,7 @@ object RelayAttachments {
     // Ephemeral / prefix detectors
     private val VIEW_ONCE_GLYPH_PREFIX = Regex("^①\\s*")
     private val VIEW_ONCE_WORDING = Regex(
-        "(?:^|[^\\p{L}\\p{N}])(?:view[-\\s]?once|vue\\s+unique|[eé]ph[eé]m[eè]re)(?:$|[^\\p{L}\\p{N}])",
+        "(?:^|[^\\p{L}\\p{N}])(?:view[-\\s]?once|vue\\s+unique|[eé]ph[eé]m[eè]re|self[-\\s]?destructing|expiring)(?:$|[^\\p{L}\\p{N}])",
         RegexOption.IGNORE_CASE,
     )
     private val MEDIA_EMOJI_PREFIX = Regex("^(?:📷|🎥|📹|🎬|🎤|🎙️?|🎵|🔊|📄|📎|💟|🖼️?)\\s*")
@@ -192,10 +192,13 @@ object RelayAttachments {
         }
         if (trimmed.isEmpty()) return PLAIN_TEXT
 
-        // Telegram prefixes photo notifications/captions with 🖼 or 📷 (e.g., "🖼 Photo", "🖼 Wintermute")
+        // Telegram prefixes photo notifications/captions with 🖼, 📷, or ① (view-once/TTL photo)
         if (channel == RelayChannel.TELEGRAM) {
-            if (PHOTO_EMOJI_PREFIX.containsMatchIn(withoutGlyph)) {
+            if (hasViewOnceGlyph || PHOTO_EMOJI_PREFIX.containsMatchIn(withoutGlyph)) {
                 return Attachment(Kind.IMAGE, ephemeral, State.PLACEHOLDER)
+            }
+            if (hasViewOnceWording && (withoutGlyph.contains("photo", ignoreCase = true) || withoutGlyph.contains("image", ignoreCase = true))) {
+                return Attachment(Kind.IMAGE, Ephemeral.VIEW_ONCE, State.PLACEHOLDER)
             }
             if (SENT_PLACEHOLDER_RULES.any { it.kind == Kind.IMAGE && it.regex.matches(withoutGlyph) }) {
                 return Attachment(Kind.IMAGE, ephemeral, State.PLACEHOLDER)

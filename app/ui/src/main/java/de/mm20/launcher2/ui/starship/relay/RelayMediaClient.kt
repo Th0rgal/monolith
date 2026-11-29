@@ -25,6 +25,7 @@ import org.json.JSONObject
 object RelayMediaClient {
     private const val TAG = "RelayMedia"
     private const val MATCH_WINDOW_MS = 60_000L
+    private const val CAPTION_MATCH_WINDOW_MS = 10_000L
     private const val MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
     private const val MAX_ATTEMPTS = 3
 
@@ -101,6 +102,7 @@ object RelayMediaClient {
         tsUnix: Long,
         items: List<Item>,
         now: () -> Long = { System.currentTimeMillis() },
+        windowMs: Long = MATCH_WINDOW_MS,
     ): Item? {
         val trimmedKey = chatOrSender.trim()
         if (trimmedKey.isEmpty() || looksLikeBase64Hash(trimmedKey)) return null
@@ -122,7 +124,7 @@ object RelayMediaClient {
             if (nowMs - itemTsMs > MAX_AGE_MS) continue
 
             val diffMs = abs(itemTsMs - rowTsMs)
-            if (diffMs > MATCH_WINDOW_MS) continue
+            if (diffMs > windowMs) continue
 
             val exactMatch = hasExactJid && (
                 trimmedKey.equals(item.chatJid, ignoreCase = true) ||
@@ -167,18 +169,19 @@ object RelayMediaClient {
         val config = RelayGateway.loadConfig(context) ?: return
 
         val nowMs = now()
-        val placeholders = if (contactId != null) {
-            RelayStore.placeholderMessages(context, contactId)
-        } else {
-            val latestTs = RelayStore.latestPlaceholderTimestampMs(context) ?: return
-            if (nowMs - latestTs > MAX_AGE_MS) return
-            RelayStore.placeholderMessages(context, null)
-        }
-        if (placeholders.isEmpty()) return
+        val minTsMs = (nowMs - MAX_AGE_MS).coerceAtLeast(0L)
+        val candidates = RelayStore.recentMediaCandidateMessages(
+            context = context,
+            contactId = contactId,
+            sinceMs = minTsMs,
+            limit = if (contactId != null) 80 else 120,
+        )
+        if (candidates.isEmpty()) return
 
-        val claimedRows = placeholders.filter { row ->
+        val claimedRows = candidates.filter { row ->
+            val maxAttemptsForRow = if (contactId != null) MAX_ATTEMPTS + 2 else MAX_ATTEMPTS
             nowMs - row.timestamp <= MAX_AGE_MS &&
-                getRowAttempts(row.id) < MAX_ATTEMPTS &&
+                (row.state != RelayAttachments.State.PLACEHOLDER || getRowAttempts(row.id) < maxAttemptsForRow) &&
                 inFlightRowIds.add(row.id)
         }
         if (claimedRows.isEmpty()) return
@@ -187,22 +190,33 @@ object RelayMediaClient {
             RelayGateway.jitterDelay()
 
             val oldestRowMs = claimedRows.minOf { it.timestamp }
-            val sinceMs = maxOf(oldestRowMs - MATCH_WINDOW_MS, nowMs - MAX_AGE_MS)
+            val sinceMs = maxOf(oldestRowMs - MATCH_WINDOW_MS, minTsMs)
             val sinceUnix = (sinceMs / 1000L).coerceAtLeast(0L)
 
             val items = fetchItems(config, sinceUnix)
             if (items == null) {
-                claimedRows.forEach { incrementRowAttempts(it.id) }
+                claimedRows.filter { it.state == RelayAttachments.State.PLACEHOLDER }.forEach { incrementRowAttempts(it.id) }
                 return
             }
+            val availableItems = items.filter { it.state == "available" }
+            if (availableItems.isEmpty()) return
 
             val usedArchiveIds = HashSet<String>()
-            for (row in claimedRows) {
-                val pool = items.filter {
+            val identitiesCache = HashMap<Long, List<RelayIdentity>>()
+
+            // Match explicit placeholders first (wider ±60s window), then captioned text rows (tight ±10s window)
+            val orderedRows = claimedRows.sortedBy { if (it.state == RelayAttachments.State.PLACEHOLDER) 0 else 1 }
+            for (row in orderedRows) {
+                val pool = availableItems.filter {
                     it.msgId !in usedArchiveIds && getArchiveAttempts(it.msgId) < MAX_ATTEMPTS
                 }
+                if (pool.isEmpty()) break
+
+                val identities = identitiesCache.getOrPut(row.contactId) {
+                    RelayStore.getIdentitiesForContact(context, row.contactId)
+                }
                 val candidateKeys = buildList {
-                    for (id in RelayStore.getIdentitiesForContact(context, row.contactId)) {
+                    for (id in identities) {
                         if (id.externalKey.isNotBlank()) add(id.externalKey)
                         if (id.phoneOrHandle.isNotBlank()) add(id.phoneOrHandle)
                         if (id.conversationKey.isNotBlank()) add(id.conversationKey)
@@ -211,12 +225,19 @@ object RelayMediaClient {
                     add(row.sender)
                 }.distinct()
 
+                val windowMs = if (row.state == RelayAttachments.State.PLACEHOLDER) {
+                    MATCH_WINDOW_MS
+                } else {
+                    CAPTION_MATCH_WINDOW_MS
+                }
                 val matched = candidateKeys.firstNotNullOfOrNull { key ->
-                    match(key, row.timestamp, pool, now)
+                    match(key, row.timestamp, pool, now, windowMs = windowMs)
                 }
 
                 if (matched == null) {
-                    incrementRowAttempts(row.id)
+                    if (row.state == RelayAttachments.State.PLACEHOLDER) {
+                        incrementRowAttempts(row.id)
+                    }
                     continue
                 }
 
@@ -237,6 +258,7 @@ object RelayMediaClient {
                             sha256 = sha256,
                             path = path,
                             mediaMsgId = matched.msgId,
+                            kind = mimeToAttachmentKind(matched.mime),
                         )
                         clearAttempts(row.id, matched.msgId)
                     }
@@ -246,6 +268,16 @@ object RelayMediaClient {
             }
         } finally {
             claimedRows.forEach { inFlightRowIds.remove(it.id) }
+        }
+    }
+
+    private fun mimeToAttachmentKind(mime: String): RelayAttachments.Kind {
+        val m = mime.lowercase()
+        return when {
+            m.startsWith("image/") || m.isBlank() -> RelayAttachments.Kind.IMAGE
+            m.startsWith("video/") -> RelayAttachments.Kind.VIDEO
+            m.startsWith("audio/") -> RelayAttachments.Kind.AUDIO
+            else -> RelayAttachments.Kind.DOCUMENT
         }
     }
 
