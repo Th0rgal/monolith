@@ -211,7 +211,22 @@ fun PalomaBottomOverlayCard(
                     color = Color(0xFFF4F4F5),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                if (ui.externalAgent) {
+                    Text(
+                        text = "Stop",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = OrbMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = Color(0xFFFF8A80),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onDismiss)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
     }

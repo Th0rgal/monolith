@@ -184,6 +184,7 @@ class StarshipShellService : Service() {
             de.mm20.launcher2.ui.starship.relay.RelayNotificationIngestor.onNotificationPosted(ctx, sbn)
         }
         startForegroundNotification()
+        de.mm20.launcher2.ui.starship.paloma.PalomaAgentMcpServer.ensureStarted(this)
         runCatching { setupMediaObserver() }.onFailure { android.util.Log.e("StarshipShell", "setupMediaObserver failed", it) }
         runCatching { setupWifiSignalSync() }.onFailure { android.util.Log.e("StarshipShell", "setupWifiSignalSync failed", it) }
         if (Settings.canDrawOverlays(this)) {

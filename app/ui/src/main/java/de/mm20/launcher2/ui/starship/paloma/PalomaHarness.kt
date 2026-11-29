@@ -49,6 +49,8 @@ data class PalomaUiState(
     val isMuted: Boolean = false,
     val backdropBlurEnabled: Boolean = true,
     val messages: List<PalomaMessage> = emptyList(),
+    /** True while an external agent (Paloma Android MCP server) is driving the phone. */
+    val externalAgent: Boolean = false,
 )
 
 /**
@@ -431,11 +433,42 @@ object PalomaHarness {
         activeJob?.cancel()
         activeJob = null
         stopSpeaking()
+        // Kill switch: also revokes every external-agent MCP lease.
+        PalomaAgentMcpServer.killSwitch()
         _state.update {
             it.copy(
                 phase = PalomaPhase.Idle,
                 micAmplitude = 0f,
+                externalAgent = false,
+                overlayVisible = if (it.externalAgent) false else it.overlayVisible,
+                activeStepLabel = if (it.externalAgent) "" else it.activeStepLabel,
+                backdropBlurEnabled = true,
             )
+        }
+    }
+
+    fun isRunActive(): Boolean = activeJob?.isActive == true
+
+    /** Shows/clears the "Agent controlling phone" indicator for the external MCP server. */
+    fun setExternalAgent(active: Boolean, label: String) {
+        _state.update {
+            if (active) {
+                it.copy(
+                    externalAgent = true,
+                    overlayVisible = true,
+                    phase = PalomaPhase.ControllingPhone,
+                    backdropBlurEnabled = false,
+                    activeStepLabel = "Agent controlling phone · $label",
+                )
+            } else if (it.externalAgent) {
+                it.copy(
+                    externalAgent = false,
+                    overlayVisible = false,
+                    phase = PalomaPhase.Idle,
+                    backdropBlurEnabled = true,
+                    activeStepLabel = "",
+                )
+            } else it
         }
     }
 

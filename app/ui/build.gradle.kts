@@ -73,6 +73,8 @@ android {
 
 dependencies {
     implementation(libs.bundles.kotlin)
+    testImplementation(libs.junit)
+    testImplementation("org.json:json:20240303") // android.jar's org.json is stubbed on the JVM
 
     implementation(libs.androidx.compose.runtime)
     implementation(libs.androidx.compose.foundation)
