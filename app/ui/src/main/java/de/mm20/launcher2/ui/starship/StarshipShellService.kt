@@ -175,7 +175,11 @@ class StarshipShellService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        de.mm20.launcher2.ui.starship.relay.RelayStore.init(this)
+        runCatching {
+            de.mm20.launcher2.ui.starship.relay.RelayStore.init(this)
+        }.onFailure {
+            android.util.Log.e("StarshipShell", "RelayStore.init failed (non-fatal)", it)
+        }
         de.mm20.launcher2.notifications.NotificationService.onRawNotificationPosted = { ctx, sbn ->
             de.mm20.launcher2.ui.starship.relay.RelayNotificationIngestor.onNotificationPosted(ctx, sbn)
         }

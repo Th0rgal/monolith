@@ -995,6 +995,10 @@ object RelayStore {
             return cols
         }
 
+        override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            android.util.Log.w("RelayStore", "Allowing DB downgrade from v$oldVersion to v$newVersion without crashing")
+        }
+
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
             if (oldVersion < 2) {
                 val msgCols = existingColumns(db, "messages")
