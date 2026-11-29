@@ -62,6 +62,8 @@ data class RelayMessage(
     val mediaMsgId: String? = null,
     val replyToSender: String? = null,
     val replyToText: String? = null,
+    val editHistory: List<RelayEditVersion> = emptyList(),
+    val editedAt: Long? = null,
 )
 
 data class RelayContact(
@@ -88,13 +90,13 @@ data class RelaySearchHit(
  * cached notification avatars, and background sync of WhatsApp and SMS messages to Hindsight.
  */
 object RelayStore {
-    private const val DB_VERSION = 5
+    private const val DB_VERSION = 6
     private const val OUTGOING_SENDER = "Thomas"
     private const val MESSAGE_COLUMNS =
         "id, contact_id, channel, conversation_key, sender, body, timestamp, " +
             "is_outgoing, is_read_locally, is_read_receipt_sent, " +
             "kind, ephemeral, state, media_sha256, media_path, media_msg_id, " +
-            "reply_to_sender, reply_to_text"
+            "reply_to_sender, reply_to_text, edit_history, edited_at"
 
     private val SYSTEM_NOISE_TITLES = setOf(
         "whatsapp",
@@ -203,6 +205,58 @@ object RelayStore {
             text = body,
             hasNotificationImage = hasNotificationImage || hasLocalImage,
         )
+
+        // Detect edited messages (same sender on the same channel updating a recent text message,
+        // e.g. Signal reposting a notification with the edited text or MessagingStyle replacing text in-place).
+        if (attachment.kind == RelayAttachments.Kind.TEXT && !hasLocalImage) {
+            data class RecentRow(
+                val id: Long,
+                val body: String,
+                val ts: Long,
+                val editHistoryRaw: String?,
+                val editedAt: Long?,
+            )
+            val recentCandidates = mutableListOf<RecentRow>()
+            val windowStart = (timestamp - RelayEdits.EDIT_WINDOW_MS).coerceAtLeast(0L)
+            val windowEnd = timestamp + RelayEdits.SAME_TS_TOLERANCE_MS
+            database.rawQuery(
+                "SELECT id, body, timestamp, edit_history, edited_at FROM messages " +
+                    "WHERE contact_id=? AND channel=? AND is_outgoing=0 AND kind='text' " +
+                    "AND LOWER(sender)=LOWER(?) AND timestamp BETWEEN ? AND ? " +
+                    "ORDER BY timestamp DESC LIMIT 5",
+                arrayOf(contactId.toString(), channel.code, cleanSender, windowStart.toString(), windowEnd.toString()),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    recentCandidates.add(
+                        RecentRow(
+                            id = c.getLong(0),
+                            body = c.getString(1).orEmpty(),
+                            ts = c.getLong(2),
+                            editHistoryRaw = if (c.isNull(3)) null else c.getString(3),
+                            editedAt = if (c.isNull(4)) null else c.getLong(4),
+                        ),
+                    )
+                }
+            }
+            val editedTarget = recentCandidates.firstOrNull { cand ->
+                RelayEdits.isLikelyEditOf(cand.body, body, timestamp - cand.ts)
+            }
+            if (editedTarget != null) {
+                val updatedHistory = RelayEdits.appendVersion(
+                    existing = RelayEdits.parseHistory(editedTarget.editHistoryRaw),
+                    oldBody = editedTarget.body,
+                    oldTimestamp = editedTarget.editedAt ?: editedTarget.ts,
+                )
+                val editCv = ContentValues().apply {
+                    put("body", body)
+                    put("edit_history", RelayEdits.serializeHistory(updatedHistory))
+                    put("edited_at", timestamp)
+                }
+                database.update("messages", editCv, "id=?", arrayOf(editedTarget.id.toString()))
+                notifyMessagesChanged()
+                return contactId
+            }
+        }
 
         val cv = ContentValues().apply {
             put("contact_id", contactId)
@@ -901,11 +955,111 @@ object RelayStore {
         ).use { c ->
             while (c.moveToNext()) {
                 val msg = readMessageRow(c)
-                val cName = c.getString(18).orEmpty()
+                val cName = c.getString(20).orEmpty()
                 out.add(RelaySearchHit(contactId = msg.contactId, contactName = cName, message = msg))
             }
         }
         return out
+    }
+
+    /**
+     * Applies an authoritative message edit synced from the backup gateway (Signal `editMessage`,
+     * Telegram `MessageEdited`, or WhatsApp `MESSAGE_EDIT`), preserving the previous version(s)
+     * in `edit_history`.
+     */
+    fun applyRemoteEdit(
+        context: Context,
+        channel: RelayChannel,
+        chatJid: String,
+        chatPhone: String = "",
+        chatName: String = "",
+        fromMe: Boolean,
+        newBody: String,
+        editTimestampMs: Long,
+        targetTimestampMs: Long,
+    ): Boolean {
+        val cleanBody = newBody.trim()
+        if (cleanBody.isEmpty() || targetTimestampMs <= 0L) return false
+        val database = db(context)
+        val cleanJid = chatJid.trim()
+        val cleanName = sanitizeDisplayName(chatName)
+        val digits = normalizePhoneDigits(chatPhone).ifBlank {
+            if (cleanJid.endsWith("@lid", ignoreCase = true) || cleanJid.startsWith("tg:", ignoreCase = true) || cleanJid.startsWith("group:", ignoreCase = true)) {
+                ""
+            } else {
+                normalizePhoneDigits(cleanJid)
+            }
+        }
+        val tgId = if (channel == RelayChannel.TELEGRAM) extractTelegramChatId(cleanJid) else null
+
+        val candidateContactIds = LinkedHashSet<Long>()
+        database.rawQuery(
+            "SELECT contact_id, conversation_key, raw_title, phone_or_handle, external_key FROM identities WHERE channel=?",
+            arrayOf(channel.code),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val cid = c.getLong(0)
+                val ck = c.getString(1).orEmpty()
+                val rt = sanitizeDisplayName(c.getString(2).orEmpty())
+                val ph = c.getString(3).orEmpty()
+                val ek = c.getString(4).orEmpty()
+                val matches = (ek.isNotBlank() && ek.equals(cleanJid, ignoreCase = true)) ||
+                    ck.equals(cleanJid, ignoreCase = true) ||
+                    (tgId != null && (extractTelegramChatId(ek) == tgId || extractTelegramChatId(ck) == tgId)) ||
+                    (digits.length >= RELAY_MIN_MATCH_DIGITS && (phoneDigitsMatch(digits, normalizePhoneDigits(ph)) || phoneDigitsMatch(digits, normalizePhoneDigits(ek)))) ||
+                    (cleanName.isNotBlank() && rt.equals(cleanName, ignoreCase = true))
+                if (matches) candidateContactIds.add(cid)
+            }
+        }
+        if (cleanName.isNotBlank()) {
+            database.rawQuery(
+                "SELECT id FROM contacts WHERE LOWER(display_name)=LOWER(?)",
+                arrayOf(cleanName),
+            ).use { c ->
+                while (c.moveToNext()) candidateContactIds.add(c.getLong(0))
+            }
+        }
+        if (candidateContactIds.isEmpty()) return false
+
+        val outFlag = if (fromMe) "1" else "0"
+        val lo = (targetTimestampMs - 5_000L).coerceAtLeast(0L)
+        val hi = targetTimestampMs + 5_000L
+        for (cid in candidateContactIds) {
+            val row = database.rawQuery(
+                "SELECT id, body, timestamp, edit_history, edited_at FROM messages " +
+                    "WHERE contact_id=? AND channel=? AND is_outgoing=? AND timestamp BETWEEN ? AND ? " +
+                    "ORDER BY ABS(timestamp - ?) ASC LIMIT 1",
+                arrayOf(cid.toString(), channel.code, outFlag, lo.toString(), hi.toString(), targetTimestampMs.toString()),
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    Triple(
+                        c.getLong(0) to c.getString(1).orEmpty(),
+                        c.getLong(2),
+                        (if (c.isNull(3)) null else c.getString(3)) to (if (c.isNull(4)) null else c.getLong(4)),
+                    )
+                } else {
+                    null
+                }
+            } ?: continue
+
+            val (idAndBody, origTs, histAndEditedAt) = row
+            val (msgId, existingBody) = idAndBody
+            if (existingBody.trim() == cleanBody) return false
+
+            val updatedHistory = RelayEdits.appendVersion(
+                existing = RelayEdits.parseHistory(histAndEditedAt.first),
+                oldBody = existingBody,
+                oldTimestamp = histAndEditedAt.second ?: origTs,
+            )
+            val cv = ContentValues().apply {
+                put("body", cleanBody)
+                put("edit_history", RelayEdits.serializeHistory(updatedHistory))
+                put("edited_at", if (editTimestampMs > 0L) editTimestampMs else System.currentTimeMillis())
+            }
+            database.update("messages", cv, "id=?", arrayOf(msgId.toString()))
+            return true
+        }
+        return false
     }
 
     /** Returns local media file paths referenced by active view-once rows or recent messages so cache pruning keeps them. */
@@ -979,6 +1133,8 @@ object RelayStore {
         mediaMsgId = if (c.isNull(15)) null else c.getString(15),
         replyToSender = if (c.isNull(16)) null else c.getString(16),
         replyToText = if (c.isNull(17)) null else c.getString(17),
+        editHistory = if (c.isNull(18)) emptyList() else RelayEdits.parseHistory(c.getString(18)),
+        editedAt = if (c.isNull(19)) null else c.getLong(19),
     )
 
     /** Returns the most recent 200 messages for [contactId] in ascending chronological order. */
@@ -1342,7 +1498,9 @@ object RelayStore {
                     media_path TEXT,
                     media_msg_id TEXT,
                     reply_to_sender TEXT,
-                    reply_to_text TEXT
+                    reply_to_text TEXT,
+                    edit_history TEXT,
+                    edited_at INTEGER
                 )
                 """.trimIndent()
             )
@@ -1454,6 +1612,82 @@ object RelayStore {
                 for ((raw, cleaned) in senderFixes) {
                     val cv = ContentValues().apply { put("sender", cleaned) }
                     db.update("messages", cv, "sender=?", arrayOf(raw))
+                }
+            }
+            if (oldVersion < 6) {
+                val msgCols = existingColumns(db, "messages")
+                if ("edit_history" !in msgCols) {
+                    db.execSQL("ALTER TABLE messages ADD COLUMN edit_history TEXT")
+                }
+                if ("edited_at" !in msgCols) {
+                    db.execSQL("ALTER TABLE messages ADD COLUMN edited_at INTEGER")
+                }
+                // Backfill: fold already-ingested duplicate edited messages (e.g. Signal notification edits)
+                // into a single message with expandable edit_history.
+                data class MsgScanRow(
+                    val id: Long,
+                    val contactId: Long,
+                    val channel: String,
+                    val sender: String,
+                    val isOutgoing: Int,
+                    var body: String,
+                    val ts: Long,
+                    var history: List<RelayEditVersion>,
+                    var editedAt: Long?,
+                )
+                val rows = mutableListOf<MsgScanRow>()
+                db.rawQuery(
+                    "SELECT id, contact_id, channel, sender, is_outgoing, body, timestamp, edit_history, edited_at " +
+                        "FROM messages WHERE kind='text' ORDER BY contact_id ASC, timestamp ASC, id ASC",
+                    null,
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        rows.add(
+                            MsgScanRow(
+                                id = c.getLong(0),
+                                contactId = c.getLong(1),
+                                channel = c.getString(2).orEmpty(),
+                                sender = c.getString(3).orEmpty(),
+                                isOutgoing = c.getInt(4),
+                                body = c.getString(5).orEmpty(),
+                                ts = c.getLong(6),
+                                history = if (c.isNull(7)) emptyList() else RelayEdits.parseHistory(c.getString(7)),
+                                editedAt = if (c.isNull(8)) null else c.getLong(8),
+                            ),
+                        )
+                    }
+                }
+                val kept = mutableListOf<MsgScanRow>()
+                val toDelete = mutableListOf<Long>()
+                val modified = LinkedHashMap<Long, MsgScanRow>()
+                for (cur in rows) {
+                    val prev = kept.lastOrNull()
+                    if (prev != null &&
+                        prev.contactId == cur.contactId &&
+                        prev.channel == cur.channel &&
+                        prev.isOutgoing == cur.isOutgoing &&
+                        prev.sender.equals(cur.sender, ignoreCase = true) &&
+                        RelayEdits.isLikelyEditOf(prev.body, cur.body, cur.ts - prev.ts)
+                    ) {
+                        prev.history = RelayEdits.appendVersion(prev.history, prev.body, prev.editedAt ?: prev.ts)
+                        prev.body = cur.body
+                        prev.editedAt = cur.ts
+                        modified[prev.id] = prev
+                        toDelete.add(cur.id)
+                    } else {
+                        kept.add(cur)
+                    }
+                }
+                for ((id, row) in modified) {
+                    val cv = ContentValues().apply {
+                        put("body", row.body)
+                        put("edit_history", RelayEdits.serializeHistory(row.history))
+                        if (row.editedAt != null) put("edited_at", row.editedAt)
+                    }
+                    db.update("messages", cv, "id=?", arrayOf(id.toString()))
+                }
+                for (delId in toDelete) {
+                    db.execSQL("DELETE FROM messages WHERE id=?", arrayOf(delId.toString()))
                 }
             }
         }

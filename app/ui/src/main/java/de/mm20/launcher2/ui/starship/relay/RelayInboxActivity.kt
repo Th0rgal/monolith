@@ -1191,6 +1191,7 @@ private fun RelayThreadView(
     var highlightedMessageId by remember(contact.id, initialHighlightMessageId) {
         mutableStateOf(initialHighlightMessageId)
     }
+    var expandedEditIds by remember(contact.id) { mutableStateOf<Set<Long>>(emptySet()) }
     var infoDialogMessage by remember { mutableStateOf<RelayMessage?>(null) }
 
     DisposableEffect(contact.id) {
@@ -1608,11 +1609,24 @@ private fun RelayThreadView(
                     val showMemberAvatar = isGroupThread && !m.isOutgoing && !groupedWithNext
                     val reactions = reactionsByMessageId[m.id].orEmpty()
                     val hasReplyQuote = !m.replyToText.isNullOrBlank()
+                    val hasEditHistory = m.editHistory.isNotEmpty()
+                    val isEditExpanded = hasEditHistory && m.id in expandedEditIds
                     val firstUrl = remember(m.body) { URL_REGEX.find(m.body)?.value }
                     var showBubbleMenu by remember(m.id) { mutableStateOf(false) }
 
+                    val toggleEditExpanded: () -> Unit = {
+                        if (hasEditHistory) {
+                            expandedEditIds = if (m.id in expandedEditIds) {
+                                expandedEditIds - m.id
+                            } else {
+                                expandedEditIds + m.id
+                            }
+                        }
+                    }
+
                     val bubbleMaxWidth = if (isGroupThread && !m.isOutgoing) 268.dp else 296.dp
                     val isShortSingleLineText = !hasReplyQuote &&
+                        !hasEditHistory &&
                         m.kind == RelayAttachments.Kind.TEXT &&
                         m.state == RelayAttachments.State.FINAL &&
                         !m.body.contains('\n') &&
@@ -1627,7 +1641,7 @@ private fun RelayThreadView(
                             if (bubbleBorder != null) base.border(bubbleBorderWidth, bubbleBorder, bubbleShape) else base
                         }
                         .combinedClickable(
-                            onClick = {},
+                            onClick = toggleEditExpanded,
                             onLongClick = { showBubbleMenu = true },
                         )
                         .padding(horizontal = 13.dp, vertical = 8.dp)
@@ -1730,11 +1744,22 @@ private fun RelayThreadView(
                                             Spacer(modifier = Modifier.height(6.dp))
                                         }
                                         RelayMessageBubbleContent(message = m, palette = palette)
+                                        if (isEditExpanded) {
+                                            Spacer(modifier = Modifier.height(7.dp))
+                                            EditedHistoryBlock(
+                                                versions = m.editHistory,
+                                                timeFmt = timeFmt,
+                                                palette = palette,
+                                            )
+                                        }
                                         Spacer(modifier = Modifier.height(3.dp))
                                         MessageTimestampMeta(
                                             timeStr = timeStr,
                                             isUnreadByMe = isUnreadByMe,
                                             isUnseenBySender = isUnseenBySender,
+                                            editCount = m.editHistory.size,
+                                            isEditExpanded = isEditExpanded,
+                                            onToggleEdit = if (hasEditHistory) toggleEditExpanded else null,
                                             palette = palette,
                                             modifier = Modifier.align(Alignment.End),
                                         )
@@ -1998,12 +2023,32 @@ private fun MessageTimestampMeta(
     isUnseenBySender: Boolean,
     palette: RelayPalette,
     modifier: Modifier = Modifier,
+    editCount: Int = 0,
+    isEditExpanded: Boolean = false,
+    onToggleEdit: (() -> Unit)? = null,
 ) {
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
+        if (editCount > 0) {
+            val editLabel = if (editCount > 1) "edited · $editCount" else "edited"
+            Text(
+                text = editLabel,
+                fontFamily = OrbMonoFontFamily,
+                fontSize = 9.5.sp,
+                color = if (isEditExpanded) palette.blue else palette.fgMuted,
+                modifier = if (onToggleEdit != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onToggleEdit)
+                        .padding(horizontal = 3.dp, vertical = 1.dp)
+                } else {
+                    Modifier
+                },
+            )
+        }
         if (isUnreadByMe) {
             Box(
                 modifier = Modifier
@@ -2025,6 +2070,59 @@ private fun MessageTimestampMeta(
             fontSize = 9.5.sp,
             color = palette.fgSubtle,
         )
+    }
+}
+
+@Composable
+private fun EditedHistoryBlock(
+    versions: List<RelayEditVersion>,
+    timeFmt: SimpleDateFormat,
+    palette: RelayPalette,
+) {
+    val bgTint = if (palette.isDark) Color.Black.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.04f)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(bgTint)
+            .border(0.5.dp, palette.border.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = if (versions.size > 1) "PREVIOUS VERSIONS" else "PREVIOUS VERSION",
+            fontFamily = OrbMonoFontFamily,
+            fontSize = 8.5.sp,
+            letterSpacing = 0.9.sp,
+            color = palette.fgSubtle,
+        )
+        versions.asReversed().forEachIndexed { idx, v ->
+            if (idx > 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(palette.divider),
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                if (v.timestamp > 0L) {
+                    Text(
+                        text = timeFmt.format(Date(v.timestamp)),
+                        fontFamily = OrbMonoFontFamily,
+                        fontSize = 9.sp,
+                        color = palette.fgSubtle,
+                    )
+                }
+                Text(
+                    text = v.body,
+                    fontFamily = OrbBodyFontFamily,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.5.sp,
+                    color = palette.fgMuted,
+                )
+            }
+        }
     }
 }
 

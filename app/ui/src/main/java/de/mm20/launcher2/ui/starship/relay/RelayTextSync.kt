@@ -44,6 +44,7 @@ object RelayTextSync {
         val fromMe: Boolean,
         val replyToSender: String = "",
         val replyToText: String = "",
+        val editedTargetTs: Long = 0L,
     )
 
     /** Triggers a background sync of outgoing WA/TG/SG text messages. */
@@ -93,6 +94,7 @@ object RelayTextSync {
                         fromMe = obj.optFlexibleBoolean("from_me"),
                         replyToSender = obj.optNonNullString("reply_to_sender"),
                         replyToText = obj.optNonNullString("reply_to_text"),
+                        editedTargetTs = obj.optFlexibleLong("edited_target_ts").let { if (it > 0L) normalizeToUnixSeconds(it) else 0L },
                     )
                 )
             }
@@ -152,7 +154,20 @@ object RelayTextSync {
                     "SG", "SIGNAL" -> RelayChannel.SIGNAL
                     else -> RelayChannel.WHATSAPP
                 }
-                if (msg.fromMe) {
+                if (msg.editedTargetTs > 0L) {
+                    val edited = RelayStore.applyRemoteEdit(
+                        context = context,
+                        channel = channel,
+                        chatJid = msg.chatJid,
+                        chatPhone = msg.chatPhone,
+                        chatName = msg.chatName,
+                        fromMe = msg.fromMe,
+                        newBody = msg.text,
+                        editTimestampMs = normalizeToEpochMs(msg.tsUnix),
+                        targetTimestampMs = normalizeToEpochMs(msg.editedTargetTs),
+                    )
+                    if (edited) enrichedAny = true
+                } else if (msg.fromMe) {
                     val inserted = RelayStore.insertOutgoingMessage(
                         context = context,
                         channel = channel,
