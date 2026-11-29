@@ -66,8 +66,13 @@ object RelayMediaClient {
     }
 
     /**
-     * Matches a placeholder row against available gateway items by trailing 8 digits
-     * (against `chat_jid` or `sender_jid`), 7-day max age, and ±60 s timestamp window.
+     * Matches a unified inbox attachment placeholder against available gateway items using the
+     * preferred identifier path: trailing 8 digits of [chatOrSender] against `chat_jid` or
+     * `sender_jid`, within the 7-day max age and ±60 s timestamp window.
+     *
+     * When both `conversationKey` and `sender` digit lookups fail (for example, channels using
+     * opaque conversation handles), callers fall back to [matchByTime], which matches only when
+     * a single available candidate falls within the same timestamp window.
      */
     fun match(
         chatOrSender: String,
@@ -103,6 +108,36 @@ object RelayMediaClient {
             }
         }
         return bestItem
+    }
+
+    /**
+     * Conservative time-window fallback for unified inbox attachment matching when digit-based
+     * lookups in [match] find no candidate. Returns the sole available item within the 7-day max
+     * age and ±60 s window of [tsUnix], or `null` if zero or multiple candidates match.
+     */
+    fun matchByTime(
+        tsUnix: Long,
+        items: List<Item>,
+        now: () -> Long = { System.currentTimeMillis() },
+    ): Item? {
+        if (tsUnix <= 0L) return null
+
+        val rowTsMs = normalizeToEpochMs(tsUnix)
+        val nowMs = normalizeToEpochMs(now())
+
+        var uniqueMatch: Item? = null
+        for (item in items) {
+            if (item.state != "available" || item.tsUnix <= 0L) continue
+
+            val itemTsMs = normalizeToEpochMs(item.tsUnix)
+            if (nowMs - itemTsMs > MAX_AGE_MS) continue
+
+            if (abs(itemTsMs - rowTsMs) > MATCH_WINDOW_MS) continue
+
+            if (uniqueMatch != null) return null
+            uniqueMatch = item
+        }
+        return uniqueMatch
     }
 
     fun extractUserDigits(raw: String): String = normalizePhoneDigits(raw)
@@ -161,6 +196,7 @@ object RelayMediaClient {
                 }
                 val matched = match(row.conversationKey, row.timestamp, pool, now)
                     ?: match(row.sender, row.timestamp, pool, now)
+                    ?: matchByTime(row.timestamp, pool, now)
 
                 if (matched == null) {
                     incrementRowAttempts(row.id)
