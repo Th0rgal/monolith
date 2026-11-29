@@ -27,7 +27,10 @@ object RelayMediaClient {
     private const val MATCH_WINDOW_MS = 60_000L
     private const val CAPTION_MATCH_WINDOW_MS = 10_000L
     private const val MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
+    private const val CACHE_MAX_BYTES = 150L * 1024L * 1024L
+    private const val CACHE_MAX_FILE_AGE_MS = 30L * 24L * 60L * 60L * 1000L
     private const val MAX_ATTEMPTS = 3
+    private val SHA256_FILENAME_REGEX = Regex("^[0-9a-f]{64}(\\.[a-z0-9]{1,6})?$")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightRowIds = ConcurrentHashMap.newKeySet<Long>()
@@ -112,7 +115,10 @@ object RelayMediaClient {
         val trimmedKey = chatOrSender.trim()
         if (trimmedKey.isEmpty() || looksLikeBase64Hash(trimmedKey)) return null
         val localDigits = extractUserDigits(trimmedKey)
-        val hasExactJid = trimmedKey.contains('@') || trimmedKey.startsWith("tg:", ignoreCase = true)
+        val hasExactJid = trimmedKey.contains('@') ||
+            trimmedKey.startsWith("tg:", ignoreCase = true) ||
+            trimmedKey.startsWith("sg:", ignoreCase = true) ||
+            trimmedKey.startsWith("group:", ignoreCase = true)
         val localTgId = extractTelegramChatId(trimmedKey)
         if (!hasExactJid && localTgId == null && localDigits.length < RELAY_MIN_MATCH_DIGITS) return null
 
@@ -310,13 +316,75 @@ object RelayMediaClient {
         }
     }
 
-    private fun mimeToAttachmentKind(mime: String): RelayAttachments.Kind {
+    internal fun mimeToAttachmentKind(mime: String): RelayAttachments.Kind {
         val m = mime.lowercase()
         return when {
-            m.startsWith("image/") || m.isBlank() -> RelayAttachments.Kind.IMAGE
+            m.contains("x-relay-kind=video") -> RelayAttachments.Kind.VIDEO
             m.startsWith("video/") -> RelayAttachments.Kind.VIDEO
             m.startsWith("audio/") -> RelayAttachments.Kind.AUDIO
+            m.startsWith("image/") || m.isBlank() -> RelayAttachments.Kind.IMAGE
             else -> RelayAttachments.Kind.DOCUMENT
+        }
+    }
+
+    /**
+     * Bounds local Relay media cache size (150 MB) and age (30 days) in the background.
+     * Strictly touches only SHA-256 Relay media files and stale `.relay_tmp_*` files, never
+     * touching WorkManager DBs or files referenced by recent messages / active view-once rows.
+     */
+    fun pruneMediaCacheAsync(context: Context) {
+        val appContext = context.applicationContext
+        scope.launch {
+            runCatching { pruneMediaCacheInternal(appContext) }
+                .onFailure { Log.d(TAG, "cache prune error: ${it.javaClass.simpleName}") }
+        }
+    }
+
+    private fun pruneMediaCacheInternal(context: Context) {
+        val nowMs = System.currentTimeMillis()
+        val protectedPaths = RelayStore.getProtectedMediaPaths(context)
+        val dirs = listOfNotNull(
+            context.noBackupFilesDir,
+            File(context.filesDir, "relay_media").takeIf { it.isDirectory },
+        )
+        val candidates = mutableListOf<File>()
+        for (dir in dirs) {
+            val files = dir.listFiles() ?: continue
+            for (f in files) {
+                if (!f.isFile) continue
+                val name = f.name
+                if (name.startsWith(".relay_tmp_") && nowMs - f.lastModified() > 3_600_000L) {
+                    f.delete()
+                    continue
+                }
+                if (!SHA256_FILENAME_REGEX.matches(name)) continue
+                candidates.add(f)
+            }
+        }
+        if (candidates.isEmpty()) return
+
+        // Delete expired unreferenced blobs first
+        val remaining = mutableListOf<File>()
+        for (f in candidates) {
+            val path = f.absolutePath
+            if (path !in protectedPaths && nowMs - f.lastModified() > CACHE_MAX_FILE_AGE_MS) {
+                f.delete()
+            } else {
+                remaining.add(f)
+            }
+        }
+
+        // Enforce 150 MB LRU cap on remaining unreferenced blobs
+        var totalBytes = remaining.sumOf { it.length() }
+        if (totalBytes > CACHE_MAX_BYTES) {
+            val evictable = remaining
+                .filter { it.absolutePath !in protectedPaths }
+                .sortedBy { it.lastModified() }
+            for (f in evictable) {
+                if (totalBytes <= CACHE_MAX_BYTES) break
+                val sz = f.length()
+                if (f.delete()) totalBytes -= sz
+            }
         }
     }
 
