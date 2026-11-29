@@ -193,9 +193,15 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                         w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                             w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                            try {
+                                w.attributes = w.attributes.apply { blurBehindRadius = 0 }
+                                w.setBackgroundBlurRadius(0)
+                            } catch (_: Throwable) {
+                            }
                             android.animation.ValueAnimator.ofInt(0, 72).apply {
-                                duration = 280L
-                                interpolator = android.view.animation.DecelerateInterpolator()
+                                startDelay = 140L
+                                duration = 380L
+                                interpolator = android.view.animation.AccelerateDecelerateInterpolator()
                                 addUpdateListener { va ->
                                     val r = va.animatedValue as Int
                                     lastRecentsBlur = r
