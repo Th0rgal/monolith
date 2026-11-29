@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.LauncherApps
 import android.content.pm.ShortcutInfo
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -13,6 +14,9 @@ import android.provider.ContactsContract
 import android.util.DisplayMetrics
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -21,16 +25,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Contact avatar and metadata lookup:
- * 1. Disk-cached bitmaps extracted from notifications or Android conversation shortcuts (`filesDir/relay_avatars`).
- * 2. LauncherApps ShortcutInfo icons (Telegram, WhatsApp, Signal, SMS — Monolith is the default launcher).
- * 3. In-memory cached `ContactsContract` lookup by phone number (`PhoneLookup`) AND display name.
- * Call resolution methods off the main thread.
+ * Contact, group, and group-member avatar resolution:
+ * 1. Disk-cached JPEGs (`filesDir/relay_avatars/`) from notifications, Android shortcuts, or DGX gateway.
+ * 2. LauncherApps `ShortcutInfo` conversation icons (Telegram, WhatsApp, Signal, SMS).
+ * 3. DGX Spark `/api/relay/avatar` (real Telegram group photos & member profile photos).
+ * 4. `ContactsContract` lookup by phone number (`PhoneLookup`) and display name.
  */
 object RelayAvatars {
     private const val AVATAR_DIR = "relay_avatars"
     private const val MAX_AVATAR_PX = 192
     private const val SHORTCUT_CACHE_TTL_MS = 5 * 60 * 1000L
+    private const val GATEWAY_AVATAR_MISS_TTL_MS = 10 * 60 * 1000L
 
     private sealed interface CacheEntry {
         data class Hit(val uri: Uri) : CacheEntry
@@ -49,21 +54,33 @@ object RelayAvatars {
     private val nameCache = ConcurrentHashMap<String, CacheEntry>()
     private val phoneToNameCache = ConcurrentHashMap<String, String>()
     private val shortcutCache = ConcurrentHashMap<String, CachedShortcuts>()
+    private val gatewayMissAtMs = ConcurrentHashMap<String, Long>()
+    private val gatewaySyncedContacts = ConcurrentHashMap.newKeySet<Long>()
 
     fun normalizeDigits(raw: String): String = normalizePhoneDigits(raw)
 
     fun digitsMatch(a: String, b: String): Boolean = phoneDigitsMatch(a, b)
 
-    /**
-     * Saves a contact avatar bitmap extracted from a notification or ShortcutInfo to
-     * `filesDir/relay_avatars/` and updates [RelayStore] with its local file path.
-     */
-    fun saveNotificationAvatar(context: Context, contactId: Long, bitmap: Bitmap): String? {
-        if (contactId <= 0L || bitmap.width <= 0 || bitmap.height <= 0) return null
-        return try {
-            val dir = File(context.applicationContext.filesDir, AVATAR_DIR)
-            if (!dir.exists()) dir.mkdirs()
+    private fun avatarDir(context: Context): File {
+        val dir = File(context.applicationContext.filesDir, AVATAR_DIR)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
 
+    private fun senderKeyHash(senderName: String): String {
+        val norm = senderName.trim().lowercase().replace(Regex("\\s+"), " ")
+        val digest = MessageDigest.getInstance("SHA-256").digest(norm.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    fun senderAvatarFile(context: Context, senderName: String): File =
+        File(avatarDir(context), "sender_${senderKeyHash(senderName)}.jpg")
+
+    /** Saves a bitmap atomically to [finalFile] (scaled to max [MAX_AVATAR_PX]). */
+    private fun writeBitmapAtomic(bitmap: Bitmap, finalFile: File): String? {
+        if (bitmap.width <= 0 || bitmap.height <= 0) return null
+        return try {
+            finalFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
             val scaled = if (bitmap.width > MAX_AVATAR_PX || bitmap.height > MAX_AVATAR_PX) {
                 val ratio = minOf(
                     MAX_AVATAR_PX.toFloat() / bitmap.width.toFloat(),
@@ -79,8 +96,7 @@ object RelayAvatars {
                 bitmap
             }
 
-            val tmpFile = File(dir, ".contact_${contactId}_${System.nanoTime()}.tmp")
-            val finalFile = File(dir, "contact_$contactId.jpg")
+            val tmpFile = File(finalFile.parentFile, ".tmp_${finalFile.name}_${System.nanoTime()}")
             FileOutputStream(tmpFile).use { fos ->
                 scaled.compress(Bitmap.CompressFormat.JPEG, 86, fos)
                 fos.fd.sync()
@@ -94,10 +110,44 @@ object RelayAvatars {
                     return null
                 }
             }
-            RelayStore.updateContactAvatarPath(context.applicationContext, contactId, finalFile.absolutePath)
             finalFile.absolutePath
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    /** Saves raw JPEG/PNG bytes (validated as a decodable bitmap) to [finalFile]. */
+    private fun writeImageBytesAtomic(bytes: ByteArray, finalFile: File): String? {
+        if (bytes.isEmpty()) return null
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        return try {
+            writeBitmapAtomic(bmp, finalFile)
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
+
+    /**
+     * Saves a contact/group avatar bitmap to `filesDir/relay_avatars/contact_<id>.jpg`
+     * and updates [RelayStore].
+     */
+    fun saveNotificationAvatar(context: Context, contactId: Long, bitmap: Bitmap): String? {
+        if (contactId <= 0L) return null
+        val finalFile = File(avatarDir(context), "contact_$contactId.jpg")
+        val path = writeBitmapAtomic(bitmap, finalFile) ?: return null
+        RelayStore.updateContactAvatarPath(context.applicationContext, contactId, path)
+        return path
+    }
+
+    /** Saves a group member's avatar bitmap (from `MessagingStyle.Message.person.icon`) to disk. */
+    fun saveSenderAvatar(context: Context, senderName: String, drawable: Drawable): String? {
+        val clean = senderName.trim()
+        if (clean.length < 2) return null
+        val bmp = drawableToBitmap(drawable) ?: return null
+        return try {
+            writeBitmapAtomic(bmp, senderAvatarFile(context, clean))
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
         }
     }
 
@@ -125,66 +175,229 @@ object RelayAvatars {
         return bmp
     }
 
-    /**
-     * Resolves a conversation avatar directly from Android's `LauncherApps` conversation shortcuts
-     * (this is where Telegram, WhatsApp, and Signal store conversation profile bitmaps).
-     */
-    fun resolveShortcutAvatarById(
+    /** Non-blocking local lookup for a group member's avatar file. */
+    fun peekSenderAvatarFile(
         context: Context,
-        packageName: String,
-        shortcutId: String,
-        contactId: Long,
-    ): String? {
-        if (shortcutId.isBlank() || contactId <= 0L) return null
-        val launcherApps = context.applicationContext.getSystemService(LauncherApps::class.java) ?: return null
-        if (!launcherApps.hasShortcutHostPermission()) return null
+        senderName: String,
+        allContacts: List<RelayContact>,
+    ): File? {
+        val clean = senderName.trim()
+        if (clean.length < 2) return null
+        val direct = senderAvatarFile(context, clean)
+        if (direct.isFile && direct.length() > 0L) return direct
 
-        val shortcuts = getShortcutsForPackage(launcherApps, packageName)
-        val tgId = if (packageName == RelayChannel.TELEGRAM.packageName) extractTelegramChatId(shortcutId) else null
-        val matched = shortcuts.firstOrNull { s ->
-            s.id.equals(shortcutId, ignoreCase = true) ||
-                (tgId != null && extractTelegramChatId(s.id) == tgId)
-        } ?: return null
-
-        val drawable = runCatching {
-            launcherApps.getShortcutIconDrawable(matched, DisplayMetrics.DENSITY_XXXHIGH)
-        }.getOrNull() ?: return null
-        return saveDrawableAvatar(context, contactId, drawable)
+        // Cross-match against existing DM contacts (e.g. "Benjamin Flores" already has contact_11.jpg)
+        val matchedContact = allContacts.firstOrNull { c ->
+            c.displayName.trim().equals(clean, ignoreCase = true) &&
+                !c.avatarPath.isNullOrBlank() &&
+                File(c.avatarPath).isFile
+        }
+        if (matchedContact?.avatarPath != null) return File(matchedContact.avatarPath)
+        return null
     }
 
     /**
-     * Background backfill: resolves missing avatars (especially Telegram & WhatsApp contacts/groups
-     * already in `relay_inbox.db`) from Android's `LauncherApps` cached/dynamic conversation shortcuts.
+     * Resolves a group member's avatar off the main thread:
+     * 1. Local disk cache (`sender_<hash>.jpg` or matching DM contact's avatar).
+     * 2. Android `LauncherApps` conversation shortcuts matching `senderName`.
+     * 3. DGX Spark `/api/relay/avatar?name=<senderName>` (caches to `sender_<hash>.jpg`).
+     * 4. Android Contacts by `DISPLAY_NAME`.
      */
-    fun backfillShortcutAvatarsAsync(context: Context) {
+    fun resolveSenderAvatar(
+        context: Context,
+        senderName: String,
+        channel: RelayChannel,
+        allContacts: List<RelayContact>,
+    ): Any? {
+        val clean = senderName.trim()
+        if (clean.length < 2) return null
+        val appContext = context.applicationContext
+
+        peekSenderAvatarFile(appContext, clean, allContacts)?.let { return it }
+
+        val targetFile = senderAvatarFile(appContext, clean)
+
+        // Try LauncherApps shortcuts for the channel package (e.g., Telegram user shortcut)
+        val launcherApps = appContext.getSystemService(LauncherApps::class.java)
+        if (launcherApps != null && launcherApps.hasShortcutHostPermission()) {
+            val shortcuts = getShortcutsForPackage(launcherApps, channel.packageName)
+            val matched = shortcuts.firstOrNull { s ->
+                val shortL = s.shortLabel?.toString()?.trim().orEmpty()
+                val longL = s.longLabel?.toString()?.trim().orEmpty()
+                shortL.equals(clean, ignoreCase = true) || longL.equals(clean, ignoreCase = true)
+            }
+            if (matched != null) {
+                val drawable = runCatching {
+                    launcherApps.getShortcutIconDrawable(matched, DisplayMetrics.DENSITY_XXXHIGH)
+                }.getOrNull()
+                if (drawable != null && saveSenderAvatar(appContext, clean, drawable) != null) {
+                    return targetFile
+                }
+            }
+        }
+
+        // Try DGX gateway cached profile photo by display name
+        if (fetchGatewayAvatar(appContext, channel.code, "", clean, targetFile)) {
+            return targetFile
+        }
+
+        // Fallback: Android Contacts display name lookup
+        return resolvePhotoUriByName(appContext, clean)
+    }
+
+    /** Downloads a contact/group/member avatar JPEG from DGX `/api/relay/avatar` into [targetFile]. */
+    fun fetchGatewayAvatar(
+        context: Context,
+        channelCode: String,
+        chatJid: String,
+        displayName: String,
+        targetFile: File,
+    ): Boolean {
+        val config = RelayGateway.loadConfig(context) ?: return false
+        val cacheKey = "${channelCode.lowercase()}|${chatJid.lowercase()}|${displayName.trim().lowercase()}"
+        val now = System.currentTimeMillis()
+        gatewayMissAtMs[cacheKey]?.let { missedAt ->
+            if (now - missedAt < GATEWAY_AVATAR_MISS_TTL_MS) return false
+        }
+
+        val params = buildList {
+            if (channelCode.isNotBlank()) add("channel=${URLEncoder.encode(channelCode, "UTF-8")}")
+            if (chatJid.isNotBlank()) add("chat_jid=${URLEncoder.encode(chatJid, "UTF-8")}")
+            if (displayName.isNotBlank()) add("name=${URLEncoder.encode(displayName.trim(), "UTF-8")}")
+        }
+        if (params.isEmpty()) return false
+
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = RelayGateway.openGet(
+                url = "${config.baseUrl}/api/relay/avatar?${params.joinToString("&")}",
+                token = config.token,
+            )
+            if (conn.responseCode !in 200..299) {
+                gatewayMissAtMs[cacheKey] = now
+                return false
+            }
+            val bytes = conn.inputStream.use { it.readBytes() }
+            if (writeImageBytesAtomic(bytes, targetFile) != null) {
+                gatewayMissAtMs.remove(cacheKey)
+                true
+            } else {
+                gatewayMissAtMs[cacheKey] = now
+                false
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Resolves a conversation avatar directly from Android's `LauncherApps` conversation shortcuts,
+     * falling back to the DGX gateway `/api/relay/avatar` (especially for Telegram groups).
+     */
+    fun resolveShortcutOrGatewayAvatar(
+        context: Context,
+        channel: RelayChannel,
+        shortcutId: String,
+        externalKey: String,
+        displayName: String,
+        contactId: Long,
+    ): String? {
+        if (contactId <= 0L) return null
+        val appContext = context.applicationContext
+
+        if (shortcutId.isNotBlank()) {
+            val launcherApps = appContext.getSystemService(LauncherApps::class.java)
+            if (launcherApps != null && launcherApps.hasShortcutHostPermission()) {
+                val shortcuts = getShortcutsForPackage(launcherApps, channel.packageName)
+                val tgId = if (channel == RelayChannel.TELEGRAM) extractTelegramChatId(shortcutId) else null
+                val matched = shortcuts.firstOrNull { s ->
+                    s.id.equals(shortcutId, ignoreCase = true) ||
+                        (tgId != null && extractTelegramChatId(s.id) == tgId)
+                }
+                if (matched != null) {
+                    val drawable = runCatching {
+                        launcherApps.getShortcutIconDrawable(matched, DisplayMetrics.DENSITY_XXXHIGH)
+                    }.getOrNull()
+                    if (drawable != null) {
+                        saveDrawableAvatar(appContext, contactId, drawable)?.let { return it }
+                    }
+                }
+            }
+        }
+
+        val finalFile = File(avatarDir(appContext), "contact_$contactId.jpg")
+        val jidQuery = externalKey.ifBlank { shortcutId }
+        if (fetchGatewayAvatar(appContext, channel.code, jidQuery, displayName, finalFile)) {
+            RelayStore.updateContactAvatarPath(appContext, contactId, finalFile.absolutePath)
+            return finalFile.absolutePath
+        }
+        return null
+    }
+
+    /**
+     * Background backfill:
+     * 1. Refreshes Telegram contact/group avatars from DGX `/api/relay/avatar` once per session
+     *    (replacing any accidental sender avatar on groups like Project BomDia with the real group photo!).
+     * 2. Resolves any remaining missing avatars from Android `LauncherApps` shortcuts.
+     */
+    fun backfillShortcutAvatarsAsync(context: Context, forceGatewayRefresh: Boolean = false) {
         if (!backfillRunning.compareAndSet(false, true)) return
         val appContext = context.applicationContext
         scope.launch {
             try {
-                val launcherApps = appContext.getSystemService(LauncherApps::class.java) ?: return@launch
-                if (!launcherApps.hasShortcutHostPermission()) return@launch
+                if (forceGatewayRefresh) {
+                    gatewaySyncedContacts.clear()
+                    gatewayMissAtMs.clear()
+                }
+                val launcherApps = appContext.getSystemService(LauncherApps::class.java)
+                val canReadShortcuts = launcherApps != null && launcherApps.hasShortcutHostPermission()
 
                 val contacts = RelayStore.contacts.value
                 for (contact in contacts) {
-                    val hasValidFile = !contact.avatarPath.isNullOrBlank() && File(contact.avatarPath).isFile
-                    if (hasValidFile) continue
-
-                    val matchedPair = findShortcutForContact(launcherApps, contact) ?: continue
-                    val (identity, shortcut) = matchedPair
-
-                    // Backfill externalKey (e.g., tg:<id> or @lid) if identity lacked it
-                    if (identity.externalKey.isBlank() && shortcut.id.isNotBlank()) {
-                        val ext = when (identity.channel) {
-                            RelayChannel.TELEGRAM -> extractTelegramChatId(shortcut.id)?.let { "tg:$it" } ?: shortcut.id
-                            else -> shortcut.id
+                    // Step 1: Backfill missing externalKey from shortcuts if available
+                    val matchedShortcutPair = if (canReadShortcuts) {
+                        findShortcutForContact(launcherApps!!, contact)
+                    } else {
+                        null
+                    }
+                    if (matchedShortcutPair != null) {
+                        val (identity, shortcut) = matchedShortcutPair
+                        if (identity.externalKey.isBlank() && shortcut.id.isNotBlank()) {
+                            val ext = when (identity.channel) {
+                                RelayChannel.TELEGRAM -> extractTelegramChatId(shortcut.id)?.let { "tg:$it" } ?: shortcut.id
+                                else -> shortcut.id
+                            }
+                            RelayStore.updateIdentityExternalKey(appContext, identity.id, ext)
                         }
-                        RelayStore.updateIdentityExternalKey(appContext, identity.id, ext)
                     }
 
-                    val drawable = runCatching {
-                        launcherApps.getShortcutIconDrawable(shortcut, DisplayMetrics.DENSITY_XXXHIGH)
-                    }.getOrNull() ?: continue
-                    saveDrawableAvatar(appContext, contact.id, drawable)
+                    // Step 2: For Telegram contacts/groups, try authoritative DGX group/profile photo once per session
+                    val tgIdentity = contact.identities.firstOrNull { it.channel == RelayChannel.TELEGRAM }
+                    if (tgIdentity != null && gatewaySyncedContacts.add(contact.id)) {
+                        val jidQuery = tgIdentity.externalKey.ifBlank {
+                            matchedShortcutPair?.second?.id?.let { sid ->
+                                extractTelegramChatId(sid)?.let { "tg:$it" } ?: sid
+                            }.orEmpty()
+                        }
+                        val finalFile = File(avatarDir(appContext), "contact_${contact.id}.jpg")
+                        if (fetchGatewayAvatar(appContext, "TG", jidQuery, contact.displayName, finalFile)) {
+                            RelayStore.updateContactAvatarPath(appContext, contact.id, finalFile.absolutePath)
+                            continue
+                        }
+                    }
+
+                    // Step 3: If still missing an avatar file on disk, extract from LauncherApps shortcut
+                    val hasValidFile = !contact.avatarPath.isNullOrBlank() && File(contact.avatarPath).isFile
+                    if (!hasValidFile && matchedShortcutPair != null && launcherApps != null) {
+                        val drawable = runCatching {
+                            launcherApps.getShortcutIconDrawable(matchedShortcutPair.second, DisplayMetrics.DENSITY_XXXHIGH)
+                        }.getOrNull()
+                        if (drawable != null) {
+                            saveDrawableAvatar(appContext, contact.id, drawable)
+                        }
+                    }
                 }
             } catch (_: Throwable) {
             } finally {
@@ -209,7 +422,6 @@ object RelayAvatars {
                 null
             }
 
-            // 1. Exact shortcut ID or Telegram numeric ID match
             if (extKey.isNotBlank() || tgId != null) {
                 val byId = shortcuts.firstOrNull { s ->
                     (extKey.isNotBlank() && s.id.equals(extKey, ignoreCase = true)) ||
@@ -218,7 +430,6 @@ object RelayAvatars {
                 if (byId != null) return identity to byId
             }
 
-            // 2. Exact label match (Telegram/WA/Signal shortcuts carry exact contact or group title)
             val normRawTitle = identity.rawTitle.trim()
             val byLabel = shortcuts.firstOrNull { s ->
                 val shortL = s.shortLabel?.toString()?.trim().orEmpty()

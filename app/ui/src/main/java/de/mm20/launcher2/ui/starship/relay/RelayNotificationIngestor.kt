@@ -188,17 +188,49 @@ object RelayNotificationIngestor {
             }
         }
 
-        // Persist contact avatar from notification largeIcon / person icon, OR Android ShortcutInfo (Telegram!)
+        // Persist contact/group avatar properly:
+        // - For group chats, NEVER use a member's person.icon as the group avatar!
+        //   Save each member's person.icon under sender_<hash>.jpg, and resolve the group's own
+        //   photo from notif.largeIcon, ShortcutInfo, or DGX /api/relay/avatar.
+        val isGroupChat = messagingStyle?.isGroupConversation == true ||
+            extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE) != null ||
+            shortcutId.endsWith("@g.us", ignoreCase = true)
+
+        if (messagingStyle != null && messagingStyle.messages.isNotEmpty()) {
+            val seenSenders = HashSet<String>()
+            for (m in messagingStyle.messages) {
+                val pName = m.person?.name?.toString()?.trim().orEmpty()
+                val pIcon = m.person?.icon
+                if (pName.length >= 2 && pIcon != null && seenSenders.add(pName.lowercase())) {
+                    val appContext = context.applicationContext
+                    ioScope.launch {
+                        runCatching {
+                            pIcon.toIcon(appContext).loadDrawable(appContext)?.let { d ->
+                                RelayAvatars.saveSenderAvatar(appContext, pName, d)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (resolvedContactId > 0L) {
             val targetCid = resolvedContactId
             val appContext = context.applicationContext
-            val notifBmp = extractNotificationAvatarBitmap(context, notif, messagingStyle)
+            val notifBmp = extractNotificationAvatarBitmap(context, notif, messagingStyle, isGroupChat)
             ioScope.launch {
                 if (notifBmp != null) {
                     RelayAvatars.saveNotificationAvatar(appContext, targetCid, notifBmp)
                     if (!notifBmp.isRecycled) notifBmp.recycle()
-                } else if (shortcutId.isNotBlank()) {
-                    RelayAvatars.resolveShortcutAvatarById(appContext, sbn.packageName, shortcutId, targetCid)
+                } else {
+                    RelayAvatars.resolveShortcutOrGatewayAvatar(
+                        context = appContext,
+                        channel = channel,
+                        shortcutId = shortcutId,
+                        externalKey = externalKey,
+                        displayName = rawTitle,
+                        contactId = targetCid,
+                    )
                 }
             }
         }
@@ -309,9 +341,12 @@ object RelayNotificationIngestor {
         context: Context,
         notif: Notification,
         messagingStyle: NotificationCompat.MessagingStyle?,
+        isGroupChat: Boolean,
     ): Bitmap? {
         return try {
             notif.getLargeIcon()?.loadDrawable(context)?.let { RelayAvatars.drawableToBitmap(it) }?.let { return it }
+            // Only fall back to sender person.icon for 1-to-1 DMs — never overwrite a group's photo with a member's face.
+            if (isGroupChat) return null
             val personIcon = messagingStyle?.messages?.lastOrNull { it.person?.icon != null }?.person?.icon
             personIcon?.toIcon(context)?.loadDrawable(context)?.let { RelayAvatars.drawableToBitmap(it) }
         } catch (_: Throwable) {

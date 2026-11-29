@@ -38,6 +38,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,8 +56,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -76,6 +83,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private data class RelayPalette(
+    val isDark: Boolean,
     val bg: Color,
     val surface: Color,
     val surfaceHover: Color,
@@ -87,61 +95,66 @@ private data class RelayPalette(
     val blue: Color,
     val red: Color,
     val unreadMeBubble: Color,
-    val unreadMeBorder: Color,
     val unseenSenderBubble: Color,
-    val unseenSenderBorder: Color,
     val unseenSenderDot: Color,
+    val readIncomingBubble: Color,
     val outgoingBubble: Color,
     val outgoingBorder: Color,
 )
 
 private fun relayPalette(isDark: Boolean): RelayPalette = if (isDark) {
     RelayPalette(
-        bg = Color(0xFF141414),
-        surface = Color(0xFF181818),
-        surfaceHover = Color(0xFF1F1F22),
-        border = Color(0xFF262626),
-        divider = Color(0xFF212124),
+        isDark = true,
+        bg = Color(0xFF131315),
+        surface = Color(0xFF1A1A1D),
+        surfaceHover = Color(0xFF222226),
+        border = Color(0xFF29292E),
+        divider = Color(0xFF212125),
         fgStrong = Color(0xFFF4F4F5),
-        fgMuted = Color(0xFF8E8E93),
-        fgSubtle = Color(0xFF636366),
+        fgMuted = Color(0xFF94949B),
+        fgSubtle = Color(0xFF66666D),
         blue = Color(0xFF86AEE4),
         red = Color(0xFFE05D5D),
-        // Subtle blue for messages unread by Thomas
-        unreadMeBubble = Color(0xFF192638),
-        unreadMeBorder = Color(0xFF2B4366),
-        // Lighter gray for messages read locally, not yet marked read for the sender
-        unseenSenderBubble = Color(0xFF27272B),
-        unseenSenderBorder = Color(0xFF36363C),
+        // Soft slate blue (borderless) for messages unread by Thomas
+        unreadMeBubble = Color(0xFF192B44),
+        // Soft lighter gray (borderless) for messages read by Thomas, unseen by sender
+        unseenSenderBubble = Color(0xFF2C2C32),
         unseenSenderDot = Color(0xFFA1A1AA),
-        // Quiet monochrome for outgoing messages
-        outgoingBubble = Color(0xFF1E1E21),
-        outgoingBorder = Color(0xFF2C2C30),
+        // Calm dark surface for fully seen incoming messages
+        readIncomingBubble = Color(0xFF1C1C20),
+        // Distinct dark charcoal + crisp hairline border for Thomas's outgoing messages
+        outgoingBubble = Color(0xFF151518),
+        outgoingBorder = Color(0xFF33333A),
     )
 } else {
     RelayPalette(
+        isDark = false,
         bg = Color(0xFFF5F6F8),
         surface = Color(0xFFFFFFFF),
         surfaceHover = Color(0xFFECEEF2),
         border = Color(0xFFDCE0E6),
-        divider = Color(0xFFE5E8EE),
+        divider = Color(0xFFE6E9EF),
         fgStrong = Color(0xFF111318),
         fgMuted = Color(0xFF5A6070),
         fgSubtle = Color(0xFF8890A0),
         blue = Color(0xFF2D6FD1),
         red = Color(0xFFCC3B3B),
-        // Subtle blue for messages unread by Thomas
-        unreadMeBubble = Color(0xFFE4EEFC),
-        unreadMeBorder = Color(0xFFC1D8F7),
-        // Light gray for messages read locally, not yet marked read for the sender
-        unseenSenderBubble = Color(0xFFE5E7EC),
-        unseenSenderBorder = Color(0xFFD2D6DF),
-        unseenSenderDot = Color(0xFF98A0B0),
-        // Quiet monochrome for outgoing messages
-        outgoingBubble = Color(0xFFEEF0F4),
-        outgoingBorder = Color(0xFFDCDFE6),
+        // Soft sky blue (borderless) for messages unread by Thomas
+        unreadMeBubble = Color(0xFFE0ECFD),
+        // Soft light gray (borderless) for messages read by Thomas, unseen by sender
+        unseenSenderBubble = Color(0xFFE4E6EC),
+        unseenSenderDot = Color(0xFF949CAE),
+        // Clean white for fully seen incoming messages
+        readIncomingBubble = Color(0xFFFFFFFF),
+        // Distinct clean alabaster with hairline border for outgoing messages
+        outgoingBubble = Color(0xFFF0F1F5),
+        outgoingBorder = Color(0xFFD2D6E0),
     )
 }
+
+private val URL_REGEX = Regex("https?://[^\\s<>\"'\\)]+", RegexOption.IGNORE_CASE)
+private val TG_REACTION_REGEX = Regex("^(\\S+)\\s+to\\s+your\\s+\"(.+)\"$", RegexOption.DOT_MATCHES_ALL)
+private val WA_REACTION_REGEX = Regex("^Reacted\\s+(\\S+)\\s+to\\s+\"(.+)\"$", RegexOption.DOT_MATCHES_ALL)
 
 /**
  * Unified messaging inbox for WhatsApp, Signal, Telegram, and SMS.
@@ -209,7 +222,7 @@ private fun RelayInboxRoot(palette: RelayPalette) {
                     RelayTextSync.syncNowAsync(context)
                     RelaySmsSync.syncNowAsync(context)
                     RelayMediaClient.syncPendingAsync(context)
-                    RelayAvatars.backfillShortcutAvatarsAsync(context)
+                    RelayAvatars.backfillShortcutAvatarsAsync(context, forceGatewayRefresh = true)
                 },
             )
         } else {
@@ -223,6 +236,7 @@ private fun RelayInboxRoot(palette: RelayPalette) {
             }
             RelayThreadView(
                 contact = selectedContact,
+                allContacts = contacts,
                 messages = messages,
                 unreadOnEntryIds = unreadOnEntryIds,
                 palette = palette,
@@ -443,10 +457,10 @@ private fun RelayConversationList(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp)
-                .clip(RoundedCornerShape(11.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(palette.surface)
-                .border(1.dp, palette.border, RoundedCornerShape(11.dp))
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
+                .padding(horizontal = 13.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(modifier = Modifier.weight(1f)) {
@@ -686,7 +700,7 @@ private fun FilterPill(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(if (selected) palette.fgStrong else palette.surface)
-            .border(1.dp, if (selected) palette.fgStrong else palette.border, RoundedCornerShape(999.dp))
+            .border(0.75.dp, if (selected) palette.fgStrong else palette.border, RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 4.dp),
     )
@@ -695,6 +709,7 @@ private fun FilterPill(
 @Composable
 private fun RelayThreadView(
     contact: RelayContact,
+    allContacts: List<RelayContact>,
     messages: List<RelayMessage>,
     unreadOnEntryIds: Set<Long>,
     palette: RelayPalette,
@@ -707,6 +722,7 @@ private fun RelayThreadView(
     val listState = rememberLazyListState()
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
     var draft by remember { mutableStateOf("") }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var selectedIdentity by remember(contact.id) {
         mutableStateOf(
             contact.lastMessage?.let { lm ->
@@ -723,16 +739,26 @@ private fun RelayThreadView(
         distinctChannels.joinToString(" · ") { it.label }
     }
 
+    // Detect group thread (any incoming message whose sender differs from the thread display name, or @g.us identity)
+    val isGroupThread = remember(contact.id, contact.displayName, contact.identities, messages) {
+        contact.identities.any { it.externalKey.endsWith("@g.us", ignoreCase = true) } ||
+            messages.any { m ->
+                !m.isOutgoing &&
+                    m.sender.isNotBlank() &&
+                    !m.sender.equals(contact.displayName, ignoreCase = true)
+            }
+    }
+
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) listState.scrollToItem(messages.size - 1)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Minimal, refined Thread Header
+        // Minimal Thread Header — Mark read pill + clean overflow menu so title breathes
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -745,17 +771,17 @@ private fun RelayThreadView(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onBack)
-                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(2.dp))
                 RelayContactAvatar(
                     contact = contact,
-                    size = 34.dp,
-                    fontSize = 13.5.sp,
+                    size = 36.dp,
+                    fontSize = 14.sp,
                     palette = palette,
                 )
                 Spacer(modifier = Modifier.width(10.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = contact.displayName,
                         fontFamily = OrbBodyFontFamily,
@@ -777,7 +803,7 @@ private fun RelayThreadView(
                 }
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (contact.hasUnacknowledgedRemote) {
@@ -790,33 +816,57 @@ private fun RelayThreadView(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(palette.surface)
-                            .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+                            .border(0.75.dp, palette.border, RoundedCornerShape(999.dp))
                             .clickable(onClick = onMarkSeenRemote)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                 }
-                Text(
-                    text = "Link",
-                    fontFamily = OrbBodyFontFamily,
-                    fontSize = 11.5.sp,
-                    color = palette.fgMuted,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(palette.surface)
-                        .border(1.dp, palette.border, RoundedCornerShape(999.dp))
-                        .clickable(onClick = onRequestMerge)
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                )
-                Text(
-                    text = "×",
-                    fontFamily = OrbBodyFontFamily,
-                    fontSize = 14.sp,
-                    color = palette.fgSubtle,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable(onClick = onRequestDelete)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
+                Box {
+                    Text(
+                        text = "⋯",
+                        fontFamily = OrbBodyFontFamily,
+                        fontSize = 18.sp,
+                        color = palette.fgMuted,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showOverflowMenu = true }
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                    DropdownMenu(
+                        expanded = showOverflowMenu,
+                        onDismissRequest = { showOverflowMenu = false },
+                        containerColor = palette.surface,
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Link contact",
+                                    fontFamily = OrbBodyFontFamily,
+                                    fontSize = 14.sp,
+                                    color = palette.fgStrong,
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onRequestMerge()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Remove thread",
+                                    fontFamily = OrbBodyFontFamily,
+                                    fontSize = 14.sp,
+                                    color = palette.red,
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onRequestDelete()
+                            },
+                        )
+                    }
+                }
             }
         }
 
@@ -829,7 +879,7 @@ private fun RelayThreadView(
                 .weight(1f)
                 .padding(horizontal = 14.dp),
         ) {
-            item(key = "top_pad") { Spacer(modifier = Modifier.height(10.dp)) }
+            item(key = "top_pad") { Spacer(modifier = Modifier.height(12.dp)) }
 
             itemsIndexed(messages, key = { _, m -> m.id }) { idx, m ->
                 val prev = if (idx > 0) messages[idx - 1] else null
@@ -838,9 +888,17 @@ private fun RelayThreadView(
                 val showDateDivider = prev == null || !isSameDay(prev.timestamp, m.timestamp)
                 val showChannelSwitch = isMultiChannel && prev != null && prev.channel != m.channel
 
+                val reactionParsed = remember(m.id, m.body, m.kind) {
+                    if (m.kind == RelayAttachments.Kind.TEXT && !m.isOutgoing) parseReaction(m.body) else null
+                }
+                val prevIsReaction = prev != null && !prev.isOutgoing && prev.kind == RelayAttachments.Kind.TEXT && parseReaction(prev.body) != null
+                val nextIsReaction = next != null && !next.isOutgoing && next.kind == RelayAttachments.Kind.TEXT && parseReaction(next.body) != null
+
                 val groupedWithPrev = prev != null &&
                     !showDateDivider &&
                     !showChannelSwitch &&
+                    reactionParsed == null &&
+                    !prevIsReaction &&
                     prev.isOutgoing == m.isOutgoing &&
                     prev.sender.equals(m.sender, ignoreCase = true) &&
                     (m.timestamp - prev.timestamp) in 0L..180_000L
@@ -848,6 +906,8 @@ private fun RelayThreadView(
                 val groupedWithNext = next != null &&
                     isSameDay(m.timestamp, next.timestamp) &&
                     (!isMultiChannel || m.channel == next.channel) &&
+                    reactionParsed == null &&
+                    !nextIsReaction &&
                     next.isOutgoing == m.isOutgoing &&
                     next.sender.equals(m.sender, ignoreCase = true) &&
                     (next.timestamp - m.timestamp) in 0L..180_000L
@@ -856,7 +916,7 @@ private fun RelayThreadView(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = if (idx == 0) 2.dp else 12.dp, bottom = 8.dp),
+                            .padding(top = if (idx == 0) 2.dp else 18.dp, bottom = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -872,7 +932,7 @@ private fun RelayThreadView(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 6.dp),
+                            .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -886,51 +946,106 @@ private fun RelayThreadView(
 
                 val topSpacing = when {
                     showDateDivider || showChannelSwitch -> 0.dp
-                    groupedWithPrev -> 2.dp
-                    else -> 8.dp
+                    reactionParsed != null -> 6.dp
+                    groupedWithPrev -> 4.dp
+                    else -> 14.dp
                 }
 
-                // Determine subtle bubble fill & border by read state:
-                // - Blue tint: unread by Thomas
-                // - Light gray: read by Thomas, NOT yet marked read for sender
-                // - Neutral surface: read & seen by sender
-                // - Quiet monochrome: outgoing
                 val isUnreadByMe = !m.isOutgoing && (!m.isReadLocally || m.id in unreadOnEntryIds)
                 val isUnseenBySender = !m.isOutgoing && !isUnreadByMe && !m.isReadReceiptSent
+                val timeStr = timeFmt.format(Date(m.timestamp))
+
+                // Compact muted pill for reaction notifications ("❤️ to your ...", "Reacted ❤️ to ...")
+                if (reactionParsed != null) {
+                    val (emoji, targetSnippet) = reactionParsed
+                    val senderPrefix = if (isGroupThread && m.sender.isNotBlank()) "${m.sender} " else ""
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = topSpacing, start = if (isGroupThread) 34.dp else 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = 280.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.surface)
+                                .border(0.5.dp, palette.border, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = "$senderPrefix$emoji “$targetSnippet”",
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 11.5.sp,
+                                color = palette.fgMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Text(
+                                text = timeStr,
+                                fontFamily = OrbMonoFontFamily,
+                                fontSize = 9.sp,
+                                color = palette.fgSubtle,
+                            )
+                        }
+                    }
+                    return@itemsIndexed
+                }
 
                 val bubbleBg = when {
                     m.isOutgoing -> palette.outgoingBubble
                     isUnreadByMe -> palette.unreadMeBubble
                     isUnseenBySender -> palette.unseenSenderBubble
-                    else -> palette.surface
+                    else -> palette.readIncomingBubble
                 }
-                val bubbleBorder = when {
+                val bubbleBorder: Color? = when {
                     m.isOutgoing -> palette.outgoingBorder
-                    isUnreadByMe -> palette.unreadMeBorder
-                    isUnseenBySender -> palette.unseenSenderBorder
-                    else -> palette.border
+                    !palette.isDark && !isUnreadByMe && !isUnseenBySender -> palette.border
+                    else -> null
                 }
 
                 val bubbleShape = if (m.isOutgoing) {
                     RoundedCornerShape(
-                        topStart = 16.dp,
-                        topEnd = if (groupedWithPrev) 6.dp else 16.dp,
-                        bottomStart = 16.dp,
-                        bottomEnd = if (groupedWithNext) 6.dp else 4.dp,
+                        topStart = 18.dp,
+                        topEnd = if (groupedWithPrev) 6.dp else 18.dp,
+                        bottomStart = 18.dp,
+                        bottomEnd = if (groupedWithNext) 6.dp else 5.dp,
                     )
                 } else {
                     RoundedCornerShape(
-                        topStart = if (groupedWithPrev) 6.dp else 16.dp,
-                        topEnd = 16.dp,
-                        bottomStart = if (groupedWithNext) 6.dp else 4.dp,
-                        bottomEnd = 16.dp,
+                        topStart = if (groupedWithPrev) 6.dp else 18.dp,
+                        topEnd = 18.dp,
+                        bottomStart = if (groupedWithNext) 6.dp else 5.dp,
+                        bottomEnd = 18.dp,
                     )
                 }
 
-                val showSenderName = !m.isOutgoing &&
+                val showSenderName = isGroupThread &&
+                    !m.isOutgoing &&
                     !groupedWithPrev &&
                     m.sender.isNotBlank() &&
                     !m.sender.equals(contact.displayName, ignoreCase = true)
+
+                val showMemberAvatar = isGroupThread && !m.isOutgoing && !groupedWithNext
+
+                val bubbleMaxWidth = if (isGroupThread && !m.isOutgoing) 268.dp else 296.dp
+                val isShortSingleLineText = m.kind == RelayAttachments.Kind.TEXT &&
+                    m.state == RelayAttachments.State.FINAL &&
+                    !m.body.contains('\n') &&
+                    m.body.length <= 24 &&
+                    !URL_REGEX.containsMatchIn(m.body)
+
+                val bubbleModifier = Modifier
+                    .widthIn(max = bubbleMaxWidth)
+                    .clip(bubbleShape)
+                    .background(bubbleBg)
+                    .let { base ->
+                        if (bubbleBorder != null) base.border(0.75.dp, bubbleBorder, bubbleShape) else base
+                    }
+                    .padding(horizontal = 13.dp, vertical = 8.dp)
 
                 Column(
                     modifier = Modifier
@@ -942,63 +1057,82 @@ private fun RelayThreadView(
                         Text(
                             text = m.sender,
                             fontFamily = OrbBodyFontFamily,
-                            fontSize = 11.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.fgMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
+                            modifier = Modifier.padding(start = 38.dp, bottom = 3.dp),
                         )
                     }
-                    Column(
-                        modifier = Modifier
-                            .widthIn(max = 296.dp)
-                            .clip(bubbleShape)
-                            .background(bubbleBg)
-                            .border(0.75.dp, bubbleBorder, bubbleShape)
-                            .padding(horizontal = 11.dp, vertical = 7.dp),
+
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = if (m.isOutgoing) Arrangement.End else Arrangement.Start,
                     ) {
-                        RelayMessageBubbleContent(message = m, palette = palette)
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Row(
-                            modifier = Modifier.align(Alignment.End),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            if (isUnreadByMe) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(4.5.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.blue),
+                        if (isGroupThread && !m.isOutgoing) {
+                            Box(
+                                modifier = Modifier.width(34.dp),
+                                contentAlignment = Alignment.BottomStart,
+                            ) {
+                                if (showMemberAvatar) {
+                                    RelaySenderAvatar(
+                                        senderName = m.sender,
+                                        channel = m.channel,
+                                        allContacts = allContacts,
+                                        size = 26.dp,
+                                        palette = palette,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isShortSingleLineText) {
+                            Row(
+                                modifier = bubbleModifier,
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                Text(
+                                    text = m.body,
+                                    fontFamily = OrbBodyFontFamily,
+                                    color = palette.fgStrong,
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 20.sp,
                                 )
-                            } else if (isUnseenBySender) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(4.5.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.unseenSenderDot),
+                                MessageTimestampMeta(
+                                    timeStr = timeStr,
+                                    isUnreadByMe = isUnreadByMe,
+                                    isUnseenBySender = isUnseenBySender,
+                                    palette = palette,
+                                    modifier = Modifier.padding(bottom = 1.dp),
                                 )
                             }
-                            Text(
-                                text = timeFmt.format(Date(m.timestamp)),
-                                fontFamily = OrbMonoFontFamily,
-                                fontSize = 9.5.sp,
-                                color = palette.fgSubtle,
-                            )
+                        } else {
+                            Column(modifier = bubbleModifier) {
+                                RelayMessageBubbleContent(message = m, palette = palette)
+                                Spacer(modifier = Modifier.height(3.dp))
+                                MessageTimestampMeta(
+                                    timeStr = timeStr,
+                                    isUnreadByMe = isUnreadByMe,
+                                    isUnseenBySender = isUnseenBySender,
+                                    palette = palette,
+                                    modifier = Modifier.align(Alignment.End),
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            item(key = "bottom_pad") { Spacer(modifier = Modifier.height(10.dp)) }
+            item(key = "bottom_pad") { Spacer(modifier = Modifier.height(14.dp)) }
         }
 
-        // Composer
+        // Sleek Pill Composer
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (contact.identities.size > 1) {
@@ -1014,7 +1148,7 @@ private fun RelayThreadView(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(if (active) palette.fgStrong else palette.surface)
-                                .border(1.dp, if (active) palette.fgStrong else palette.border, RoundedCornerShape(999.dp))
+                                .border(0.75.dp, if (active) palette.fgStrong else palette.border, RoundedCornerShape(999.dp))
                                 .clickable { selectedIdentity = id }
                                 .padding(horizontal = 10.dp, vertical = 3.dp),
                         )
@@ -1024,10 +1158,10 @@ private fun RelayThreadView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(22.dp))
                     .background(palette.surface)
-                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                    .border(0.75.dp, palette.border, RoundedCornerShape(22.dp))
+                    .padding(start = 16.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(modifier = Modifier.weight(1f)) {
@@ -1046,7 +1180,9 @@ private fun RelayThreadView(
                             fontFamily = OrbBodyFontFamily,
                             color = palette.fgStrong,
                             fontSize = 14.sp,
+                            lineHeight = 19.sp,
                         ),
+                        maxLines = 4,
                         cursorBrush = SolidColor(palette.fgStrong),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1059,17 +1195,54 @@ private fun RelayThreadView(
                     fontWeight = FontWeight.SemiBold,
                     color = if (draft.isNotBlank()) palette.fgStrong else palette.fgSubtle,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(999.dp))
                         .clickable(enabled = draft.isNotBlank() && selectedIdentity != null) {
                             val target = selectedIdentity ?: return@clickable
                             if (onSend(target, draft)) {
                                 draft = ""
                             }
                         }
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun MessageTimestampMeta(
+    timeStr: String,
+    isUnreadByMe: Boolean,
+    isUnseenBySender: Boolean,
+    palette: RelayPalette,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (isUnreadByMe) {
+            Box(
+                modifier = Modifier
+                    .size(4.5.dp)
+                    .clip(CircleShape)
+                    .background(palette.blue),
+            )
+        } else if (isUnseenBySender) {
+            Box(
+                modifier = Modifier
+                    .size(4.5.dp)
+                    .clip(CircleShape)
+                    .background(palette.unseenSenderDot),
+            )
+        }
+        Text(
+            text = timeStr,
+            fontFamily = OrbMonoFontFamily,
+            fontSize = 9.5.sp,
+            color = palette.fgSubtle,
+        )
     }
 }
 
@@ -1102,9 +1275,8 @@ private fun RelayMessageBubbleContent(
                 modifier = Modifier
                     .width(224.dp)
                     .heightIn(min = 132.dp, max = 224.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(palette.surfaceHover)
-                    .border(0.5.dp, palette.border, RoundedCornerShape(10.dp))
                     .clickable {
                         context.startActivity(
                             Intent(context, SecureImageActivity::class.java)
@@ -1138,14 +1310,8 @@ private fun RelayMessageBubbleContent(
             }
             val cleanedCaption = cleanImageCaption(message.body)
             if (cleanedCaption.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(5.dp))
-                Text(
-                    text = cleanedCaption,
-                    fontFamily = OrbBodyFontFamily,
-                    color = palette.fgStrong,
-                    fontSize = 14.5.sp,
-                    lineHeight = 20.sp,
-                )
+                Spacer(modifier = Modifier.height(6.dp))
+                LinkifiedMessageText(text = cleanedCaption, palette = palette)
             }
         }
 
@@ -1182,15 +1348,68 @@ private fun RelayMessageBubbleContent(
         }
 
         else -> {
-            Text(
-                text = message.body,
-                fontFamily = OrbBodyFontFamily,
-                color = palette.fgStrong,
-                fontSize = 14.5.sp,
-                lineHeight = 20.sp,
-            )
+            LinkifiedMessageText(text = message.body, palette = palette)
         }
     }
+}
+
+@Composable
+private fun LinkifiedMessageText(
+    text: String,
+    palette: RelayPalette,
+) {
+    val linkColor = palette.blue
+    val annotated = remember(text, linkColor) {
+        val matches = URL_REGEX.findAll(text).toList()
+        if (matches.isEmpty()) {
+            null
+        } else {
+            buildAnnotatedString {
+                append(text)
+                for (m in matches) {
+                    addLink(
+                        LinkAnnotation.Url(
+                            url = m.value,
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = linkColor,
+                                    textDecoration = TextDecoration.Underline,
+                                ),
+                            ),
+                        ),
+                        start = m.range.first,
+                        end = m.range.last + 1,
+                    )
+                }
+            }
+        }
+    }
+    if (annotated != null) {
+        Text(
+            text = annotated,
+            fontFamily = OrbBodyFontFamily,
+            color = palette.fgStrong,
+            fontSize = 14.5.sp,
+            lineHeight = 20.5.sp,
+        )
+    } else {
+        Text(
+            text = text,
+            fontFamily = OrbBodyFontFamily,
+            color = palette.fgStrong,
+            fontSize = 14.5.sp,
+            lineHeight = 20.5.sp,
+        )
+    }
+}
+
+private fun parseReaction(raw: String): Pair<String, String>? {
+    val trimmed = raw.trim()
+    val match = TG_REACTION_REGEX.matchEntire(trimmed) ?: WA_REACTION_REGEX.matchEntire(trimmed) ?: return null
+    val emoji = match.groupValues[1].trim()
+    val snippet = match.groupValues[2].trim().replace('\n', ' ')
+    val clipped = if (snippet.length > 42) snippet.take(41) + "…" else snippet
+    return emoji to clipped
 }
 
 private fun cleanImageCaption(raw: String): String {
@@ -1235,12 +1454,13 @@ private fun RelayContactAvatar(
     palette: RelayPalette,
 ) {
     val context = LocalContext.current
-    val localAvatarFile = remember(contact.avatarPath) {
+    val localAvatarFile = remember(contact.avatarPath, contact.id) {
         contact.avatarPath
             ?.takeIf { it.isNotBlank() }
             ?.let { File(it) }
             ?.takeIf { it.isFile && it.length() > 0L }
     }
+    val fileMtime = localAvatarFile?.lastModified() ?: 0L
     var photoUri by remember(contact.id, contact.identities, localAvatarFile) {
         mutableStateOf<Uri?>(
             if (localAvatarFile != null) null else RelayAvatars.peekCachedForContact(contact),
@@ -1253,7 +1473,17 @@ private fun RelayContactAvatar(
             }
         }
     }
-    val imageModel: Any? = localAvatarFile ?: photoUri
+    val imageModel: Any? = remember(localAvatarFile, fileMtime, photoUri) {
+        if (localAvatarFile != null) {
+            ImageRequest.Builder(context)
+                .data(localAvatarFile)
+                .memoryCacheKey("${localAvatarFile.absolutePath}:$fileMtime")
+                .diskCachePolicy(CachePolicy.DISABLED)
+                .build()
+        } else {
+            photoUri
+        }
+    }
     var loadFailed by remember(imageModel) { mutableStateOf(false) }
 
     Box(
@@ -1261,7 +1491,7 @@ private fun RelayContactAvatar(
             .size(size)
             .clip(CircleShape)
             .background(palette.surfaceHover)
-            .border(0.75.dp, palette.border, CircleShape),
+            .border(0.5.dp, palette.border, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -1274,6 +1504,56 @@ private fun RelayContactAvatar(
         if (imageModel != null && !loadFailed) {
             AsyncImage(
                 model = imageModel,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onError = { loadFailed = true },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RelaySenderAvatar(
+    senderName: String,
+    channel: RelayChannel,
+    allContacts: List<RelayContact>,
+    size: Dp,
+    palette: RelayPalette,
+) {
+    val context = LocalContext.current
+    var resolvedModel by remember(senderName, allContacts) {
+        mutableStateOf<Any?>(RelayAvatars.peekSenderAvatarFile(context, senderName, allContacts))
+    }
+    LaunchedEffect(senderName, channel) {
+        if (resolvedModel == null) {
+            resolvedModel = withContext(Dispatchers.IO) {
+                RelayAvatars.resolveSenderAvatar(context, senderName, channel, allContacts)
+            }
+        }
+    }
+    var loadFailed by remember(resolvedModel) { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(palette.surfaceHover)
+            .border(0.5.dp, palette.border, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = senderName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+            fontFamily = OrbBodyFontFamily,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.fgMuted,
+        )
+        if (resolvedModel != null && !loadFailed) {
+            AsyncImage(
+                model = resolvedModel,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 onError = { loadFailed = true },
