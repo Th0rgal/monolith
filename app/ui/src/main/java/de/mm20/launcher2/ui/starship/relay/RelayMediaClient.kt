@@ -92,7 +92,7 @@ object RelayMediaClient {
 
     /**
      * Matches a placeholder row against available gateway items by:
-     * 1. Exact JID / LID match against `chat_jid` or `sender_jid`, OR
+     * 1. Exact JID / LID / Telegram chat ID match against `chat_jid` or `sender_jid`, OR
      * 2. Trailing 8 digits match against `chat_jid` or `sender_jid`,
      * within 7-day max age and ±60 s timestamp window.
      */
@@ -105,8 +105,9 @@ object RelayMediaClient {
         val trimmedKey = chatOrSender.trim()
         if (trimmedKey.isEmpty() || looksLikeBase64Hash(trimmedKey)) return null
         val localDigits = extractUserDigits(trimmedKey)
-        val hasExactJid = trimmedKey.contains('@')
-        if (!hasExactJid && localDigits.length < RELAY_MIN_MATCH_DIGITS) return null
+        val hasExactJid = trimmedKey.contains('@') || trimmedKey.startsWith("tg:", ignoreCase = true)
+        val localTgId = extractTelegramChatId(trimmedKey)
+        if (!hasExactJid && localTgId == null && localDigits.length < RELAY_MIN_MATCH_DIGITS) return null
 
         val rowTsMs = normalizeToEpochMs(tsUnix)
         val nowMs = normalizeToEpochMs(now())
@@ -127,12 +128,16 @@ object RelayMediaClient {
                 trimmedKey.equals(item.chatJid, ignoreCase = true) ||
                     trimmedKey.equals(item.senderJid, ignoreCase = true)
                 )
+            val tgMatch = localTgId != null && (
+                extractTelegramChatId(item.chatJid) == localTgId ||
+                    extractTelegramChatId(item.senderJid) == localTgId
+                )
             val chatDigits = extractUserDigits(item.chatJid)
             val senderDigits = extractUserDigits(item.senderJid)
             val digitsOk = localDigits.length >= RELAY_MIN_MATCH_DIGITS && (
                 digitsMatch(localDigits, chatDigits) || digitsMatch(localDigits, senderDigits)
                 )
-            if (!exactMatch && !digitsOk) continue
+            if (!exactMatch && !tgMatch && !digitsOk) continue
 
             if (diffMs < bestDiffMs || (diffMs == bestDiffMs && bestItem != null && item.msgId < bestItem.msgId)) {
                 bestDiffMs = diffMs

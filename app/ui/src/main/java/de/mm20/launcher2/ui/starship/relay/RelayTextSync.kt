@@ -163,6 +163,7 @@ object RelayTextSync {
             }
             if (insertedAny) {
                 RelayStore.notifyMessagesChanged()
+                RelayMediaClient.syncPendingAsync(context)
             }
 
             val nextSince = computeNextSince(currentSince, messages)

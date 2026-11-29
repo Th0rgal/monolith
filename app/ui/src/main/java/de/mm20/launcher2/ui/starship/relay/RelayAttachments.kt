@@ -1,10 +1,11 @@
 package de.mm20.launcher2.ui.starship.relay
 
 /**
- * Classifies incoming notification text into structured attachment metadata (`kind`, `ephemeral`, `state`).
+ * Classifies incoming and outgoing notification text into structured attachment metadata
+ * (`kind`, `ephemeral`, `state`).
  *
  * Recognizes EN/FR WhatsApp media placeholder phrases, view-once markers (`①` and wording),
- * and attached notification images. Everything else classifies as plain text.
+ * Telegram/Signal photo prefixes (`🖼`, `📷`), and attached notification images.
  */
 object RelayAttachments {
 
@@ -70,8 +71,9 @@ object RelayAttachments {
         RegexOption.IGNORE_CASE,
     )
     private val MEDIA_EMOJI_PREFIX = Regex("^(?:📷|🎥|📹|🎬|🎤|🎙️?|🎵|🔊|📄|📎|💟|🖼️?)\\s*")
+    private val PHOTO_EMOJI_PREFIX = Regex("^(?:📷|🖼️?)\\s*")
 
-    // Full-sentence WhatsApp placeholder patterns (EN + FR)
+    // Full-sentence media placeholder patterns (EN + FR)
     private val SENT_PLACEHOLDER_RULES: List<PatternRule> = listOf(
         PatternRule(
             kind = Kind.IMAGE,
@@ -171,13 +173,6 @@ object RelayAttachments {
         hasNotificationImage: Boolean = false,
     ): Attachment {
         val trimmed = text?.trim().orEmpty()
-        if (channel != RelayChannel.WHATSAPP || trimmed.isEmpty()) {
-            return if (hasNotificationImage) {
-                Attachment(Kind.IMAGE, Ephemeral.NONE, State.AVAILABLE)
-            } else {
-                PLAIN_TEXT
-            }
-        }
 
         val hasViewOnceGlyph = VIEW_ONCE_GLYPH_PREFIX.containsMatchIn(trimmed)
         val withoutGlyph = if (hasViewOnceGlyph) {
@@ -185,14 +180,6 @@ object RelayAttachments {
         } else {
             trimmed
         }
-
-        val hasMediaEmoji = MEDIA_EMOJI_PREFIX.containsMatchIn(withoutGlyph)
-        val core = if (hasMediaEmoji) {
-            MEDIA_EMOJI_PREFIX.replaceFirst(withoutGlyph, "").trimStart()
-        } else {
-            withoutGlyph
-        }
-
         val hasViewOnceWording = VIEW_ONCE_WORDING.containsMatchIn(withoutGlyph)
         val ephemeral = if (hasViewOnceGlyph || hasViewOnceWording) {
             Ephemeral.VIEW_ONCE
@@ -202,6 +189,29 @@ object RelayAttachments {
 
         if (hasNotificationImage) {
             return Attachment(Kind.IMAGE, ephemeral, State.AVAILABLE)
+        }
+        if (trimmed.isEmpty()) return PLAIN_TEXT
+
+        // Telegram prefixes photo notifications/captions with 🖼 or 📷 (e.g., "🖼 Photo", "🖼 Wintermute")
+        if (channel == RelayChannel.TELEGRAM) {
+            if (PHOTO_EMOJI_PREFIX.containsMatchIn(withoutGlyph)) {
+                return Attachment(Kind.IMAGE, ephemeral, State.PLACEHOLDER)
+            }
+            if (SENT_PLACEHOLDER_RULES.any { it.kind == Kind.IMAGE && it.regex.matches(withoutGlyph) }) {
+                return Attachment(Kind.IMAGE, ephemeral, State.PLACEHOLDER)
+            }
+            return PLAIN_TEXT
+        }
+
+        if (channel != RelayChannel.WHATSAPP) {
+            return PLAIN_TEXT
+        }
+
+        val hasMediaEmoji = MEDIA_EMOJI_PREFIX.containsMatchIn(withoutGlyph)
+        val core = if (hasMediaEmoji) {
+            MEDIA_EMOJI_PREFIX.replaceFirst(withoutGlyph, "").trimStart()
+        } else {
+            withoutGlyph
         }
 
         val matchedSent = SENT_PLACEHOLDER_RULES.firstOrNull { it.regex.matches(core) }

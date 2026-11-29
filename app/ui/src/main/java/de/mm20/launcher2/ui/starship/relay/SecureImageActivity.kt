@@ -106,7 +106,7 @@ class SecureImageActivity : ComponentActivity() {
         if (!archiveMsgId.isNullOrBlank()) {
             RelayMediaClient.purgeRemoteAsync(this, archiveMsgId)
         }
-        Toast.makeText(this, "Copie locale supprimée", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Local copy removed", Toast.LENGTH_SHORT).show()
         finish()
     }
 
@@ -148,7 +148,7 @@ private fun SecureImageViewer(
         ) {
             AsyncImage(
                 model = imageRequest,
-                contentDescription = "pièce jointe",
+                contentDescription = "Attachment",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
@@ -184,7 +184,7 @@ private fun SecureImageViewer(
                     )
                 }
                 Text(
-                    text = "pièce jointe",
+                    text = "Attachment",
                     fontFamily = OrbBodyFontFamily,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
@@ -193,12 +193,12 @@ private fun SecureImageViewer(
             }
 
             Text(
-                text = "PURGER",
+                text = "Purge",
                 fontFamily = OrbMonoFontFamily,
                 fontSize = 10.5.sp,
-                letterSpacing = 0.8.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color(0xFFF87171),
+                letterSpacing = 0.6.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color(0xFFE05D5D),
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(Color(0xFF181818).copy(alpha = 0.9f))

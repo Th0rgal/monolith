@@ -146,8 +146,11 @@ object RelayStore {
         phoneOrHandle: String = "",
         externalKey: String = "",
         hasNotificationImage: Boolean = false,
+        mediaPath: String? = null,
+        mediaSha256: String? = null,
     ): Long {
-        if (body.isBlank() && !hasNotificationImage) return -1L
+        val hasLocalImage = !mediaPath.isNullOrBlank()
+        if (body.isBlank() && !hasNotificationImage && !hasLocalImage) return -1L
         val database = db(context)
         val contactId = findOrCreateContactForIdentity(
             database = database,
@@ -158,18 +161,34 @@ object RelayStore {
             externalKey = externalKey,
         )
 
-        // Deduplicate incoming messages within 3 s
-        val isDup = database.rawQuery(
-            "SELECT id FROM messages WHERE contact_id=? AND channel=? AND is_outgoing=0 " +
+        // Deduplicate incoming messages within 3 s — but if the existing row lacked a local media image
+        // and the updated notification now provides one, attach it to the existing row.
+        val existingRow = database.rawQuery(
+            "SELECT id, media_path FROM messages WHERE contact_id=? AND channel=? AND is_outgoing=0 " +
                 "AND body=? AND ABS(timestamp - ?) < 3000 LIMIT 1",
             arrayOf(contactId.toString(), channel.code, body, timestamp.toString()),
-        ).use { it.moveToFirst() }
-        if (isDup) return contactId
+        ).use { c ->
+            if (c.moveToFirst()) c.getLong(0) to c.getString(1) else null
+        }
+        if (existingRow != null) {
+            val (existingId, existingMediaPath) = existingRow
+            if (hasLocalImage && existingMediaPath.isNullOrBlank()) {
+                val updateCv = ContentValues().apply {
+                    put("kind", RelayAttachments.Kind.IMAGE.dbValue)
+                    put("state", RelayAttachments.State.AVAILABLE.dbValue)
+                    put("media_path", mediaPath)
+                    if (!mediaSha256.isNullOrBlank()) put("media_sha256", mediaSha256)
+                }
+                database.update("messages", updateCv, "id=?", arrayOf(existingId.toString()))
+                notifyMessagesChanged()
+            }
+            return contactId
+        }
 
         val attachment = RelayAttachments.classify(
             channel = channel,
             text = body,
-            hasNotificationImage = hasNotificationImage,
+            hasNotificationImage = hasNotificationImage || hasLocalImage,
         )
 
         val cv = ContentValues().apply {
@@ -185,8 +204,8 @@ object RelayStore {
             put("kind", attachment.kind.dbValue)
             put("ephemeral", attachment.ephemeral.dbValue)
             put("state", attachment.state.dbValue)
-            putNull("media_sha256")
-            putNull("media_path")
+            if (!mediaSha256.isNullOrBlank()) put("media_sha256", mediaSha256) else putNull("media_sha256")
+            if (hasLocalImage) put("media_path", mediaPath) else putNull("media_path")
             putNull("media_msg_id")
         }
         database.insert("messages", null, cv)
@@ -481,6 +500,7 @@ object RelayStore {
             ).use { it.moveToFirst() }
 
             if (!isDup) {
+                val attachment = RelayAttachments.classify(channel, cleanBody)
                 val cv = ContentValues().apply {
                     put("contact_id", contactId)
                     put("channel", channel.code)
@@ -491,9 +511,9 @@ object RelayStore {
                     put("is_outgoing", 1)
                     put("is_read_locally", 1)
                     put("is_read_receipt_sent", 1)
-                    put("kind", RelayAttachments.Kind.TEXT.dbValue)
-                    put("ephemeral", RelayAttachments.Ephemeral.NONE.dbValue)
-                    put("state", RelayAttachments.State.FINAL.dbValue)
+                    put("kind", attachment.kind.dbValue)
+                    put("ephemeral", attachment.ephemeral.dbValue)
+                    put("state", attachment.state.dbValue)
                     putNull("media_sha256")
                     putNull("media_path")
                     putNull("media_msg_id")
@@ -595,6 +615,25 @@ object RelayStore {
         }
         notifyMessagesChanged()
         return toRemove.size
+    }
+
+    fun updateIdentityExternalKey(context: Context, identityId: Long, externalKey: String) {
+        if (identityId <= 0L || externalKey.isBlank()) return
+        val database = db(context)
+        val cv = ContentValues().apply { put("external_key", externalKey) }
+        database.update("identities", cv, "id=? AND (external_key IS NULL OR external_key='')", arrayOf(identityId.toString()))
+    }
+
+    fun getUnreadLocalMessageIds(context: Context, contactId: Long): Set<Long> {
+        val database = db(context)
+        val out = HashSet<Long>()
+        database.rawQuery(
+            "SELECT id FROM messages WHERE contact_id=? AND is_outgoing=0 AND is_read_locally=0",
+            arrayOf(contactId.toString()),
+        ).use { c ->
+            while (c.moveToNext()) out.add(c.getLong(0))
+        }
+        return out
     }
 
     fun markReadLocally(context: Context, contactId: Long) {
