@@ -287,8 +287,8 @@ fun PalomaBottomOverlayCard(
 
             val codeBg = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f)
             val bodyTextStyle = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = 15.5.sp,
-                lineHeight = 23.sp,
+                fontSize = 17.5.sp,
+                lineHeight = 25.sp,
             )
             val userVoiceColor = meta.copy(alpha = 0.78f)
             val trimmedReply = ui.streamingReply.trim()

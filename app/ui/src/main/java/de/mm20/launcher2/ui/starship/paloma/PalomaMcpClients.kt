@@ -396,8 +396,10 @@ object PalomaMcpClients {
                     runRoot("input -d $d swipe $x1 $y1 $x2 $y2 280")
                 }
                 Thread.sleep(400L)
-                val afterTree = phoneGetRawScreenTree(context)
-                val note = if (afterTree != beforeTree) "Screen updated." else "WARNING: screen unchanged."
+                val afterRaw = phoneGetRawScreenTree(context)
+                val changed = afterRaw != beforeTree
+                val afterIndexed = phoneGetIndexedScreenTree(context)
+                val note = if (changed) "Screen updated:\n\n$afterIndexed" else "WARNING: screen unchanged."
                 PalomaToolOutcome("Scrolled $dir on display $d. $note", triggeredPhoneControl = true)
             }
             "swipe" -> {
