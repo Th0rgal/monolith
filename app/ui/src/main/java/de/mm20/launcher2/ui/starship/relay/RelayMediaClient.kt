@@ -92,7 +92,6 @@ object RelayMediaClient {
     }
 
     /**
-    /**
      * Matches a unified inbox attachment placeholder row against available gateway items using
      * the preferred identifier path, in order:
      * 1. Exact JID / LID / Telegram chat ID match against `chat_jid` or `sender_jid`, OR
