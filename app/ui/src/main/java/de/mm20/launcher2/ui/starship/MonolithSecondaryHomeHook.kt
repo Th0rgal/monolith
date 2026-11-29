@@ -175,7 +175,8 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
     }
 
     private fun hookRecentsBlurredWallpaper(lpparam: XC_LoadPackage.LoadPackageParam) {
-        // 1. Enable live wallpaper + GPU background blur on Motorola Quickstep RecentsActivity
+        var lastRecentsBlur = -1
+        // 1. Enable live wallpaper + blur-behind flag on Motorola Quickstep RecentsActivity
         try {
             val recentsCls = XposedHelpers.findClass(
                 "com.android.quickstep.RecentsActivity",
@@ -192,17 +193,6 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                         w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                             w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                            val anim = android.animation.ValueAnimator.ofInt(0, 56).apply {
-                                duration = 240L
-                                interpolator = android.view.animation.DecelerateInterpolator()
-                                addUpdateListener { va ->
-                                    try {
-                                        w.setBackgroundBlurRadius(va.animatedValue as Int)
-                                    } catch (_: Throwable) {
-                                    }
-                                }
-                            }
-                            anim.start()
                         }
                     }
                 },
@@ -216,6 +206,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                         val w = act.window ?: return
                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                             try {
+                                lastRecentsBlur = 0
                                 w.setBackgroundBlurRadius(0)
                             } catch (_: Throwable) {
                             }
@@ -228,7 +219,8 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
             XposedBridge.log("MonolithSecondaryHomeHook: RecentsActivity hook error: ${t.message}")
         }
 
-        // 2. Replace opaque Material You brown ScrimView with subtle translucent frosted veil
+        // 2. Drive window blur radius 1:1 with the swipe-up gesture progress (ScrimView alpha 0..255)
+        //    and replace the opaque brown Material You scrim with a subtle translucent frosted veil.
         try {
             val scrimCls = XposedHelpers.findClass(
                 "com.android.launcher3.views.ScrimView",
@@ -242,14 +234,38 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         val color = param.args[0] as? Int ?: return
                         val alpha = android.graphics.Color.alpha(color)
-                        if (alpha > 40) {
-                            val dark = isGlobalDarkMode(param.thisObject as? View)
-                            param.args[0] = if (dark) 0x38000000 else 0x28FFFFFF
+                        val progress = (alpha / 255f).coerceIn(0f, 1f)
+                        val view = param.thisObject as? View
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && view != null) {
+                            val targetBlur = (56f * progress).toInt()
+                            if (targetBlur != lastRecentsBlur) {
+                                lastRecentsBlur = targetBlur
+                                var ctx = view.context
+                                while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) {
+                                    ctx = ctx.baseContext
+                                }
+                                (ctx as? android.app.Activity)?.window?.let { w ->
+                                    try {
+                                        w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                                        w.setBackgroundBlurRadius(targetBlur)
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+                            }
+                        }
+                        if (alpha > 8) {
+                            val dark = isGlobalDarkMode(view)
+                            val veilAlpha = ((if (dark) 0x38 else 0x28) * progress).toInt().coerceIn(0, 255)
+                            param.args[0] = if (dark) {
+                                android.graphics.Color.argb(veilAlpha, 0, 0, 0)
+                            } else {
+                                android.graphics.Color.argb(veilAlpha, 255, 255, 255)
+                            }
                         }
                     }
                 },
             )
-            XposedBridge.log("MonolithSecondaryHomeHook: hooked ScrimView for translucent frosted veil")
+            XposedBridge.log("MonolithSecondaryHomeHook: hooked ScrimView for gesture-driven blur")
         } catch (t: Throwable) {
             XposedBridge.log("MonolithSecondaryHomeHook: ScrimView hook error: ${t.message}")
         }
