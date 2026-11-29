@@ -49,7 +49,7 @@ data class RelayReconnectResult(
 )
 
 /**
- * Client for DGX Spark `/api/relay/bridges/*`: monitors live Signal/WhatsApp/Telegram
+ * Client for DGX Spark `/api/relay/bridges/` endpoints: monitors live Signal/WhatsApp/Telegram
  * bridge health and triggers interactive phone-side reconnect / pairing sessions.
  */
 object RelayBridgeClient {
