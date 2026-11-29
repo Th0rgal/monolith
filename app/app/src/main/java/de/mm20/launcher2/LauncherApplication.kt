@@ -110,6 +110,9 @@ class LauncherApplication : Application(), CoroutineScope, ImageLoaderFactory {
         de.mm20.launcher2.notifications.NotificationService.onRawNotificationPosted = { ctx, sbn ->
             de.mm20.launcher2.ui.starship.relay.RelayNotificationIngestor.onNotificationPosted(ctx, sbn)
         }
+        de.mm20.launcher2.notifications.NotificationService.onRawNotificationRemoved = { ctx, sbn, reason ->
+            de.mm20.launcher2.ui.starship.relay.RelayNotificationIngestor.onNotificationRemoved(ctx, sbn, reason)
+        }
     }
 
     override fun newImageLoader(): ImageLoader {

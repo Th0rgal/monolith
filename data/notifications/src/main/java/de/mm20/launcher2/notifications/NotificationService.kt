@@ -69,8 +69,9 @@ class NotificationService : NotificationListenerService() {
         }
     }
 
-    override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        super.onNotificationRemoved(sbn)
+    override fun onNotificationRemoved(sbn: StatusBarNotification, rankingMap: RankingMap, reason: Int) {
+        super.onNotificationRemoved(sbn, rankingMap, reason)
+        onRawNotificationRemoved?.invoke(applicationContext, sbn, reason)
         notificationRepository.onNotificationRemoved(sbn.key)
     }
 
@@ -96,6 +97,8 @@ class NotificationService : NotificationListenerService() {
         private var instance: WeakReference<NotificationService>? = null
         @Volatile
         var onRawNotificationPosted: ((android.content.Context, StatusBarNotification) -> Unit)? = null
+        @Volatile
+        var onRawNotificationRemoved: ((android.content.Context, StatusBarNotification, Int) -> Unit)? = null
         internal fun getInstance(): NotificationService? {
             return instance?.get()
         }

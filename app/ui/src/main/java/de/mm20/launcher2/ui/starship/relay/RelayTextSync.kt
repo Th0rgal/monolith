@@ -42,6 +42,8 @@ object RelayTextSync {
         val text: String,
         val tsUnix: Long,
         val fromMe: Boolean,
+        val replyToSender: String = "",
+        val replyToText: String = "",
     )
 
     /** Triggers a background sync of outgoing WA/TG/SG text messages. */
@@ -89,6 +91,8 @@ object RelayTextSync {
                         text = obj.optNonNullString("text"),
                         tsUnix = if (rawTs > 0L) normalizeToUnixSeconds(rawTs) else 0L,
                         fromMe = obj.optFlexibleBoolean("from_me"),
+                        replyToSender = obj.optNonNullString("reply_to_sender"),
+                        replyToText = obj.optNonNullString("reply_to_text"),
                     )
                 )
             }
@@ -139,8 +143,8 @@ object RelayTextSync {
             nextRetryAfterMs = 0L
 
             var insertedAny = false
+            var enrichedAny = false
             for (msg in messages) {
-                if (!msg.fromMe) continue
                 if (msg.text.isBlank() || msg.chatJid.isBlank() || msg.tsUnix <= 0L) continue
                 val channel = when (msg.channel.uppercase()) {
                     "WA", "WHATSAPP" -> RelayChannel.WHATSAPP
@@ -148,22 +152,38 @@ object RelayTextSync {
                     "SG", "SIGNAL" -> RelayChannel.SIGNAL
                     else -> RelayChannel.WHATSAPP
                 }
-                val inserted = RelayStore.insertOutgoingMessage(
-                    context = context,
-                    channel = channel,
-                    chatJid = msg.chatJid,
-                    chatPhone = msg.chatPhone,
-                    chatName = msg.chatName,
-                    sender = msg.sender,
-                    body = msg.text,
-                    timestampMs = normalizeToEpochMs(msg.tsUnix),
-                    refresh = false,
-                )
-                if (inserted) insertedAny = true
+                if (msg.fromMe) {
+                    val inserted = RelayStore.insertOutgoingMessage(
+                        context = context,
+                        channel = channel,
+                        chatJid = msg.chatJid,
+                        chatPhone = msg.chatPhone,
+                        chatName = msg.chatName,
+                        sender = msg.sender,
+                        body = msg.text,
+                        timestampMs = normalizeToEpochMs(msg.tsUnix),
+                        replyToSender = msg.replyToSender,
+                        replyToText = msg.replyToText,
+                        refresh = false,
+                    )
+                    if (inserted) insertedAny = true
+                } else if (msg.replyToText.isNotBlank()) {
+                    val enriched = RelayStore.enrichIncomingReplyMetadata(
+                        context = context,
+                        channel = channel,
+                        chatJid = msg.chatJid,
+                        chatName = msg.chatName,
+                        body = msg.text,
+                        timestampMs = normalizeToEpochMs(msg.tsUnix),
+                        replyToSender = msg.replyToSender,
+                        replyToText = msg.replyToText,
+                    )
+                    if (enriched) enrichedAny = true
+                }
             }
-            if (insertedAny) {
+            if (insertedAny || enrichedAny) {
                 RelayStore.notifyMessagesChanged()
-                RelayMediaClient.syncPendingAsync(context)
+                if (insertedAny) RelayMediaClient.syncPendingAsync(context)
             }
 
             val nextSince = computeNextSince(currentSince, messages)

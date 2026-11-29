@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -48,6 +49,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +82,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class RelayPalette(
@@ -153,8 +156,87 @@ private fun relayPalette(isDark: Boolean): RelayPalette = if (isDark) {
 }
 
 private val URL_REGEX = Regex("https?://[^\\s<>\"'\\)]+", RegexOption.IGNORE_CASE)
-private val TG_REACTION_REGEX = Regex("^(\\S+)\\s+to\\s+your\\s+\"(.+)\"$", RegexOption.DOT_MATCHES_ALL)
+private val TG_REACTION_REGEX = Regex("^(\\S+)\\s+to\\s+(?:your\\s+)?\"(.+)\"$", RegexOption.DOT_MATCHES_ALL)
 private val WA_REACTION_REGEX = Regex("^Reacted\\s+(\\S+)\\s+to\\s+\"(.+)\"$", RegexOption.DOT_MATCHES_ALL)
+private val PHOTO_REACTION_REGEX = Regex("^(?:Reacted\\s+)?(\\S+)\\s+to\\s+(?:your\\s+|a\\s+)?(?:photo|image|video|message)\\.?$", RegexOption.IGNORE_CASE)
+
+private data class ParsedReaction(
+    val emoji: String,
+    val snippet: String,
+    val targetsOutgoing: Boolean,
+    val targetsMedia: Boolean = false,
+)
+
+private data class ProcessedThread(
+    val displayMessages: List<RelayMessage>,
+    val reactionsByMessageId: Map<Long, List<Pair<String, Int>>>,
+)
+
+private fun processThreadReactions(messages: List<RelayMessage>): ProcessedThread {
+    val hiddenIds = HashSet<Long>()
+    // targetMsgId -> list of (senderLower, emoji) to deduplicate per sender
+    val rawReactions = LinkedHashMap<Long, MutableList<Pair<String, String>>>()
+
+    for ((idx, m) in messages.withIndex()) {
+        if (m.isOutgoing || m.kind != RelayAttachments.Kind.TEXT) continue
+        val parsed = parseReaction(m.body) ?: continue
+
+        val target = findReactionTarget(messages, idx, parsed)
+        if (target != null) {
+            hiddenIds.add(m.id)
+            val list = rawReactions.getOrPut(target.id) { mutableListOf() }
+            val senderKey = m.sender.trim().lowercase()
+            // Deduplicate identical (sender, emoji)
+            if (list.none { it.first == senderKey && it.second == parsed.emoji }) {
+                list.add(senderKey to parsed.emoji)
+            }
+        }
+    }
+
+    val grouped = HashMap<Long, List<Pair<String, Int>>>(rawReactions.size)
+    for ((targetId, pairs) in rawReactions) {
+        val counts = LinkedHashMap<String, Int>()
+        for ((_, emoji) in pairs) {
+            counts[emoji] = (counts[emoji] ?: 0) + 1
+        }
+        grouped[targetId] = counts.entries.map { it.key to it.value }
+    }
+
+    val display = if (hiddenIds.isEmpty()) messages else messages.filter { it.id !in hiddenIds }
+    return ProcessedThread(displayMessages = display, reactionsByMessageId = grouped)
+}
+
+private fun findReactionTarget(
+    messages: List<RelayMessage>,
+    reactionIdx: Int,
+    reaction: ParsedReaction,
+): RelayMessage? {
+    val normSnippet = reaction.snippet.trim().replace(Regex("\\s+"), " ").lowercase()
+    var bestFallback: RelayMessage? = null
+
+    for (i in (reactionIdx - 1) downTo 0) {
+        val cand = messages[i]
+        if (parseReaction(cand.body) != null) continue
+        if (reaction.targetsOutgoing && !cand.isOutgoing) continue
+
+        if (reaction.targetsMedia) {
+            if (cand.kind != RelayAttachments.Kind.TEXT || !cand.mediaPath.isNullOrBlank()) {
+                return cand
+            }
+            continue
+        }
+
+        val candNorm = cand.body.trim().replace(Regex("\\s+"), " ").lowercase()
+        if (candNorm.isEmpty() || normSnippet.isEmpty()) continue
+
+        if (candNorm == normSnippet) return cand
+        val prefixLen = minOf(24, normSnippet.length, candNorm.length)
+        if (prefixLen >= 6 && (candNorm.contains(normSnippet) || normSnippet.contains(candNorm) || candNorm.startsWith(normSnippet.take(prefixLen)))) {
+            if (bestFallback == null) bestFallback = cand
+        }
+    }
+    return bestFallback
+}
 
 /**
  * Unified messaging inbox for WhatsApp, Signal, Telegram, and SMS.
@@ -720,9 +802,14 @@ private fun RelayThreadView(
     onSend: (RelayIdentity, String) -> Boolean,
 ) {
     val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
     var draft by remember { mutableStateOf("") }
     var showOverflowMenu by remember { mutableStateOf(false) }
+
+    val processed = remember(messages) { processThreadReactions(messages) }
+    val displayMessages = processed.displayMessages
+    val reactionsByMessageId = processed.reactionsByMessageId
     var selectedIdentity by remember(contact.id) {
         mutableStateOf(
             contact.lastMessage?.let { lm ->
@@ -749,8 +836,8 @@ private fun RelayThreadView(
             }
     }
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.scrollToItem(messages.size - 1)
+    LaunchedEffect(displayMessages.size) {
+        if (displayMessages.isNotEmpty()) listState.scrollToItem(displayMessages.size - 1)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -881,9 +968,9 @@ private fun RelayThreadView(
         ) {
             item(key = "top_pad") { Spacer(modifier = Modifier.height(12.dp)) }
 
-            itemsIndexed(messages, key = { _, m -> m.id }) { idx, m ->
-                val prev = if (idx > 0) messages[idx - 1] else null
-                val next = if (idx < messages.lastIndex) messages[idx + 1] else null
+            itemsIndexed(displayMessages, key = { _, m -> m.id }) { idx, m ->
+                val prev = if (idx > 0) displayMessages[idx - 1] else null
+                val next = if (idx < displayMessages.lastIndex) displayMessages[idx + 1] else null
 
                 val showDateDivider = prev == null || !isSameDay(prev.timestamp, m.timestamp)
                 val showChannelSwitch = isMultiChannel && prev != null && prev.channel != m.channel
@@ -955,10 +1042,10 @@ private fun RelayThreadView(
                 val isUnseenBySender = !m.isOutgoing && !isUnreadByMe && !m.isReadReceiptSent
                 val timeStr = timeFmt.format(Date(m.timestamp))
 
-                // Compact muted pill for reaction notifications ("❤️ to your ...", "Reacted ❤️ to ...")
+                // Fallback compact muted pill ONLY for orphaned reactions whose target message isn't in view
                 if (reactionParsed != null) {
-                    val (emoji, targetSnippet) = reactionParsed
                     val senderPrefix = if (isGroupThread && m.sender.isNotBlank()) "${m.sender} " else ""
+                    val clipped = if (reactionParsed.snippet.length > 40) reactionParsed.snippet.take(39) + "…" else reactionParsed.snippet
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -976,7 +1063,7 @@ private fun RelayThreadView(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Text(
-                                text = "$senderPrefix$emoji “$targetSnippet”",
+                                text = "$senderPrefix${reactionParsed.emoji}" + if (clipped.isNotEmpty()) " “$clipped”" else "",
                                 fontFamily = OrbBodyFontFamily,
                                 fontSize = 11.5.sp,
                                 color = palette.fgMuted,
@@ -1030,9 +1117,12 @@ private fun RelayThreadView(
                     !m.sender.equals(contact.displayName, ignoreCase = true)
 
                 val showMemberAvatar = isGroupThread && !m.isOutgoing && !groupedWithNext
+                val reactions = reactionsByMessageId[m.id].orEmpty()
+                val hasReplyQuote = !m.replyToText.isNullOrBlank()
 
                 val bubbleMaxWidth = if (isGroupThread && !m.isOutgoing) 268.dp else 296.dp
-                val isShortSingleLineText = m.kind == RelayAttachments.Kind.TEXT &&
+                val isShortSingleLineText = !hasReplyQuote &&
+                    m.kind == RelayAttachments.Kind.TEXT &&
                     m.state == RelayAttachments.State.FINAL &&
                     !m.body.contains('\n') &&
                     m.body.length <= 24 &&
@@ -1050,7 +1140,10 @@ private fun RelayThreadView(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = topSpacing),
+                        .padding(
+                            top = topSpacing,
+                            bottom = if (reactions.isNotEmpty()) 11.dp else 0.dp,
+                        ),
                     horizontalAlignment = if (m.isOutgoing) Alignment.End else Alignment.Start,
                 ) {
                     if (showSenderName) {
@@ -1087,38 +1180,90 @@ private fun RelayThreadView(
                             }
                         }
 
-                        if (isShortSingleLineText) {
-                            Row(
-                                modifier = bubbleModifier,
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(9.dp),
-                            ) {
-                                Text(
-                                    text = m.body,
-                                    fontFamily = OrbBodyFontFamily,
-                                    color = palette.fgStrong,
-                                    fontSize = 14.5.sp,
-                                    lineHeight = 20.sp,
-                                )
-                                MessageTimestampMeta(
-                                    timeStr = timeStr,
-                                    isUnreadByMe = isUnreadByMe,
-                                    isUnseenBySender = isUnseenBySender,
-                                    palette = palette,
-                                    modifier = Modifier.padding(bottom = 1.dp),
-                                )
+                        Box {
+                            if (isShortSingleLineText) {
+                                Row(
+                                    modifier = bubbleModifier,
+                                    verticalAlignment = Alignment.Bottom,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                ) {
+                                    Text(
+                                        text = m.body,
+                                        fontFamily = OrbBodyFontFamily,
+                                        color = palette.fgStrong,
+                                        fontSize = 14.5.sp,
+                                        lineHeight = 20.sp,
+                                    )
+                                    MessageTimestampMeta(
+                                        timeStr = timeStr,
+                                        isUnreadByMe = isUnreadByMe,
+                                        isUnseenBySender = isUnseenBySender,
+                                        palette = palette,
+                                        modifier = Modifier.padding(bottom = 1.dp),
+                                    )
+                                }
+                            } else {
+                                Column(modifier = bubbleModifier) {
+                                    if (hasReplyQuote) {
+                                        val quoteText = m.replyToText.orEmpty()
+                                        val quoteSender = m.replyToSender.orEmpty()
+                                        QuotedReplyBlock(
+                                            sender = quoteSender,
+                                            text = quoteText,
+                                            accentColor = if (isUnreadByMe) palette.blue else palette.fgMuted,
+                                            palette = palette,
+                                            onClick = {
+                                                val normQ = quoteText.trim().lowercase()
+                                                val targetIdx = displayMessages.indexOfLast { cand ->
+                                                    cand.id != m.id &&
+                                                        cand.timestamp < m.timestamp &&
+                                                        cand.body.trim().lowercase().let { b ->
+                                                            b == normQ || (normQ.length >= 6 && (b.contains(normQ) || normQ.contains(b)))
+                                                        }
+                                                }
+                                                if (targetIdx >= 0) {
+                                                    coroutineScope.launch {
+                                                        listState.animateScrollToItem(targetIdx + 1)
+                                                    }
+                                                }
+                                            },
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                    }
+                                    RelayMessageBubbleContent(message = m, palette = palette)
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    MessageTimestampMeta(
+                                        timeStr = timeStr,
+                                        isUnreadByMe = isUnreadByMe,
+                                        isUnseenBySender = isUnseenBySender,
+                                        palette = palette,
+                                        modifier = Modifier.align(Alignment.End),
+                                    )
+                                }
                             }
-                        } else {
-                            Column(modifier = bubbleModifier) {
-                                RelayMessageBubbleContent(message = m, palette = palette)
-                                Spacer(modifier = Modifier.height(3.dp))
-                                MessageTimestampMeta(
-                                    timeStr = timeStr,
-                                    isUnreadByMe = isUnreadByMe,
-                                    isUnseenBySender = isUnseenBySender,
-                                    palette = palette,
-                                    modifier = Modifier.align(Alignment.End),
-                                )
+
+                            // Floating reaction pill overlapping bottom-right of the target bubble
+                            if (reactions.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .offset(x = (-6).dp, y = 11.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(palette.surface)
+                                        .border(0.75.dp, palette.border, RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    for ((emoji, count) in reactions) {
+                                        Text(
+                                            text = if (count > 1) "$emoji $count" else emoji,
+                                            fontFamily = OrbBodyFontFamily,
+                                            fontSize = 11.5.sp,
+                                            color = palette.fgStrong,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1403,13 +1548,81 @@ private fun LinkifiedMessageText(
     }
 }
 
-private fun parseReaction(raw: String): Pair<String, String>? {
+@Composable
+private fun QuotedReplyBlock(
+    sender: String,
+    text: String,
+    accentColor: Color,
+    palette: RelayPalette,
+    onClick: () -> Unit,
+) {
+    val bgTint = if (palette.isDark) Color.Black.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.045f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(bgTint)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .height(if (sender.isNotBlank()) 28.dp else 16.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(accentColor),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            if (sender.isNotBlank()) {
+                Text(
+                    text = sender,
+                    fontFamily = OrbBodyFontFamily,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.fgStrong.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = text.replace('\n', ' '),
+                fontFamily = OrbBodyFontFamily,
+                fontSize = 12.sp,
+                color = palette.fgMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private fun parseReaction(raw: String): ParsedReaction? {
     val trimmed = raw.trim()
-    val match = TG_REACTION_REGEX.matchEntire(trimmed) ?: WA_REACTION_REGEX.matchEntire(trimmed) ?: return null
-    val emoji = match.groupValues[1].trim()
-    val snippet = match.groupValues[2].trim().replace('\n', ' ')
-    val clipped = if (snippet.length > 42) snippet.take(41) + "…" else snippet
-    return emoji to clipped
+    TG_REACTION_REGEX.matchEntire(trimmed)?.let { m ->
+        return ParsedReaction(
+            emoji = m.groupValues[1].trim(),
+            snippet = m.groupValues[2].trim(),
+            targetsOutgoing = trimmed.contains(" to your ", ignoreCase = true),
+        )
+    }
+    WA_REACTION_REGEX.matchEntire(trimmed)?.let { m ->
+        return ParsedReaction(
+            emoji = m.groupValues[1].trim(),
+            snippet = m.groupValues[2].trim(),
+            targetsOutgoing = false,
+        )
+    }
+    PHOTO_REACTION_REGEX.matchEntire(trimmed)?.let { m ->
+        return ParsedReaction(
+            emoji = m.groupValues[1].trim(),
+            snippet = "",
+            targetsOutgoing = trimmed.contains(" your ", ignoreCase = true),
+            targetsMedia = true,
+        )
+    }
+    return null
 }
 
 private fun cleanImageCaption(raw: String): String {

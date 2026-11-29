@@ -60,6 +60,8 @@ data class RelayMessage(
     val mediaSha256: String? = null,
     val mediaPath: String? = null,
     val mediaMsgId: String? = null,
+    val replyToSender: String? = null,
+    val replyToText: String? = null,
 )
 
 data class RelayContact(
@@ -78,12 +80,13 @@ data class RelayContact(
  * cached notification avatars, and background sync of WhatsApp and SMS messages to Hindsight.
  */
 object RelayStore {
-    private const val DB_VERSION = 3
+    private const val DB_VERSION = 4
     private const val OUTGOING_SENDER = "Thomas"
     private const val MESSAGE_COLUMNS =
         "id, contact_id, channel, conversation_key, sender, body, timestamp, " +
             "is_outgoing, is_read_locally, is_read_receipt_sent, " +
-            "kind, ephemeral, state, media_sha256, media_path, media_msg_id"
+            "kind, ephemeral, state, media_sha256, media_path, media_msg_id, " +
+            "reply_to_sender, reply_to_text"
 
     private val SYSTEM_NOISE_TITLES = setOf(
         "whatsapp",
@@ -343,6 +346,8 @@ object RelayStore {
         sender: String,
         body: String,
         timestampMs: Long,
+        replyToSender: String = "",
+        replyToText: String = "",
         refresh: Boolean = true,
     ): Boolean {
         val cleanBody = body.trim()
@@ -517,10 +522,19 @@ object RelayStore {
                     putNull("media_sha256")
                     putNull("media_path")
                     putNull("media_msg_id")
+                    if (replyToSender.isNotBlank()) put("reply_to_sender", replyToSender.trim()) else putNull("reply_to_sender")
+                    if (replyToText.isNotBlank()) put("reply_to_text", replyToText.trim()) else putNull("reply_to_text")
                 }
                 database.insert("messages", null, cv)
                 inserted = true
             }
+            // Sending a message from another device proves earlier incoming messages on this thread were already read.
+            database.execSQL(
+                "UPDATE messages SET is_read_locally=1, is_read_receipt_sent=1 " +
+                    "WHERE contact_id=? AND channel=? AND is_outgoing=0 AND timestamp <= ? " +
+                    "AND (is_read_locally=0 OR is_read_receipt_sent=0)",
+                arrayOf(contactId.toString(), channel.code, timestampMs.toString()),
+            )
             database.setTransactionSuccessful()
         } finally {
             database.endTransaction()
@@ -530,6 +544,137 @@ object RelayStore {
             notifyMessagesChanged()
         }
         return inserted
+    }
+
+    /**
+     * Attaches server-synced reply quote metadata (`reply_to_sender`, `reply_to_text`) to an
+     * already-ingested incoming message row matched by contact + channel + timestamp/body.
+     */
+    fun enrichIncomingReplyMetadata(
+        context: Context,
+        channel: RelayChannel,
+        chatJid: String,
+        chatName: String,
+        body: String,
+        timestampMs: Long,
+        replyToSender: String,
+        replyToText: String,
+    ): Boolean {
+        val cleanReplyText = replyToText.trim()
+        if (cleanReplyText.isEmpty() || timestampMs <= 0L) return false
+        val database = db(context)
+        val contactId = findContactIdByChannelHint(database, channel, chatJid, chatName) ?: return false
+        val cleanBody = body.trim().removePrefix("🖼").removePrefix("📷").removePrefix("①").trim()
+        val rowId = database.rawQuery(
+            "SELECT id, body, reply_to_text FROM messages WHERE contact_id=? AND channel=? AND is_outgoing=0 " +
+                "AND ABS(timestamp - ?) <= 15000 ORDER BY ABS(timestamp - ?) ASC LIMIT 10",
+            arrayOf(contactId.toString(), channel.code, timestampMs.toString(), timestampMs.toString()),
+        ).use { c ->
+            var matchedId: Long? = null
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                val existingBody = c.getString(1).orEmpty().trim()
+                val existingReply = c.getString(2).orEmpty()
+                if (existingReply.isNotBlank()) continue
+                if (existingBody.equals(body.trim(), ignoreCase = true) ||
+                    (cleanBody.isNotEmpty() && existingBody.equals(cleanBody, ignoreCase = true))
+                ) {
+                    matchedId = id
+                    break
+                }
+            }
+            matchedId
+        } ?: return false
+
+        val cv = ContentValues().apply {
+            put("reply_to_sender", replyToSender.trim())
+            put("reply_to_text", cleanReplyText)
+        }
+        database.update("messages", cv, "id=?", arrayOf(rowId.toString()))
+        return true
+    }
+
+    /**
+     * Marks incoming messages as read locally and remotely when the source messaging app itself
+     * dismisses its notification (`REASON_APP_CANCEL` — user read the chat in the official app or on Desktop).
+     */
+    fun markReadRemotelyByIdentity(
+        context: Context,
+        channel: RelayChannel,
+        conversationKey: String,
+        externalKey: String,
+        rawTitle: String,
+        upToTimestampMs: Long,
+    ): Boolean {
+        val database = db(context)
+        val contactId = findContactIdByChannelHint(
+            database = database,
+            channel = channel,
+            chatJid = externalKey.ifBlank { conversationKey },
+            chatName = rawTitle,
+            conversationKey = conversationKey,
+        ) ?: return false
+
+        val cv = ContentValues().apply {
+            put("is_read_locally", 1)
+            put("is_read_receipt_sent", 1)
+        }
+        val updated = database.update(
+            "messages",
+            cv,
+            "contact_id=? AND channel=? AND is_outgoing=0 AND timestamp <= ? AND (is_read_locally=0 OR is_read_receipt_sent=0)",
+            arrayOf(contactId.toString(), channel.code, upToTimestampMs.toString()),
+        )
+        if (updated > 0) {
+            notifyMessagesChanged()
+            return true
+        }
+        return false
+    }
+
+    private fun findContactIdByChannelHint(
+        database: SQLiteDatabase,
+        channel: RelayChannel,
+        chatJid: String,
+        chatName: String,
+        conversationKey: String = "",
+    ): Long? {
+        val cleanJid = chatJid.trim()
+        val cleanConv = conversationKey.trim()
+        val cleanName = chatName.trim()
+        val tgId = if (channel == RelayChannel.TELEGRAM) extractTelegramChatId(cleanJid) else null
+
+        if (cleanConv.isNotBlank()) {
+            database.rawQuery(
+                "SELECT contact_id FROM identities WHERE channel=? AND conversation_key=? LIMIT 1",
+                arrayOf(channel.code, cleanConv),
+            ).use { if (it.moveToFirst()) return it.getLong(0) }
+        }
+        if (cleanJid.isNotBlank()) {
+            database.rawQuery(
+                "SELECT contact_id, external_key, conversation_key FROM identities WHERE channel=?",
+                arrayOf(channel.code),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val cid = c.getLong(0)
+                    val ext = c.getString(1).orEmpty()
+                    val conv = c.getString(2).orEmpty()
+                    if (ext.equals(cleanJid, ignoreCase = true) || conv.equals(cleanJid, ignoreCase = true)) {
+                        return cid
+                    }
+                    if (tgId != null && (extractTelegramChatId(ext) == tgId || extractTelegramChatId(conv) == tgId)) {
+                        return cid
+                    }
+                }
+            }
+        }
+        if (cleanName.isNotBlank()) {
+            database.rawQuery(
+                "SELECT id FROM contacts WHERE LOWER(display_name)=LOWER(?) LIMIT 1",
+                arrayOf(cleanName),
+            ).use { if (it.moveToFirst()) return it.getLong(0) }
+        }
+        return null
     }
 
     internal fun isBarePhoneNumber(value: String): Boolean {
@@ -707,6 +852,8 @@ object RelayStore {
         mediaSha256 = if (c.isNull(13)) null else c.getString(13),
         mediaPath = if (c.isNull(14)) null else c.getString(14),
         mediaMsgId = if (c.isNull(15)) null else c.getString(15),
+        replyToSender = if (c.isNull(16)) null else c.getString(16),
+        replyToText = if (c.isNull(17)) null else c.getString(17),
     )
 
     /** Returns the most recent 200 messages for [contactId] in ascending chronological order. */
@@ -1051,7 +1198,9 @@ object RelayStore {
                     state TEXT NOT NULL DEFAULT 'final',
                     media_sha256 TEXT,
                     media_path TEXT,
-                    media_msg_id TEXT
+                    media_msg_id TEXT,
+                    reply_to_sender TEXT,
+                    reply_to_text TEXT
                 )
                 """.trimIndent()
             )
@@ -1107,6 +1256,24 @@ object RelayStore {
                     db.execSQL("ALTER TABLE messages ADD COLUMN media_msg_id TEXT")
                 }
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_id_ext_key ON identities(channel, external_key)")
+            }
+            if (oldVersion < 4) {
+                val msgCols = existingColumns(db, "messages")
+                if ("reply_to_sender" !in msgCols) {
+                    db.execSQL("ALTER TABLE messages ADD COLUMN reply_to_sender TEXT")
+                }
+                if ("reply_to_text" !in msgCols) {
+                    db.execSQL("ALTER TABLE messages ADD COLUMN reply_to_text TEXT")
+                }
+                // Backfill: any incoming message older than or equal to an outgoing message in the same
+                // (contact, channel) was clearly already read.
+                db.execSQL(
+                    "UPDATE messages SET is_read_locally=1, is_read_receipt_sent=1 " +
+                        "WHERE is_outgoing=0 AND timestamp <= (" +
+                        "SELECT MAX(m2.timestamp) FROM messages m2 " +
+                        "WHERE m2.contact_id=messages.contact_id AND m2.channel=messages.channel AND m2.is_outgoing=1" +
+                        ")",
+                )
             }
         }
     }

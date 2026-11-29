@@ -10,6 +10,7 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.telephony.SmsManager
 import android.util.Log
@@ -240,6 +241,44 @@ object RelayNotificationIngestor {
             RelayChannel.WHATSAPP, RelayChannel.TELEGRAM, RelayChannel.SIGNAL -> RelayTextSync.syncAsync(context)
             RelayChannel.SMS -> RelaySmsSync.syncAsync(context)
         }
+    }
+
+    /**
+     * Synchronizes remote read state when the source messaging app itself dismisses its notification
+     * (`REASON_APP_CANCEL` / `REASON_APP_CANCEL_ALL` — i.e., user read the chat directly in Telegram,
+     * WhatsApp, Signal, or SMS, or read it on another synced device). User swipes (`REASON_CANCEL`)
+     * are intentionally ignored to preserve stealth-read tracking.
+     */
+    fun onNotificationRemoved(context: Context, sbn: StatusBarNotification, reason: Int) {
+        val channel = RelayChannel.fromPackage(sbn.packageName) ?: return
+        val notif = sbn.notification ?: return
+        if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+        val extras = notif.extras
+        val rawTitleUnstripped = extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
+            ?: extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
+            ?: ""
+        val rawTitle = GROUP_COUNT_SUFFIX_REGEX.replace(rawTitleUnstripped, "").trim()
+        val conversationKey = sbn.tag?.takeIf { it.isNotBlank() } ?: rawTitle
+        val shortcutId = notif.shortcutId?.trim().orEmpty()
+        val externalKey = resolveExternalKey(channel, shortcutId)
+
+        if (conversationKey.isNotBlank()) {
+            actionCache.remove(cacheKey(channel, conversationKey))
+        }
+
+        val appCancelled = reason == NotificationListenerService.REASON_APP_CANCEL ||
+            reason == NotificationListenerService.REASON_APP_CANCEL_ALL
+        if (!appCancelled) return
+
+        RelayStore.markReadRemotelyByIdentity(
+            context = context,
+            channel = channel,
+            conversationKey = conversationKey,
+            externalKey = externalKey,
+            rawTitle = rawTitle,
+            upToTimestampMs = System.currentTimeMillis(),
+        )
     }
 
     @Suppress("DEPRECATION")
