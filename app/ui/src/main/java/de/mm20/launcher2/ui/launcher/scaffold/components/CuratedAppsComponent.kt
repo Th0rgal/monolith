@@ -1,6 +1,7 @@
 package de.mm20.launcher2.ui.launcher.scaffold.components
 
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
@@ -64,7 +65,9 @@ import de.mm20.launcher2.ui.starship.MonolithDesign
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbMonoFontFamily
 
 private data class CuratedAppInfo(
+    val key: String,
     val pkg: String,
+    val className: String? = null,
     val label: String,
     val icon: ImageBitmap,
 )
@@ -104,14 +107,14 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
         val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
         val allInstalled = remember(context, isDark) { loadAllLauncherApps(context, isDark) }
-        val byPkg = remember(allInstalled) { allInstalled.associateBy { it.pkg } }
+        val byKey = remember(allInstalled) { allInstalled.associateBy { it.key } }
 
         var pinnedPkgs by remember(allInstalled) {
             val saved = prefs.getString(KEY_PACKAGES, null)
             val initial = if (saved != null) {
-                saved.split(",").filter { it.isNotBlank() && byPkg.containsKey(it) }
+                saved.split(",").filter { it.isNotBlank() && byKey.containsKey(it) }
             } else {
-                DEFAULT_SEED_PACKAGES.filter { byPkg.containsKey(it) }
+                DEFAULT_SEED_PACKAGES.filter { byKey.containsKey(it) }
             }
             mutableStateOf(initial)
         }
@@ -124,8 +127,8 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
         var editMode by remember { mutableStateOf(false) }
         var showPicker by remember { mutableStateOf(false) }
 
-        val pinnedApps = remember(pinnedPkgs, byPkg) {
-            pinnedPkgs.mapNotNull { byPkg[it] }
+        val pinnedApps = remember(pinnedPkgs, byKey) {
+            pinnedPkgs.mapNotNull { byKey[it] }
         }
 
         val hairline = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
@@ -244,14 +247,14 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
-                        itemsIndexed(pinnedApps, key = { _, app -> app.pkg }) { idx, app ->
+                        itemsIndexed(pinnedApps, key = { _, app -> app.key }) { idx, app ->
                             Column(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(16.dp))
                                     .combinedClickable(
                                         onClick = {
                                             if (!editMode) {
-                                                launchApp(context, app.pkg)
+                                                launchApp(context, app)
                                             }
                                         },
                                         onLongClick = { editMode = !editMode },
@@ -277,7 +280,7 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                                                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
                                                 .border(1.dp, hairline, CircleShape)
                                                 .clickable {
-                                                    persist(pinnedPkgs.filterNot { it == app.pkg })
+                                                    persist(pinnedPkgs.filterNot { it == app.key })
                                                 },
                                             contentAlignment = Alignment.Center,
                                         ) {
@@ -378,7 +381,7 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
         val filtered = remember(query, allApps) {
             val q = query.trim().lowercase()
             if (q.isEmpty()) allApps
-            else allApps.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
+            else allApps.filter { it.label.lowercase().contains(q) || it.key.lowercase().contains(q) }
         }
 
         Box(
@@ -454,13 +457,13 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                             .fillMaxWidth()
                             .weight(1f),
                     ) {
-                        items(filtered, key = { it.pkg }) { app ->
-                            val checked = selectedPkgs.contains(app.pkg)
+                        items(filtered, key = { it.key }) { app ->
+                            val checked = selectedPkgs.contains(app.key)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onToggle(app.pkg) }
+                                    .clickable { onToggle(app.key) }
                                     .padding(horizontal = 8.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -523,23 +526,42 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
         return pm.queryIntentActivities(intent, 0)
             .mapNotNull { ri ->
                 val pkg = ri.activityInfo.packageName
-                if (pkg == context.packageName) return@mapNotNull null
+                val cls = ri.activityInfo.name
+                val isOwnPkg = pkg == context.packageName
+                // Skip only the Home launcher activity itself; include built-in apps like Relay & Wallpapers
+                if (isOwnPkg && cls.endsWith(".LauncherActivity")) return@mapNotNull null
+                val key = if (isOwnPkg) "$pkg/$cls" else pkg
                 val label = ri.loadLabel(pm).toString()
                 val bmp = try {
                     MonolithDesign.renderDrawable(ri.loadIcon(pm), pkg, isDark, 144).asImageBitmap()
                 } catch (_: Throwable) {
                     return@mapNotNull null
                 }
-                CuratedAppInfo(pkg = pkg, label = label, icon = bmp)
+                CuratedAppInfo(
+                    key = key,
+                    pkg = pkg,
+                    className = if (isOwnPkg) cls else null,
+                    label = label,
+                    icon = bmp,
+                )
             }
-            .distinctBy { it.pkg }
+            .distinctBy { it.key }
             .sortedBy { it.label.lowercase() }
     }
 
-    private fun launchApp(context: Context, pkg: String) {
+    private fun launchApp(context: Context, app: CuratedAppInfo) {
         try {
-            context.packageManager.getLaunchIntentForPackage(pkg)?.let { intent ->
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val intent = if (!app.className.isNullOrBlank()) {
+                Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setComponent(ComponentName(app.pkg, app.className))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            } else {
+                context.packageManager.getLaunchIntentForPackage(app.pkg)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            if (intent != null) {
                 context.startActivity(intent)
             }
         } catch (_: Throwable) {

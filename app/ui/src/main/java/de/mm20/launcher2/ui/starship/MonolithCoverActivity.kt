@@ -729,8 +729,10 @@ private fun queryCoverCalendarEvents(context: android.content.Context): List<Cov
 }
 
 private data class CoverAppEntry(
+    val key: String,
     val label: String,
     val pkg: String,
+    val className: String? = null,
     val icon: ImageBitmap,
 )
 
@@ -749,29 +751,38 @@ private fun CoverAppsPage() {
         pm.queryIntentActivities(mainIntent, 0)
             .mapNotNull { ri ->
                 val pkg = ri.activityInfo.packageName
-                if (pkg == context.packageName) return@mapNotNull null
+                val cls = ri.activityInfo.name
+                val isOwnPkg = pkg == context.packageName
+                if (isOwnPkg && cls.endsWith(".LauncherActivity")) return@mapNotNull null
+                val key = if (isOwnPkg) "$pkg/$cls" else pkg
                 val label = ri.loadLabel(pm).toString()
                 val bmp = try {
                     MonolithDesign.renderDrawable(ri.loadIcon(pm), pkg, isDark, 128).asImageBitmap()
                 } catch (_: Throwable) {
                     return@mapNotNull null
                 }
-                CoverAppEntry(label, pkg, bmp)
+                CoverAppEntry(
+                    key = key,
+                    label = label,
+                    pkg = pkg,
+                    className = if (isOwnPkg) cls else null,
+                    icon = bmp,
+                )
             }
-            .distinctBy { it.pkg }
+            .distinctBy { it.key }
             .sortedBy { it.label.lowercase() }
     }
-    val byPkg = remember(apps) { apps.associateBy { it.pkg } }
+    val byKey = remember(apps) { apps.associateBy { it.key } }
     val curatedApps = remember(apps) {
-        MonolithDesign.readCuratedPackages(context).mapNotNull { byPkg[it] }
+        MonolithDesign.readCuratedPackages(context).mapNotNull { byKey[it] }
     }
-    val curatedSet = remember(curatedApps) { curatedApps.map { it.pkg }.toSet() }
-    val otherApps = remember(apps, curatedSet) { apps.filterNot { curatedSet.contains(it.pkg) } }
+    val curatedSet = remember(curatedApps) { curatedApps.map { it.key }.toSet() }
+    val otherApps = remember(apps, curatedSet) { apps.filterNot { curatedSet.contains(it.key) } }
 
     val filtered = remember(query, apps) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) apps
-        else apps.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
+        else apps.filter { it.label.lowercase().contains(q) || it.key.lowercase().contains(q) }
     }
 
     Column(
@@ -827,7 +838,7 @@ private fun CoverAppsPage() {
                         modifier = Modifier.padding(start = 4.dp, top = 2.dp),
                     )
                 }
-                items(curatedApps, key = { "cur_${it.pkg}" }) { app ->
+                items(curatedApps, key = { "cur_${it.key}" }) { app ->
                     CoverAppTile(app = app, labelColor = wallInk, context = context)
                 }
                 if (otherApps.isNotEmpty()) {
@@ -849,12 +860,12 @@ private fun CoverAppsPage() {
                             )
                         }
                     }
-                    items(otherApps, key = { it.pkg }) { app ->
+                    items(otherApps, key = { it.key }) { app ->
                         CoverAppTile(app = app, labelColor = wallInk, context = context)
                     }
                 }
             } else {
-                items(filtered, key = { it.pkg }) { app ->
+                items(filtered, key = { it.key }) { app ->
                     CoverAppTile(app = app, labelColor = wallInk, context = context)
                 }
             }
@@ -868,9 +879,17 @@ private fun CoverAppTile(app: CoverAppEntry, labelColor: Color, context: android
         modifier = Modifier
             .clip(RoundedCornerShape(14.dp))
             .clickable {
-                val launch = context.packageManager.getLaunchIntentForPackage(app.pkg)
+                val launch = if (!app.className.isNullOrBlank()) {
+                    Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_LAUNCHER)
+                        .setComponent(android.content.ComponentName(app.pkg, app.className))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                } else {
+                    context.packageManager.getLaunchIntentForPackage(app.pkg)?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
                 if (launch != null) {
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(launch)
                 }
             }
