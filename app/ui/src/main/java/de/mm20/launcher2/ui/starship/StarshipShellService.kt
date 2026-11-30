@@ -428,10 +428,11 @@ class StarshipShellService : Service() {
     }
 
     private fun isNightMode(config: Configuration): Boolean {
-        return (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        return MonolithLiveWallpaperService.resolveSystemDark(applicationContext, config)
     }
 
     private fun syncWallpaperForMode(isDark: Boolean) {
+        MonolithLiveWallpaperService.syncDarkMode(isDark)
         if (lastAppliedDark == isDark) return
         val fileName = if (isDark) "omarchnix-dark.jpg" else "omarchnix-light.jpg"
         val file = File("/sdcard/Pictures/OmarchnixWallpapers/$fileName")

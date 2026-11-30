@@ -1,5 +1,6 @@
 package de.mm20.launcher2.ui.starship
 
+import android.app.UiModeManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -38,8 +39,31 @@ class MonolithLiveWallpaperService : WallpaperService() {
         @Volatile
         private var instance: MonolithLiveWallpaperService? = null
 
+        /**
+         * Authoritative dark/light flag pushed from [LauncherTheme] and [StarshipShellService]
+         * so the live wallpaper & WallpaperColors hints stay 100% locked to the UI theme
+         * (immune to Motorola Display #1 mot-cli forcing uiMode=night or stale Service configs).
+         */
+        @Volatile
+        private var syncedDarkMode: Boolean? = null
+
         fun requestReload() {
             instance?.reloadAll()
+        }
+
+        fun syncDarkMode(isDark: Boolean) {
+            syncedDarkMode = isDark
+            instance?.applyDarkMode(isDark)
+        }
+
+        fun resolveSystemDark(context: Context, fallbackCfg: Configuration? = null): Boolean {
+            val uim = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+            when (uim?.nightMode) {
+                UiModeManager.MODE_NIGHT_YES -> return true
+                UiModeManager.MODE_NIGHT_NO -> return false
+            }
+            val cfg = fallbackCfg ?: context.applicationContext.resources.configuration
+            return (cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         }
     }
 
@@ -54,7 +78,12 @@ class MonolithLiveWallpaperService : WallpaperService() {
     }
 
     fun reloadAll() {
-        engines.forEach { it.forceReloadWallpaper() }
+        val targetDark = syncedDarkMode ?: resolveSystemDark(applicationContext)
+        engines.forEach { it.forceReloadWallpaper(targetDark) }
+    }
+
+    fun applyDarkMode(isDark: Boolean) {
+        engines.forEach { it.onAuthoritativeDarkChanged(isDark) }
     }
 
     override fun onCreateEngine(): Engine {
@@ -65,7 +94,9 @@ class MonolithLiveWallpaperService : WallpaperService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        engines.forEach { it.onThemeConfigChanged(newConfig) }
+        val dark = resolveSystemDark(applicationContext, newConfig)
+        syncedDarkMode = dark
+        engines.forEach { it.onAuthoritativeDarkChanged(dark) }
     }
 
     inner class MonolithWallpaperEngine : Engine(), SensorEventListener {
@@ -92,22 +123,23 @@ class MonolithLiveWallpaperService : WallpaperService() {
             super.onCreate(surfaceHolder)
             sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             hingeSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_HINGE_ANGLE)
-            ensureWallpaperLoaded(resources.configuration)
+            val dark = syncedDarkMode ?: resolveSystemDark(applicationContext, resources.configuration)
+            ensureWallpaperLoaded(dark, force = false)
         }
 
-        fun onThemeConfigChanged(newConfig: Configuration) {
-            ensureWallpaperLoaded(newConfig, force = false)
+        fun onAuthoritativeDarkChanged(dark: Boolean) {
+            ensureWallpaperLoaded(dark, force = false)
             renderFrame()
         }
 
-        fun forceReloadWallpaper() {
-            ensureWallpaperLoaded(applicationContext.resources.configuration, force = true)
+        fun forceReloadWallpaper(dark: Boolean) {
+            ensureWallpaperLoaded(dark, force = true)
             renderFrame()
         }
 
         override fun onComputeColors(): android.app.WallpaperColors? {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return null
-            val dark = loadedDark ?: ((applicationContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+            val dark = loadedDark ?: syncedDarkMode ?: resolveSystemDark(applicationContext)
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (dark) {
                     // Dark theme: hints = 0 (no HINT_SUPPORTS_DARK_TEXT) -> crisp LIGHT/WHITE lockscreen font
@@ -140,7 +172,8 @@ class MonolithLiveWallpaperService : WallpaperService() {
         override fun onVisibilityChanged(visible: Boolean) {
             isEngineVisible = visible
             if (visible) {
-                ensureWallpaperLoaded(resources.configuration)
+                val dark = syncedDarkMode ?: resolveSystemDark(applicationContext)
+                ensureWallpaperLoaded(dark, force = false)
                 hingeSensor?.let { s ->
                     sensorManager?.registerListener(this, s, SensorManager.SENSOR_DELAY_GAME)
                 }
@@ -170,24 +203,27 @@ class MonolithLiveWallpaperService : WallpaperService() {
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-        private fun ensureWallpaperLoaded(cfg: Configuration, force: Boolean = false) {
-            val dark = (cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        private fun ensureWallpaperLoaded(dark: Boolean, force: Boolean = false) {
             val modeChanged = loadedDark != dark
             if (!force && !modeChanged && bitmap != null && !bitmap!!.isRecycled) return
-            loadedDark = dark
             val name = if (dark) "omarchnix-dark.jpg" else "omarchnix-light.jpg"
             val file = File("/sdcard/Pictures/OmarchnixWallpapers/$name")
+            var decodedOk = false
             if (file.exists()) {
                 try {
                     val decoded = BitmapFactory.decodeFile(file.absolutePath)
                     if (decoded != null) {
                         bitmap?.recycle()
                         bitmap = decoded
+                        loadedDark = dark
+                        decodedOk = true
                     }
                 } catch (_: Throwable) {
                 }
             }
-            if ((modeChanged || force) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            // Only emit WallpaperColors for the new theme once the matching bitmap actually loaded,
+            // preventing dark-text / light-glass over a stale dark wallpaper (or vice versa).
+            if (decodedOk && (modeChanged || force) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 try {
                     notifyColorsChanged()
                 } catch (_: Throwable) {

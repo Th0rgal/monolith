@@ -59,6 +59,12 @@ fun LauncherTheme(
     val darkTheme = darkThemeOverride
         ?: (colorSchemePref == ColorSchemePref.Dark || colorSchemePref == ColorSchemePref.System && isSystemInDarkTheme())
 
+    if (darkThemeOverride == null) {
+        androidx.compose.runtime.LaunchedEffect(darkTheme) {
+            de.mm20.launcher2.ui.starship.MonolithLiveWallpaperService.syncDarkMode(darkTheme)
+        }
+    }
+
     if (themeColors == null || themeShapes == null || themeTransparencies == null || themeTypography == null) {
         return
     }
