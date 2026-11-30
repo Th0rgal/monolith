@@ -49,7 +49,10 @@ fun LauncherSearchBar(
     bottomSearchBar: Boolean = false,
     drawerHazeState: dev.chrisbanes.haze.HazeState? = null,
     searchBarOffset: () -> Int = { 0 },
-    onKeyboardActionGo: (KeyboardActionScope.() -> Unit)? = null
+    onKeyboardActionGo: (KeyboardActionScope.() -> Unit)? = null,
+    customValue: String? = null,
+    onCustomValueChange: ((String) -> Unit)? = null,
+    customPlaceholder: String? = null,
 ) {
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
@@ -65,7 +68,9 @@ fun LauncherSearchBar(
         else focusManager.clearFocus()
     }
 
-    val value by searchVM.searchQuery
+    val isCustomMode = customValue != null && onCustomValueChange != null
+    val vmValue by searchVM.searchQuery
+    val value = customValue ?: vmValue
 
     Box(modifier = modifier) {
         SearchBar(
@@ -82,15 +87,23 @@ fun LauncherSearchBar(
                     }
                 )
                 .offset { IntOffset(0, searchBarOffset()) },
-            style = style, level = level(), value = value, onValueChange = {
-                searchVM.search(it)
+            style = style,
+            level = level(),
+            value = value,
+            onValueChange = {
+                if (isCustomMode) {
+                    onCustomValueChange?.invoke(it)
+                } else {
+                    searchVM.search(it)
+                }
             },
+            placeholder = customPlaceholder,
             reverse = bottomSearchBar,
             darkColors = darkColors,
             drawerHazeState = drawerHazeState,
             menu = {
                 AnimatedVisibility(
-                    hiddenItemsButtonEnabled && isSearchOpen && hiddenItems.isNotEmpty(),
+                    !isCustomMode && hiddenItemsButtonEnabled && isSearchOpen && hiddenItems.isNotEmpty(),
                     enter = scaleIn(tween(100)),
                     exit = scaleOut(tween(100))
                 ) {
@@ -108,7 +121,7 @@ fun LauncherSearchBar(
                     }
                 }
                 AnimatedVisibility(
-                    isSearchOpen,
+                    !isCustomMode && isSearchOpen,
                     enter = scaleIn(tween(100)),
                     exit = scaleOut(tween(100))
                 ) {
@@ -144,15 +157,21 @@ fun LauncherSearchBar(
                     }
                 }
                 SearchBarMenu(searchBarValue = value, onInputClear = {
-                    searchVM.reset()
+                    if (isCustomMode) {
+                        onCustomValueChange?.invoke("")
+                    } else {
+                        searchVM.reset()
+                    }
                 })
             },
             actions = {
-                SearchBarActions(
-                    actions = actions,
-                    reverse = bottomSearchBar,
-                    highlightedAction = highlightedAction
-                )
+                if (!isCustomMode) {
+                    SearchBarActions(
+                        actions = actions,
+                        reverse = bottomSearchBar,
+                        highlightedAction = highlightedAction
+                    )
+                }
             },
             focusRequester = focusRequester,
             onFocus = { onFocusChange(true) },
