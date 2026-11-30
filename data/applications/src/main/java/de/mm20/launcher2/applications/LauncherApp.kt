@@ -106,11 +106,17 @@ internal data class LauncherApp(
                     launcherActivityInfo.getIcon(0)
 
                 } ?: return null
-            if (componentName.packageName.startsWith("sh.sandboxed")) {
-                // Render Orb's circular foreground cleanly at goldilocks scale (~74% of squircle)
-                // over pure #000000 obsidian black (matching CuratedApps & Cover icon geometry).
+            if (componentName.packageName.startsWith("sh.sandboxed") ||
+                componentName.packageName.startsWith("md.thomas.orb")
+            ) {
+                // Render Orb's metallic sphere at a balanced ~63% diameter over pure #000000 black
+                // (matching MonolithDesign.renderDrawable and the 18% InsetDrawable in Th0rgal/orb).
                 val orbSrc = (icon as? AdaptiveIconDrawable)?.foreground ?: icon
-                val fgScale = if (icon is AdaptiveIconDrawable) 1.18f else 0.78f
+                val fgScale = if (icon is AdaptiveIconDrawable && orbSrc is android.graphics.drawable.InsetDrawable) {
+                    1.5f
+                } else {
+                    0.96f
+                }
                 return StaticLauncherIcon(
                     foregroundLayer = StaticIconLayer(
                         icon = orbSrc,

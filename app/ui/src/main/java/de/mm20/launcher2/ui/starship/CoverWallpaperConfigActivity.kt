@@ -15,8 +15,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,11 +30,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,11 +50,17 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.mm20.launcher2.ui.theme.LauncherTheme
+import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbBodyFontFamily
+import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbMonoFontFamily
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -324,228 +327,342 @@ private fun CoverWallpaperConfigScreen(
 
     val targetW = if (editingBack) CoverWallpaperPrefs.TARGET_W else CoverWallpaperPrefs.MAIN_W
     val targetH = if (editingBack) CoverWallpaperPrefs.TARGET_H else CoverWallpaperPrefs.MAIN_H
+    val isDark = isSystemInDarkTheme()
+    val isCoverScreen = rememberIsRazrCoverScreen()
+    val canvasBg = if (isDark) Color(0xFF141414) else Color(0xFFFBFAF6)
+    val fgStrong = if (isDark) Color(0xFFF3F0EA) else Color(0xFF141414)
+    val fgMuted = if (isDark) Color(0xFF9C978E) else Color(0xFF5D5952)
+    val glassBg = if (isDark) Color(0xFF161413) else Color(0xFFFBFAF6)
+    val glassTint = if (isDark) glassBg.copy(alpha = 0.54f) else glassBg.copy(alpha = 0.72f)
+    val hairline = if (isDark) Color(0xFFEAE5DC).copy(alpha = 0.20f) else Color(0xFF171614).copy(alpha = 0.12f)
+    val selectedBg = if (isDark) Color(0xFFEAE5DC).copy(alpha = 0.16f) else Color(0xFF171614).copy(alpha = 0.09f)
+    val pillShape = RoundedCornerShape(999.dp)
+    val hazeState = rememberHazeState()
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .background(canvasBg),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Back / Main screen toggle
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                    .padding(3.dp),
-            ) {
-                listOf(true to "Back", false to "Main").forEach { (isBackTab, label) ->
-                    val selected = editingBack == isBackTab
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                            .clickable { editingBack = isBackTab }
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            // Dark / Light theme toggle
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                    .padding(3.dp),
-            ) {
-                listOf(true to "Dark", false to "Light").forEach { (isDarkTab, label) ->
-                    val selected = editingDark == isDarkTab
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                            .clickable { editingDark = isDarkTab }
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        // Live WYSIWYG preview with drag & pinch-to-zoom
-        Box(
+        Column(
             modifier = Modifier
-                .weight(1f, fill = false)
-                .aspectRatio(targetW.toFloat() / targetH.toFloat())
-                .clip(RoundedCornerShape(28.dp))
-                .background(Color.Black)
-                .border(1.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(28.dp))
-                .pointerInput(editingBack, editingDark) {
-                    detectTransformGestures { _, pan, gestureZoom, _ ->
-                        zoom = (zoom * gestureZoom).coerceIn(1f, 2.5f)
-                        offsetX = (offsetX - pan.x / (size.width * 0.45f)).coerceIn(-1f, 1f)
-                        offsetY = (offsetY - pan.y / (size.height * 0.45f)).coerceIn(-1f, 1f)
-                    }
-                },
+                .fillMaxSize()
+                .hazeSource(hazeState)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp)
+                .padding(bottom = 72.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (bmp != null) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawIntoCanvas { canvas ->
-                        val baseScale = maxOf(size.width / bmp.width, size.height / bmp.height)
-                        val scale = baseScale * zoom
-                        val maxPanX = (bmp.width * scale - size.width).coerceAtLeast(0f)
-                        val maxPanY = (bmp.height * scale - size.height).coerceAtLeast(0f)
-                        val dx = -((offsetX + 1f) * 0.5f) * maxPanX
-                        val dy = -((offsetY + 1f) * 0.5f) * maxPanY
-                        val m = android.graphics.Matrix().apply {
-                            postScale(scale, scale)
-                            postTranslate(dx, dy)
-                            if (rotationDeg != 0f) {
-                                postRotate(rotationDeg, size.width * 0.5f, size.height * 0.5f)
-                            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Back / Main screen frosted capsule toggle
+                Row(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(if (isDark) Color(0xFF1D1C1B) else Color(0xFFF1EDE4))
+                        .border(0.75.dp, hairline, pillShape)
+                        .padding(3.dp),
+                ) {
+                    listOf(true to "Back", false to "Main").forEach { (isBackTab, label) ->
+                        val selected = editingBack == isBackTab
+                        Box(
+                            modifier = Modifier
+                                .clip(pillShape)
+                                .background(if (selected) selectedBg else Color.Transparent)
+                                .orbPressClickable { editingBack = isBackTab }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) fgStrong else fgMuted,
+                            )
                         }
-                        canvas.nativeCanvas.drawBitmap(bmp, m, drawPaint)
                     }
-                    if (editingBack) {
-                        // Subtle Razr 60 Ultra dual-camera cutout guide at bottom-right
-                        val r = size.width * 0.055f
-                        val cy = size.height * 0.88f
-                        drawCircle(Color.Black.copy(alpha = 0.65f), radius = r, center = Offset(size.width * 0.68f, cy))
-                        drawCircle(Color.Black.copy(alpha = 0.65f), radius = r, center = Offset(size.width * 0.84f, cy))
-                    } else {
-                        // Subtle hinge center line guide for main screen
+                }
+
+                // Dark / Light theme frosted capsule toggle
+                Row(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(if (isDark) Color(0xFF1D1C1B) else Color(0xFFF1EDE4))
+                        .border(0.75.dp, hairline, pillShape)
+                        .padding(3.dp),
+                ) {
+                    listOf(true to "Dark", false to "Light").forEach { (isDarkTab, label) ->
+                        val selected = editingDark == isDarkTab
+                        Box(
+                            modifier = Modifier
+                                .clip(pillShape)
+                                .background(if (selected) selectedBg else Color.Transparent)
+                                .orbPressClickable { editingDark = isDarkTab }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) fgStrong else fgMuted,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Live WYSIWYG preview with drag & pinch-to-zoom
+            Box(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .aspectRatio(targetW.toFloat() / targetH.toFloat())
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(Color.Black)
+                    .border(1.dp, hairline, RoundedCornerShape(28.dp))
+                    .pointerInput(editingBack, editingDark) {
+                        detectTransformGestures { _, pan, gestureZoom, _ ->
+                            zoom = (zoom * gestureZoom).coerceIn(1f, 2.5f)
+                            offsetX = (offsetX - pan.x / (size.width * 0.45f)).coerceIn(-1f, 1f)
+                            offsetY = (offsetY - pan.y / (size.height * 0.45f)).coerceIn(-1f, 1f)
+                        }
+                    },
+            ) {
+                if (bmp != null) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawIntoCanvas { canvas ->
+                            val baseScale = maxOf(size.width / bmp.width, size.height / bmp.height)
+                            val scale = baseScale * zoom
+                            val maxPanX = (bmp.width * scale - size.width).coerceAtLeast(0f)
+                            val maxPanY = (bmp.height * scale - size.height).coerceAtLeast(0f)
+                            val dx = -((offsetX + 1f) * 0.5f) * maxPanX
+                            val dy = -((offsetY + 1f) * 0.5f) * maxPanY
+                            val m = android.graphics.Matrix().apply {
+                                postScale(scale, scale)
+                                postTranslate(dx, dy)
+                                if (rotationDeg != 0f) {
+                                    postRotate(rotationDeg, size.width * 0.5f, size.height * 0.5f)
+                                }
+                            }
+                            canvas.nativeCanvas.drawBitmap(bmp, m, drawPaint)
+                        }
+                        if (editingBack) {
+                            // Subtle Razr 60 Ultra dual-camera cutout guide at bottom-right
+                            val r = size.width * 0.055f
+                            val cy = size.height * 0.88f
+                            drawCircle(Color.Black.copy(alpha = 0.65f), radius = r, center = Offset(size.width * 0.68f, cy))
+                            drawCircle(Color.Black.copy(alpha = 0.65f), radius = r, center = Offset(size.width * 0.84f, cy))
+                        } else {
+                            // Subtle hinge center line guide for main screen
+                            drawLine(
+                                Color.White.copy(alpha = 0.25f),
+                                Offset(0f, size.height * 0.5f),
+                                Offset(size.width, size.height * 0.5f),
+                                strokeWidth = 2f,
+                            )
+                        }
+                        // Subtle center crosshair
                         drawLine(
-                            Color.White.copy(alpha = 0.25f),
-                            Offset(0f, size.height * 0.5f),
-                            Offset(size.width, size.height * 0.5f),
+                            Color.White.copy(alpha = 0.28f),
+                            Offset(size.width * 0.5f, size.height * 0.46f),
+                            Offset(size.width * 0.5f, size.height * 0.54f),
+                            strokeWidth = 2f,
+                        )
+                        drawLine(
+                            Color.White.copy(alpha = 0.28f),
+                            Offset(size.width * 0.45f, size.height * 0.5f),
+                            Offset(size.width * 0.55f, size.height * 0.5f),
                             strokeWidth = 2f,
                         )
                     }
-                    // Subtle center crosshair
-                    drawLine(
-                        Color.White.copy(alpha = 0.28f),
-                        Offset(size.width * 0.5f, size.height * 0.46f),
-                        Offset(size.width * 0.5f, size.height * 0.54f),
-                        strokeWidth = 2f,
-                    )
-                    drawLine(
-                        Color.White.copy(alpha = 0.28f),
-                        Offset(size.width * 0.45f, size.height * 0.5f),
-                        Offset(size.width * 0.55f, size.height * 0.5f),
-                        strokeWidth = 2f,
-                    )
                 }
             }
+
+            Spacer(Modifier.height(12.dp))
+
+            val sliderColors = SliderDefaults.colors(
+                thumbColor = fgStrong,
+                activeTrackColor = fgStrong.copy(alpha = 0.72f),
+                inactiveTrackColor = hairline,
+            )
+
+            Text(
+                "Horizontal  ${(offsetX * 100).roundToInt()}%",
+                fontFamily = OrbMonoFontFamily,
+                fontSize = 11.sp,
+                color = fgMuted,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Slider(value = offsetX, onValueChange = { offsetX = it }, valueRange = -1f..1f, colors = sliderColors)
+
+            Text(
+                "Vertical  ${(offsetY * 100).roundToInt()}%",
+                fontFamily = OrbMonoFontFamily,
+                fontSize = 11.sp,
+                color = fgMuted,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Slider(value = offsetY, onValueChange = { offsetY = it }, valueRange = -1f..1f, colors = sliderColors)
+
+            Text(
+                "Zoom  ${String.format("%.2f", zoom)}×",
+                fontFamily = OrbMonoFontFamily,
+                fontSize = 11.sp,
+                color = fgMuted,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Slider(value = zoom, onValueChange = { zoom = it }, valueRange = 1f..2.5f, colors = sliderColors)
+
+            Text(
+                "Rotate  ${String.format("%.1f", rotationDeg)}°",
+                fontFamily = OrbMonoFontFamily,
+                fontSize = 11.sp,
+                color = fgMuted,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Slider(value = rotationDeg, onValueChange = { rotationDeg = it }, valueRange = -45f..45f, colors = sliderColors)
         }
 
-        Spacer(Modifier.height(12.dp))
-
-        Text("Horizontal (${(offsetX * 100).roundToInt()}%)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
-        Slider(value = offsetX, onValueChange = { offsetX = it }, valueRange = -1f..1f)
-
-        Text("Vertical (${(offsetY * 100).roundToInt()}%)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
-        Slider(value = offsetY, onValueChange = { offsetY = it }, valueRange = -1f..1f)
-
-        Text("Zoom (${String.format("%.2f", zoom)}×)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
-        Slider(value = zoom, onValueChange = { zoom = it }, valueRange = 1f..2.5f)
-
-        Text("Rotate (${String.format("%.1f", rotationDeg)}°)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
-        Slider(value = rotationDeg, onValueChange = { rotationDeg = it }, valueRange = -45f..45f)
-
-        Spacer(Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        // Floating Folio-style frosted-glass bottom action island
+        Box(
+            modifier = Modifier
+                .align(if (isCoverScreen) Alignment.BottomStart else Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .then(
+                    if (isCoverScreen) {
+                        Modifier.padding(start = 10.dp, end = 148.dp, bottom = 10.dp)
+                    } else {
+                        Modifier.padding(bottom = 14.dp)
+                    },
+                )
+                .clip(pillShape)
+                .hazeBlur(
+                    input = HazeInput.Backdrop(hazeState),
+                    style = HazeBlurStyle {
+                        backgroundColor(glassBg)
+                        blurRadius(22.dp)
+                        colorEffects(listOf(HazeColorEffect.tint(glassTint)))
+                    },
+                )
+                .border(0.75.dp, hairline, pillShape),
         ) {
-            OutlinedButton(
-                onClick = { pickImageLauncher.launch("image/*") },
-                modifier = Modifier.weight(1f),
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Image", maxLines = 1)
-            }
-            OutlinedButton(
-                enabled = !applying,
-                onClick = {
-                    applying = true
-                    scope.launch {
-                        val ok = withContext(Dispatchers.IO) {
-                            CoverWallpaperPrefs.rotateSource90(editingDark)
-                        }
-                        applying = false
-                        if (ok) {
-                            reloadNonce++
-                            MonolithLiveWallpaperService.requestReload()
-                        }
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("90°", maxLines = 1)
-            }
-            OutlinedButton(
-                onClick = {
-                    offsetX = 0f
-                    offsetY = 0f
-                    rotationDeg = 0f
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("Center", maxLines = 1)
-            }
-            Button(
-                enabled = !applying,
-                onClick = {
-                    applying = true
-                    val cfg = CoverWallpaperPrefs.CropConfig(offsetX, offsetY, zoom, rotationDeg)
-                    scope.launch {
-                        val ok = withContext(Dispatchers.IO) {
-                            if (editingBack) {
-                                CoverWallpaperPrefs.save(context, editingDark, cfg)
-                                MonolithLiveWallpaperService.requestReload()
-                                CoverWallpaperPrefs.renderAndApply(context, editingDark, forceRegenerate = true, reloadSystemUi = false)
-                            } else {
-                                CoverWallpaperPrefs.saveMain(context, editingDark, cfg)
-                                MonolithLiveWallpaperService.requestReload()
-                                true
+                Box(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .orbPressClickable { pickImageLauncher.launch("image/*") }
+                        .padding(horizontal = 13.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        "Image",
+                        fontFamily = OrbBodyFontFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = fgStrong,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .orbPressClickable(enabled = !applying) {
+                            applying = true
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    CoverWallpaperPrefs.rotateSource90(editingDark)
+                                }
+                                applying = false
+                                if (ok) {
+                                    reloadNonce++
+                                    MonolithLiveWallpaperService.requestReload()
+                                }
                             }
                         }
-                        applying = false
-                        val targetLabel = if (editingBack) "Back" else "Main"
-                        val themeLabel = if (editingDark) "Dark" else "Light"
-                        Toast.makeText(
-                            context,
-                            if (ok) "Applied $targetLabel ($themeLabel)" else "Failed to apply",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                modifier = Modifier.weight(1.2f),
-            ) {
-                Text(if (applying) "…" else "Apply", maxLines = 1)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        "90°",
+                        fontFamily = OrbMonoFontFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = fgMuted,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .orbPressClickable {
+                            offsetX = 0f
+                            offsetY = 0f
+                            rotationDeg = 0f
+                        }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        "Center",
+                        fontFamily = OrbBodyFontFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = fgMuted,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(fgStrong)
+                        .orbPressClickable(enabled = !applying) {
+                            applying = true
+                            val cfg = CoverWallpaperPrefs.CropConfig(offsetX, offsetY, zoom, rotationDeg)
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    if (editingBack) {
+                                        CoverWallpaperPrefs.save(context, editingDark, cfg)
+                                        MonolithLiveWallpaperService.requestReload()
+                                        CoverWallpaperPrefs.renderAndApply(
+                                            context,
+                                            editingDark,
+                                            forceRegenerate = true,
+                                            reloadSystemUi = false,
+                                        )
+                                    } else {
+                                        CoverWallpaperPrefs.saveMain(context, editingDark, cfg)
+                                        MonolithLiveWallpaperService.requestReload()
+                                        true
+                                    }
+                                }
+                                applying = false
+                                val targetLabel = if (editingBack) "Back" else "Main"
+                                val themeLabel = if (editingDark) "Dark" else "Light"
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "Applied $targetLabel ($themeLabel)" else "Failed to apply",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        if (applying) "…" else "Apply",
+                        fontFamily = OrbBodyFontFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = canvasBg,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
