@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -88,6 +89,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 data class StarshipMedia(
@@ -159,13 +161,24 @@ private class StarshipOverlayOwner : LifecycleOwner, ViewModelStoreOwner, SavedS
 class StarshipShellService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var mainWindowContext: Context? = null
     private var windowManager: WindowManager? = null
+    private var displayManager: android.hardware.display.DisplayManager? = null
+    private var displayListener: android.hardware.display.DisplayManager.DisplayListener? = null
     private var composeView: ComposeView? = null
+    private var auraViewRef: ComposeView? = null
+    private var auraParamsRef: WindowManager.LayoutParams? = null
+    private var backdropViewRef: View? = null
+    private var backdropParamsRef: WindowManager.LayoutParams? = null
+    private var bottomDialogRef: android.app.Dialog? = null
+    private var coverWindowManager: WindowManager? = null
+    private var coverIslandViewRef: ComposeView? = null
     private var overlayOwner: StarshipOverlayOwner? = null
     private var mediaManager: MediaSessionManager? = null
     private var connectivityManager: ConnectivityManager? = null
     private var wifiSignalCallback: ConnectivityManager.NetworkCallback? = null
     private var lastAppliedDark: Boolean? = null
+    private val mainDisplayOn = MutableStateFlow(true)
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
         syncMedia(list)
@@ -197,6 +210,10 @@ class StarshipShellService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         syncWallpaperForMode(isNightMode(newConfig))
+        mainHandler.post {
+            mainDisplayOn.value = isMainDisplayActive()
+            syncMainOverlayBounds()
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -356,13 +373,40 @@ class StarshipShellService : Service() {
         } catch (_: Throwable) {
         }
         wifiSignalCallback = null
-        composeView?.let { v ->
+        displayListener?.let { listener ->
+            try {
+                displayManager?.unregisterDisplayListener(listener)
+            } catch (_: Throwable) {
+            }
+        }
+        displayListener = null
+        bottomDialogRef?.let { d ->
+            try {
+                if (d.isShowing) d.dismiss()
+            } catch (_: Throwable) {
+            }
+        }
+        bottomDialogRef = null
+        listOfNotNull(composeView, auraViewRef, backdropViewRef).forEach { v ->
             try {
                 windowManager?.removeView(v)
             } catch (_: Throwable) {
             }
         }
         composeView = null
+        auraViewRef = null
+        auraParamsRef = null
+        backdropViewRef = null
+        backdropParamsRef = null
+        coverIslandViewRef?.let { v ->
+            try {
+                coverWindowManager?.removeView(v)
+            } catch (_: Throwable) {
+            }
+        }
+        coverIslandViewRef = null
+        coverWindowManager = null
+        mainWindowContext = null
         overlayOwner?.stop()
         overlayOwner = null
         super.onDestroy()
@@ -514,17 +558,141 @@ class StarshipShellService : Service() {
         }
     }
 
+    private fun isMainDisplayActive(): Boolean {
+        val dm = displayManager
+            ?: (getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager)
+            ?: return true
+        val d0 = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        val d1 = dm.displays.firstOrNull {
+            it.displayId != android.view.Display.DEFAULT_DISPLAY &&
+                it.state == android.view.Display.STATE_ON
+        }
+        if (d1 != null && (d0 == null || d0.state != android.view.Display.STATE_ON)) {
+            return false
+        }
+        return d0 == null || d0.state == android.view.Display.STATE_ON
+    }
+
+    private fun resolveMainDisplayBounds(wm: WindowManager): android.graphics.Rect {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            wm.maximumWindowMetrics.bounds
+        } else {
+            val dm = (mainWindowContext ?: this).resources.displayMetrics
+            android.graphics.Rect(0, 0, dm.widthPixels, dm.heightPixels)
+        }
+    }
+
+    private fun syncMainOverlayBounds(forceUpdateAura: Boolean = false) {
+        val wm = windowManager ?: return
+        val bounds = resolveMainDisplayBounds(wm)
+        val w = bounds.width()
+        val h = bounds.height()
+        if (w <= 0 || h <= 0) return
+
+        val aura = auraViewRef
+        val auraLp = auraParamsRef
+        if (aura != null && auraLp != null) {
+            val changed = auraLp.width != w ||
+                auraLp.height != h ||
+                auraLp.x != 0 ||
+                auraLp.y != 0 ||
+                auraLp.gravity != (Gravity.TOP or Gravity.START)
+            if (changed || forceUpdateAura) {
+                auraLp.width = w
+                auraLp.height = h
+                auraLp.x = 0
+                auraLp.y = 0
+                auraLp.gravity = Gravity.TOP or Gravity.START
+                try {
+                    wm.updateViewLayout(aura, auraLp)
+                } catch (_: Throwable) {
+                }
+                aura.requestLayout()
+            }
+        }
+
+        val backdrop = backdropViewRef
+        val backdropLp = backdropParamsRef
+        if (backdrop != null && backdropLp != null) {
+            if (backdropLp.width != w ||
+                backdropLp.height != h ||
+                backdropLp.x != 0 ||
+                backdropLp.y != 0 ||
+                backdropLp.gravity != (Gravity.TOP or Gravity.START)
+            ) {
+                backdropLp.width = w
+                backdropLp.height = h
+                backdropLp.x = 0
+                backdropLp.y = 0
+                backdropLp.gravity = Gravity.TOP or Gravity.START
+                try {
+                    wm.updateViewLayout(backdrop, backdropLp)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        val dialog = bottomDialogRef
+        if (dialog != null) {
+            val density = (mainWindowContext ?: this).resources.displayMetrics.density
+            val hPad = (18 * density).toInt()
+            val vPad = (22 * density).toInt()
+            val cardWidth = (w - hPad * 2).coerceAtLeast(240)
+            dialog.window?.let { win ->
+                if (win.attributes.width != cardWidth || win.attributes.y != vPad) {
+                    win.setLayout(cardWidth, WindowManager.LayoutParams.WRAP_CONTENT)
+                    win.attributes = win.attributes.apply { y = vPad }
+                }
+            }
+        }
+    }
+
     private fun attachOverlay() {
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+        displayManager = dm
+        val defaultDisplay = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        val mainCtx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && defaultDisplay != null) {
+            createDisplayContext(defaultDisplay)
+                .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+        } else {
+            this
+        }
+        mainWindowContext = mainCtx
+        val wm = mainCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         windowManager = wm
+        mainDisplayOn.value = isMainDisplayActive()
+
+        val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {
+                mainDisplayOn.value = isMainDisplayActive()
+                syncMainOverlayBounds()
+            }
+
+            override fun onDisplayRemoved(displayId: Int) {
+                mainDisplayOn.value = isMainDisplayActive()
+                syncMainOverlayBounds()
+            }
+
+            override fun onDisplayChanged(displayId: Int) {
+                val active = isMainDisplayActive()
+                val switchedToMain = active && !mainDisplayOn.value
+                mainDisplayOn.value = active
+                if (active) {
+                    syncMainOverlayBounds(forceUpdateAura = switchedToMain)
+                }
+            }
+        }
+        displayListener = listener
+        dm.registerDisplayListener(listener, mainHandler)
 
         val metrics = wm.currentWindowMetrics
+        val mainBounds = resolveMainDisplayBounds(wm)
         val cutoutRect = metrics.windowInsets.displayCutout?.boundingRects?.firstOrNull()
-        val density = resources.displayMetrics.density
+        val density = mainCtx.resources.displayMetrics.density
         val cutoutBottomPx = cutoutRect?.bottom?.takeIf { it > 0 } ?: (43 * density).toInt()
         val topOffsetPx = (6 * density).toInt()
         val activePillHeightDp = ((cutoutBottomPx - topOffsetPx) / density + 6f).coerceIn(38f, 48f)
-        val cutoutWidthDp = if (cutoutRect != null && cutoutRect.width() < metrics.bounds.width() / 2) {
+        val cutoutWidthDp = if (cutoutRect != null && cutoutRect.width() < mainBounds.width() / 2) {
             (cutoutRect.width() / density).coerceIn(34f, 44f)
         } else {
             39f
@@ -533,7 +701,7 @@ class StarshipShellService : Service() {
         val owner = StarshipOverlayOwner().also { it.start() }
         overlayOwner = owner
 
-        val view = ComposeView(this).apply {
+        val view = ComposeView(mainCtx).apply {
             setViewTreeLifecycleOwner(owner)
             setViewTreeViewModelStoreOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
@@ -574,33 +742,25 @@ class StarshipShellService : Service() {
         wm.addView(view, params)
         composeView = view
 
-        // Paloma fullscreen non-touchable perimeter aura overlay
-        val auraView = ComposeView(this).apply {
+        // Paloma fullscreen non-touchable perimeter aura overlay (pinned to Display #0 WindowContext)
+        val auraView = ComposeView(mainCtx).apply {
             setViewTreeLifecycleOwner(owner)
             setViewTreeViewModelStoreOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
             setContent {
                 val pUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
-                val dark = isNightMode(resources.configuration)
-                val show = pUi.overlayVisible &&
-                    (pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening ||
-                        pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Thinking ||
-                        pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Streaming ||
-                        pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone)
-                SideEffect {
-                    val target = if (show) View.VISIBLE else View.GONE
-                    if (this.visibility != target) this.visibility = target
-                }
+                val dark = isNightMode(applicationContext.resources.configuration)
                 de.mm20.launcher2.ui.starship.paloma.PalomaPerimeterAura(
                     phase = pUi.phase,
                     amplitude = pUi.micAmplitude,
                     isDark = dark,
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
         }
         val auraParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
+            mainBounds.width().takeIf { it > 0 } ?: WindowManager.LayoutParams.MATCH_PARENT,
+            mainBounds.height().takeIf { it > 0 } ?: WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -608,15 +768,21 @@ class StarshipShellService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = 0
             fitInsetsTypes = 0
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
         }
+        auraViewRef = auraView
+        auraParamsRef = auraParams
+
         // Tap-to-unblur backdrop: added BEFORE auraView so the glowing perimeter border
         // renders cleanly IN FRONT OF the fullscreen blur on the main screen.
-        val backdropView = View(this).apply {
+        val backdropView = View(mainCtx).apply {
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
             setOnClickListener {
                 de.mm20.launcher2.ui.starship.paloma.PalomaHarness.releaseBackdropBlur()
@@ -624,72 +790,32 @@ class StarshipShellService : Service() {
             visibility = View.GONE
         }
         val backdropParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
+            mainBounds.width().takeIf { it > 0 } ?: WindowManager.LayoutParams.MATCH_PARENT,
+            mainBounds.height().takeIf { it > 0 } ?: WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_BLUR_BEHIND,
             PixelFormat.TRANSLUCENT,
         ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = 0
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 blurBehindRadius = (24 * density).toInt()
             }
         }
+        backdropViewRef = backdropView
+        backdropParamsRef = backdropParams
         wm.addView(backdropView, backdropParams)
 
         auraView.visibility = View.GONE
         wm.addView(auraView, auraParams)
 
-        // Drive backdrop blur directly from PalomaHarness.state on the Main thread (zero Compose
-        // lifecycle lag) so phone control or tap-to-unblur clears BLUR_BEHIND in <1ms.
-        serviceScope.launch(Dispatchers.Main) {
-            var lastBlur: Boolean? = null
-            de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collect { pUi ->
-                val controlling = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
-                val wantBlur = pUi.overlayVisible && !controlling && pUi.backdropBlurEnabled
-                val keepAwake = pUi.overlayVisible || controlling
-                val curKeepAwake = (params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
-                if (keepAwake != curKeepAwake) {
-                    if (keepAwake) {
-                        params.flags = params.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-                    } else {
-                        params.flags = params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
-                    }
-                    try {
-                        wm.updateViewLayout(view, params)
-                    } catch (_: Throwable) {
-                    }
-                }
-                android.util.Log.d("PalomaBlur", "phase=${pUi.phase} overlay=${pUi.overlayVisible} blurEnabled=${pUi.backdropBlurEnabled} -> wantBlur=$wantBlur")
-                if (wantBlur != lastBlur) {
-                    lastBlur = wantBlur
-                    if (wantBlur) {
-                        backdropParams.flags = backdropParams.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            backdropParams.blurBehindRadius = (24 * density).toInt()
-                        }
-                        backdropView.visibility = View.VISIBLE
-                    } else {
-                        backdropParams.flags = backdropParams.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            backdropParams.blurBehindRadius = 0
-                        }
-                        backdropView.visibility = View.GONE
-                    }
-                    try {
-                        wm.updateViewLayout(backdropView, backdropParams)
-                    } catch (t: Throwable) {
-                        android.util.Log.e("PalomaBlur", "updateViewLayout failed", t)
-                    }
-                }
-            }
-        }
-
         // Paloma bottom frosted reply card hosted in a lightweight overlay Dialog so Android 12+
         // Window.setBackgroundBlurRadius gives the card its OWN hardware frosted-glass blur
         // independent of the fullscreen backdrop blur.
-        val bottomDialog = android.app.Dialog(this, android.R.style.Theme_Translucent_NoTitleBar).apply {
+        val bottomDialog = android.app.Dialog(mainCtx, android.R.style.Theme_Translucent_NoTitleBar).apply {
             setCancelable(false)
             window?.apply {
                 setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
@@ -709,7 +835,7 @@ class StarshipShellService : Service() {
                 setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
                 val hPad = (18 * density).toInt()
                 val vPad = (22 * density).toInt()
-                val cardWidth = (resources.displayMetrics.widthPixels - hPad * 2).coerceAtLeast(240)
+                val cardWidth = (mainBounds.width() - hPad * 2).coerceAtLeast(240)
                 setLayout(cardWidth, WindowManager.LayoutParams.WRAP_CONTENT)
                 attributes = attributes.apply {
                     y = vPad
@@ -721,14 +847,14 @@ class StarshipShellService : Service() {
                 setBackgroundDrawable(cardOutline)
             }
         }
-        val bottomView = ComposeView(this).apply {
+        bottomDialogRef = bottomDialog
+        val bottomView = ComposeView(mainCtx).apply {
             setViewTreeLifecycleOwner(owner)
             setViewTreeViewModelStoreOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
             setContent {
                 val pUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
-                val dark = isNightMode(resources.configuration)
-                val show = pUi.overlayVisible
+                val dark = isNightMode(applicationContext.resources.configuration)
 
                 de.mm20.launcher2.ui.starship.paloma.PalomaBottomOverlayCard(
                     ui = pUi,
@@ -756,20 +882,88 @@ class StarshipShellService : Service() {
             decor.setViewTreeSavedStateRegistryOwner(owner)
         }
 
-        // Drive bottomDialog visibility + independent card-local blur directly on Main thread
+        // Drive aura, backdrop blur, and bottomDialog directly from (PalomaHarness.state, mainDisplayOn)
+        // on the Main thread so Display #0 overlays never activate while folded on Display #1 and always
+        // refresh their WindowManager bounds from Display #0 maximumWindowMetrics before showing.
         serviceScope.launch(Dispatchers.Main) {
+            var lastBlur: Boolean? = null
+            var lastAura: Boolean? = null
             var lastBlurRadius = -1
-            de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collect { pUi ->
-                val show = pUi.overlayVisible
+            combine(
+                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state,
+                mainDisplayOn,
+            ) { pUi, mainOn -> pUi to mainOn }.collect { (pUi, mainOn) ->
+                val activeMain = mainOn && isMainDisplayActive()
                 val controlling = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
+                val auraPhase = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening ||
+                    pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Thinking ||
+                    pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Streaming ||
+                    controlling
+                val wantAura = activeMain && pUi.overlayVisible && auraPhase
+                val wantBlur = activeMain && pUi.overlayVisible && !controlling && pUi.backdropBlurEnabled
+                val wantBottom = activeMain && pUi.overlayVisible
+                val keepAwake = activeMain && (pUi.overlayVisible || controlling)
+
+                val curKeepAwake = (params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+                if (keepAwake != curKeepAwake) {
+                    if (keepAwake) {
+                        params.flags = params.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                    } else {
+                        params.flags = params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
+                    }
+                    try {
+                        wm.updateViewLayout(view, params)
+                    } catch (_: Throwable) {
+                    }
+                }
+
+                if (wantAura != lastAura) {
+                    lastAura = wantAura
+                    if (wantAura) {
+                        syncMainOverlayBounds(forceUpdateAura = true)
+                        auraView.visibility = View.VISIBLE
+                        auraView.requestLayout()
+                    } else {
+                        auraView.visibility = View.GONE
+                    }
+                }
+
+                android.util.Log.d(
+                    "PalomaBlur",
+                    "phase=${pUi.phase} overlay=${pUi.overlayVisible} mainOn=$activeMain blurEnabled=${pUi.backdropBlurEnabled} -> wantBlur=$wantBlur wantAura=$wantAura"
+                )
+                if (wantBlur != lastBlur) {
+                    lastBlur = wantBlur
+                    if (wantBlur) {
+                        syncMainOverlayBounds()
+                        backdropParams.flags = backdropParams.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            backdropParams.blurBehindRadius = (24 * density).toInt()
+                        }
+                        backdropView.visibility = View.VISIBLE
+                    } else {
+                        backdropParams.flags = backdropParams.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            backdropParams.blurBehindRadius = 0
+                        }
+                        backdropView.visibility = View.GONE
+                    }
+                    try {
+                        wm.updateViewLayout(backdropView, backdropParams)
+                    } catch (t: Throwable) {
+                        android.util.Log.e("PalomaBlur", "updateViewLayout failed", t)
+                    }
+                }
+
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val targetBlur = if (show && !controlling) (24 * density).toInt() else 0
+                    val targetBlur = if (wantBottom && !controlling) (24 * density).toInt() else 0
                     if (targetBlur != lastBlurRadius) {
                         lastBlurRadius = targetBlur
                         bottomDialog.window?.setBackgroundBlurRadius(targetBlur)
                     }
                 }
-                if (show) {
+                if (wantBottom) {
+                    syncMainOverlayBounds()
                     if (!bottomDialog.isShowing) {
                         try { bottomDialog.show() } catch (_: Throwable) {}
                     }
@@ -784,11 +978,11 @@ class StarshipShellService : Service() {
         // External cover screen (Display #1) bottom-left Dynamic Island pill next to the cameras
         // so Paloma stays visible & animated even when Chrome/other apps occupy the top half.
         try {
-            val dm = getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
             val coverDisplay = dm.displays.firstOrNull { it.displayId != android.view.Display.DEFAULT_DISPLAY }
             if (coverDisplay != null) {
                 val coverCtx = createDisplayContext(coverDisplay)
                 val coverWm = coverCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                coverWindowManager = coverWm
                 val coverIslandView = ComposeView(coverCtx).apply {
                     setViewTreeLifecycleOwner(owner)
                     setViewTreeViewModelStoreOwner(owner)
@@ -915,6 +1109,7 @@ class StarshipShellService : Service() {
                 }
                 coverIslandView.visibility = View.GONE
                 coverWm.addView(coverIslandView, coverParams)
+                coverIslandViewRef = coverIslandView
             }
         } catch (t: Throwable) {
             android.util.Log.w("StarshipShell", "Cover Display #1 island attach skipped: ${t.message}")
