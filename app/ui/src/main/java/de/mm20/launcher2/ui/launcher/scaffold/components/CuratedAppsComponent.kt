@@ -4,9 +4,12 @@ import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -80,6 +83,39 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
 
     override val drawBackground: Boolean = false
     override val survivesPause: Boolean = true
+    override val hasIme: Boolean = true
+
+    internal var editMode by mutableStateOf(false)
+        private set
+    internal var showPicker by mutableStateOf(false)
+        private set
+    internal var pickerQuery by mutableStateOf("")
+        private set
+    internal var onPickerSubmitFirstMatch: (() -> Unit)? = null
+
+    internal fun openPickerFromSearchBar() {
+        showPicker = true
+    }
+
+    internal fun updatePickerQuery(query: String) {
+        pickerQuery = query
+        if (query.isNotEmpty() && !showPicker) {
+            showPicker = true
+        }
+    }
+
+    internal fun closePicker(state: LauncherScaffoldState? = null) {
+        showPicker = false
+        pickerQuery = ""
+        if (state != null) {
+            state.isSearchBarFocused = false
+        }
+    }
+
+    internal fun exitEditMode(state: LauncherScaffoldState? = null) {
+        closePicker(state)
+        editMode = false
+    }
 
     private const val PREFS_NAME = "monolith_curated_apps"
     private const val KEY_PACKAGES = "pinned_packages"
@@ -124,8 +160,17 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
             prefs.edit().putString(KEY_PACKAGES, updated.joinToString(",")).apply()
         }
 
-        var editMode by remember { mutableStateOf(false) }
-        var showPicker by remember { mutableStateOf(false) }
+        val focusManager = LocalFocusManager.current
+
+        BackHandler(enabled = showPicker || editMode) {
+            if (showPicker) {
+                closePicker(state)
+                focusManager.clearFocus()
+            } else {
+                exitEditMode(state)
+                focusManager.clearFocus()
+            }
+        }
 
         val pinnedApps = remember(pinnedPkgs, byKey) {
             pinnedPkgs.mapNotNull { byKey[it] }
@@ -195,7 +240,14 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                         LauncherCard(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .clickable { editMode = !editMode },
+                                .clickable {
+                                    if (editMode) {
+                                        exitEditMode(state)
+                                        focusManager.clearFocus()
+                                    } else {
+                                        editMode = true
+                                    }
+                                },
                             backgroundOpacity = 0.40f,
                             shape = RoundedCornerShape(999.dp),
                         ) {
@@ -257,7 +309,14 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                                                 launchApp(context, app)
                                             }
                                         },
-                                        onLongClick = { editMode = !editMode },
+                                        onLongClick = {
+                                            if (editMode) {
+                                                exitEditMode(state)
+                                                focusManager.clearFocus()
+                                            } else {
+                                                editMode = true
+                                            }
+                                        },
                                     )
                                     .padding(vertical = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -353,8 +412,33 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                 enter = fadeIn(),
                 exit = fadeOut(),
             ) {
+                val filteredApps = remember(pickerQuery, allInstalled) {
+                    val q = pickerQuery.trim().lowercase()
+                    if (q.isEmpty()) allInstalled
+                    else allInstalled.filter {
+                        it.label.lowercase().contains(q) || it.key.lowercase().contains(q)
+                    }
+                }
+                DisposableEffect(filteredApps, pinnedPkgs) {
+                    onPickerSubmitFirstMatch = {
+                        val candidate = filteredApps.firstOrNull { !pinnedPkgs.contains(it.key) }
+                            ?: filteredApps.firstOrNull()
+                        if (candidate != null) {
+                            if (!pinnedPkgs.contains(candidate.key)) {
+                                persist(pinnedPkgs + candidate.key)
+                            }
+                            pickerQuery = ""
+                        }
+                    }
+                    onDispose {
+                        onPickerSubmitFirstMatch = null
+                    }
+                }
                 AppPickerSheet(
-                    allApps = allInstalled,
+                    filteredApps = filteredApps,
+                    query = pickerQuery,
+                    onQueryChange = { pickerQuery = it },
+                    showInlineFilter = !editMode,
                     selectedPkgs = pinnedPkgs.toSet(),
                     onToggle = { pkg ->
                         val next = if (pinnedPkgs.contains(pkg)) {
@@ -364,7 +448,10 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                         }
                         persist(next)
                     },
-                    onClose = { showPicker = false },
+                    onClose = {
+                        closePicker(state)
+                        focusManager.clearFocus()
+                    },
                 )
             }
         }
@@ -372,18 +459,14 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
 
     @Composable
     private fun AppPickerSheet(
-        allApps: List<CuratedAppInfo>,
+        filteredApps: List<CuratedAppInfo>,
+        query: String,
+        onQueryChange: (String) -> Unit,
+        showInlineFilter: Boolean,
         selectedPkgs: Set<String>,
         onToggle: (String) -> Unit,
         onClose: () -> Unit,
     ) {
-        var query by remember { mutableStateOf("") }
-        val filtered = remember(query, allApps) {
-            val q = query.trim().lowercase()
-            if (q.isEmpty()) allApps
-            else allApps.filter { it.label.lowercase().contains(q) || it.key.lowercase().contains(q) }
-        }
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -426,30 +509,32 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                         )
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                    ) {
-                        if (query.isEmpty()) {
-                            Text(
-                                text = "Filter apps…",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (showInlineFilter) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            if (query.isEmpty()) {
+                                Text(
+                                    text = "Filter apps…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            BasicTextField(
+                                value = query,
+                                onValueChange = onQueryChange,
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurface,
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
 
                     LazyColumn(
@@ -457,7 +542,7 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
                             .fillMaxWidth()
                             .weight(1f),
                     ) {
-                        items(filtered, key = { it.key }) { app ->
+                        items(filteredApps, key = { it.key }) { app ->
                             val checked = selectedPkgs.contains(app.key)
                             Row(
                                 modifier = Modifier
@@ -581,6 +666,7 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
     }
 
     override suspend fun onDismiss(state: LauncherScaffoldState) {
+        exitEditMode(state)
         super.onDismiss(state)
     }
 }
