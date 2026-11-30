@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.UserManager
 import de.mm20.launcher2.ui.starship.paloma.PalomaConfig
 import de.mm20.launcher2.ui.starship.paloma.PalomaMcpClients
 import java.io.File
@@ -129,6 +130,8 @@ object RelayStore {
     @Synchronized
     fun init(context: Context) {
         if (dbHelper == null) {
+            val um = context.applicationContext.getSystemService(UserManager::class.java)
+            if (um != null && !um.isUserUnlocked) return
             dbHelper = RelayDbHelper(context.applicationContext)
             refreshContacts()
         }

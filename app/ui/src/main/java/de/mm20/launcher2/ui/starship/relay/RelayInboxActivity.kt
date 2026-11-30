@@ -16,17 +16,18 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -69,9 +70,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.LinkAnnotation
@@ -80,6 +88,7 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -92,6 +101,13 @@ import coil.request.ImageRequest
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbBodyFontFamily
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbDisplaySerifFontFamily
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbMonoFontFamily
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -179,11 +195,14 @@ private fun relayPalette(isDark: Boolean): RelayPalette = if (isDark) {
 }
 
 private val URL_REGEX = Regex("https?://[^\\s<>\"'\\)]+", RegexOption.IGNORE_CASE)
+private val MONOLITH_HEART_ROSE = Color(0xFFEF7F8B)
+private val MONOLITH_FROSTED_HAIRLINE_DARK = Color(0xFFEAE5DC).copy(alpha = 0.20f)
+private val MONOLITH_FROSTED_HAIRLINE_LIGHT = Color(0xFF171614).copy(alpha = 0.12f)
 
 private sealed interface InboxFilter {
     data object All : InboxFilter
     data object Unread : InboxFilter
-    data class Channel(val channel: RelayChannel) : InboxFilter
+    data object Favorites : InboxFilter
     data object Alerts : InboxFilter
     data object Archived : InboxFilter
 }
@@ -628,6 +647,9 @@ private fun RelayConversationList(
             isTransactionalSmsSender(c.displayName, c.identities, c.lastMessage?.body)
         }.map { it.id }.toSet()
     }
+    val favoritesCount = remember(contacts) {
+        contacts.count { !it.isArchived && it.isPinned }
+    }
     val archivedCount = remember(contacts) { contacts.count { it.isArchived } }
     val alertsCount = remember(contacts, transactionalIds) {
         contacts.count { !it.isArchived && it.id in transactionalIds }
@@ -651,10 +673,10 @@ private fun RelayConversationList(
     val filtered = remember(contacts, activeFilter, trimmedQuery, transactionalIds) {
         contacts.filter { c ->
             val isAlert = c.id in transactionalIds
-            val matchesFilter = when (val f = activeFilter) {
+            val matchesFilter = when (activeFilter) {
                 InboxFilter.All -> !c.isArchived && (trimmedQuery.isNotEmpty() || !isAlert)
                 InboxFilter.Unread -> !c.isArchived && !isAlert && c.unreadLocalCount > 0
-                is InboxFilter.Channel -> !c.isArchived && c.identities.any { it.channel == f.channel }
+                InboxFilter.Favorites -> !c.isArchived && c.isPinned
                 InboxFilter.Alerts -> !c.isArchived && isAlert
                 InboxFilter.Archived -> c.isArchived
             }
@@ -665,11 +687,15 @@ private fun RelayConversationList(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(top = 12.dp),
-    ) {
+    val listHazeState = rememberHazeState()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = listHazeState)
+                .padding(top = 12.dp),
+        ) {
         // Header
         val totalUnread = contacts.filter { !it.isArchived && it.id !in transactionalIds }.sumOf { it.unreadLocalCount }
         Column(
@@ -858,86 +884,38 @@ private fun RelayConversationList(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Quiet Monochrome Filter Pills
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            FilterPill(
-                label = "All",
-                selected = activeFilter is InboxFilter.All,
-                palette = palette,
-                onClick = { activeFilter = InboxFilter.All },
-            )
-            if (unreadThreadsCount > 0 || activeFilter is InboxFilter.Unread) {
-                FilterPill(
-                    label = if (unreadThreadsCount > 0) "Unread · $unreadThreadsCount" else "Unread",
-                    selected = activeFilter is InboxFilter.Unread,
-                    palette = palette,
-                    onClick = {
-                        activeFilter = if (activeFilter is InboxFilter.Unread) InboxFilter.All else InboxFilter.Unread
-                    },
-                )
-            }
-            RelayChannel.entries.forEach { ch ->
-                val isSel = (activeFilter as? InboxFilter.Channel)?.channel == ch
-                FilterPill(
-                    label = ch.label,
-                    selected = isSel,
-                    palette = palette,
-                    onClick = {
-                        activeFilter = if (isSel) InboxFilter.All else InboxFilter.Channel(ch)
-                    },
-                )
-            }
-            if (alertsCount > 0 || activeFilter is InboxFilter.Alerts) {
-                FilterPill(
-                    label = if (alertsCount > 0) "Alerts · $alertsCount" else "Alerts",
-                    selected = activeFilter is InboxFilter.Alerts,
-                    palette = palette,
-                    onClick = {
-                        activeFilter = if (activeFilter is InboxFilter.Alerts) InboxFilter.All else InboxFilter.Alerts
-                    },
-                )
-            }
-            if (archivedCount > 0 || activeFilter is InboxFilter.Archived) {
-                FilterPill(
-                    label = if (archivedCount > 0) "Archived · $archivedCount" else "Archived",
-                    selected = activeFilter is InboxFilter.Archived,
-                    palette = palette,
-                    onClick = {
-                        activeFilter = if (activeFilter is InboxFilter.Archived) InboxFilter.All else InboxFilter.Archived
-                    },
-                )
-            }
-        }
-
         Box(modifier = Modifier.fillMaxWidth().height(0.5.dp).background(palette.divider))
 
         val showMessageHits = trimmedQuery.length >= 2 && messageHits.isNotEmpty()
         if (filtered.isEmpty() && !showMessageHits) {
             Box(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 76.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (contacts.isEmpty()) {
-                        "Waiting for WhatsApp, Signal, Telegram, or SMS messages.\nReading here never sends read receipts."
-                    } else {
-                        "No conversations match this filter."
+                    text = when {
+                        contacts.isEmpty() -> "Waiting for WhatsApp, Signal, Telegram, or SMS messages.\nReading here never sends read receipts."
+                        activeFilter is InboxFilter.Favorites -> "No favorites yet.\nLong-press any conversation to add it to Favorites."
+                        activeFilter is InboxFilter.Unread -> "All caught up."
+                        activeFilter is InboxFilter.Archived -> "No archived conversations."
+                        activeFilter is InboxFilter.Alerts -> "No automated SMS alerts."
+                        else -> "No conversations match your search."
                     },
                     fontFamily = OrbBodyFontFamily,
                     color = palette.fgMuted,
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp,
+                    textAlign = TextAlign.Center,
                 )
             }
         } else {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 86.dp),
+            ) {
                 itemsIndexed(filtered, key = { _, c -> "c_${c.id}" }) { idx, contact ->
                     var showRowMenu by remember(contact.id) { mutableStateOf(false) }
                     val channelsText = contact.identities.map { it.channel.code }.distinct().joinToString("·")
@@ -998,17 +976,12 @@ private fun RelayConversationList(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         if (contact.isPinned) {
-                                            Text(
-                                                text = "PIN",
-                                                fontFamily = OrbMonoFontFamily,
-                                                fontSize = 8.5.sp,
-                                                color = palette.fgMuted,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(palette.surfaceHover)
-                                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                                            RelayHeartIcon(
+                                                filled = true,
+                                                tint = MONOLITH_HEART_ROSE.copy(alpha = 0.85f),
+                                                modifier = Modifier.size(11.dp),
                                             )
-                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
                                         }
                                         if (channelsText.isNotEmpty()) {
                                             Text(
@@ -1100,7 +1073,7 @@ private fun RelayConversationList(
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            text = if (contact.isPinned) "Unpin" else "Pin to top",
+                                            text = if (contact.isPinned) "Remove from favorites" else "Add to favorites",
                                             fontFamily = OrbBodyFontFamily,
                                             fontSize = 14.sp,
                                             color = palette.fgStrong,
@@ -1237,8 +1210,68 @@ private fun RelayConversationList(
                         )
                     }
                 }
+
+                // Quiet footer links for OTP SMS Alerts & Archived threads (zero top-bar clutter)
+                if (trimmedQuery.isEmpty() && activeFilter is InboxFilter.All && (alertsCount > 0 || archivedCount > 0)) {
+                    item(key = "inbox_footer_links") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 18.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (alertsCount > 0) {
+                                Text(
+                                    text = "SMS Alerts · $alertsCount",
+                                    fontFamily = OrbMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = palette.fgSubtle,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { activeFilter = InboxFilter.Alerts }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                            if (alertsCount > 0 && archivedCount > 0) {
+                                Text(
+                                    text = "·",
+                                    fontFamily = OrbMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = palette.fgSubtle,
+                                )
+                            }
+                            if (archivedCount > 0) {
+                                Text(
+                                    text = "Archived · $archivedCount",
+                                    fontFamily = OrbMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = palette.fgSubtle,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { activeFilter = InboxFilter.Archived }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
+        }
+
+        // Floating Monolith frosted-glass bottom island (matching Folio Photos FolioBottomPillBar)
+        RelayBottomPillBar(
+            activeFilter = activeFilter,
+            unreadCount = unreadThreadsCount,
+            favoritesCount = favoritesCount,
+            palette = palette,
+            hazeState = listHazeState,
+            onSelect = { activeFilter = it },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 14.dp),
+        )
     }
 }
 
@@ -1267,26 +1300,221 @@ private fun buildHighlightedSnippet(
     }
 }
 
+/**
+ * Floating Monolith frosted-glass bottom island matching Folio Photos (`FolioBottomPillBar` + `FrostedGlassPill`):
+ * - Real-time Haze 2.1.0 backdrop blur (22dp) + subtle obsidian/alabaster tint + 0.75dp hairline border
+ * - Three compact pill tabs: All, Unread (with count badge), Favorites (with Folio heart rose tint)
+ */
 @Composable
-private fun FilterPill(
+private fun RelayBottomPillBar(
+    activeFilter: InboxFilter,
+    unreadCount: Int,
+    favoritesCount: Int,
+    palette: RelayPalette,
+    hazeState: HazeState,
+    onSelect: (InboxFilter) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    val glassBg = if (palette.isDark) Color(0xFF161413) else Color(0xFFFBFAF6)
+    val glassTint = if (palette.isDark) glassBg.copy(alpha = 0.54f) else glassBg.copy(alpha = 0.70f)
+    val borderColor = if (palette.isDark) MONOLITH_FROSTED_HAIRLINE_DARK else MONOLITH_FROSTED_HAIRLINE_LIGHT
+
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .hazeBlur(
+                input = HazeInput.Backdrop(hazeState),
+                style = HazeBlurStyle {
+                    backgroundColor(glassBg)
+                    blurRadius(22.dp)
+                    colorEffects(listOf(HazeColorEffect.tint(glassTint)))
+                },
+            )
+            .border(0.75.dp, borderColor, shape),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RelayBottomPillTab(
+                label = "All",
+                selected = activeFilter is InboxFilter.All || activeFilter is InboxFilter.Alerts || activeFilter is InboxFilter.Archived,
+                badge = null,
+                palette = palette,
+                icon = { fg ->
+                    RelayAllChatIcon(tint = fg, modifier = Modifier.size(15.dp))
+                },
+                onClick = { onSelect(InboxFilter.All) },
+            )
+            RelayBottomPillTab(
+                label = "Unread",
+                selected = activeFilter is InboxFilter.Unread,
+                badge = unreadCount.takeIf { it > 0 }?.toString(),
+                palette = palette,
+                icon = { fg ->
+                    val tint = if (activeFilter is InboxFilter.Unread || unreadCount > 0) palette.blue else fg
+                    RelayUnreadDotIcon(
+                        filled = activeFilter is InboxFilter.Unread || unreadCount > 0,
+                        tint = tint,
+                        modifier = Modifier.size(15.dp),
+                    )
+                },
+                onClick = {
+                    onSelect(if (activeFilter is InboxFilter.Unread) InboxFilter.All else InboxFilter.Unread)
+                },
+            )
+            RelayBottomPillTab(
+                label = "Favorites",
+                selected = activeFilter is InboxFilter.Favorites,
+                badge = favoritesCount.takeIf { it > 0 }?.toString(),
+                palette = palette,
+                icon = { fg ->
+                    val hasFavs = activeFilter is InboxFilter.Favorites || favoritesCount > 0
+                    val tint = when {
+                        activeFilter is InboxFilter.Favorites -> MONOLITH_HEART_ROSE
+                        favoritesCount > 0 -> MONOLITH_HEART_ROSE.copy(alpha = 0.85f)
+                        else -> fg
+                    }
+                    RelayHeartIcon(
+                        filled = hasFavs,
+                        tint = tint,
+                        modifier = Modifier.size(15.dp),
+                    )
+                },
+                onClick = {
+                    onSelect(if (activeFilter is InboxFilter.Favorites) InboxFilter.All else InboxFilter.Favorites)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun RelayBottomPillTab(
     label: String,
     selected: Boolean,
+    badge: String?,
     palette: RelayPalette,
+    icon: @Composable (Color) -> Unit,
     onClick: () -> Unit,
 ) {
-    Text(
-        text = label,
-        fontFamily = OrbBodyFontFamily,
-        fontSize = 12.sp,
-        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-        color = if (selected) palette.bg else palette.fgMuted,
+    val selectedBg = if (palette.isDark) {
+        Color(0xFFEAE5DC).copy(alpha = 0.14f)
+    } else {
+        Color(0xFF171614).copy(alpha = 0.08f)
+    }
+    val selectedBorder = if (palette.isDark) {
+        Color(0xFFEAE5DC).copy(alpha = 0.18f)
+    } else {
+        Color(0xFF171614).copy(alpha = 0.10f)
+    }
+    val fg = when {
+        selected -> palette.fgStrong
+        palette.isDark -> Color(0xFFD2CBC0).copy(alpha = 0.72f)
+        else -> palette.fgMuted
+    }
+    val shape = RoundedCornerShape(999.dp)
+    Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(if (selected) palette.fgStrong else palette.surface)
-            .border(0.75.dp, if (selected) palette.fgStrong else palette.border, RoundedCornerShape(999.dp))
+            .clip(shape)
+            .then(
+                if (selected) {
+                    Modifier
+                        .background(selectedBg)
+                        .border(0.5.dp, selectedBorder, shape)
+                } else {
+                    Modifier
+                },
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 4.dp),
-    )
+            .padding(horizontal = 13.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        icon(fg)
+        Text(
+            text = label,
+            fontFamily = OrbBodyFontFamily,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = fg,
+            maxLines = 1,
+        )
+        if (!badge.isNullOrBlank()) {
+            Text(
+                text = badge,
+                fontFamily = OrbMonoFontFamily,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = fg.copy(alpha = 0.72f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RelayAllChatIcon(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val stroke = Stroke(width = size.minDimension * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val w = size.width
+        val h = size.height
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.10f, h * 0.14f),
+            size = Size(w * 0.80f, h * 0.62f),
+            cornerRadius = CornerRadius(w * 0.22f, w * 0.22f),
+            style = stroke,
+        )
+        val tail = Path().apply {
+            moveTo(w * 0.28f, h * 0.76f)
+            lineTo(w * 0.20f, h * 0.90f)
+            lineTo(w * 0.44f, h * 0.76f)
+        }
+        drawPath(path = tail, color = tint, style = stroke)
+    }
+}
+
+@Composable
+private fun RelayUnreadDotIcon(filled: Boolean, tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val r = size.minDimension * 0.34f
+        if (filled) {
+            drawCircle(color = tint, radius = r)
+        } else {
+            drawCircle(
+                color = tint,
+                radius = r,
+                style = Stroke(width = size.minDimension * 0.11f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RelayHeartIcon(filled: Boolean, tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.50f, h * 0.84f)
+            cubicTo(w * 0.14f, h * 0.58f, w * 0.08f, h * 0.30f, w * 0.26f, h * 0.18f)
+            cubicTo(w * 0.37f, h * 0.11f, w * 0.46f, h * 0.18f, w * 0.50f, h * 0.27f)
+            cubicTo(w * 0.54f, h * 0.18f, w * 0.63f, h * 0.11f, w * 0.74f, h * 0.18f)
+            cubicTo(w * 0.92f, h * 0.30f, w * 0.86f, h * 0.58f, w * 0.50f, h * 0.84f)
+            close()
+        }
+        if (filled) {
+            drawPath(path = path, color = tint)
+        } else {
+            drawPath(
+                path = path,
+                color = tint,
+                style = Stroke(width = size.minDimension * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1473,7 +1701,7 @@ private fun RelayThreadView(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = if (contact.isPinned) "Unpin thread" else "Pin to top",
+                                    text = if (contact.isPinned) "Remove from favorites" else "Add to favorites",
                                     fontFamily = OrbBodyFontFamily,
                                     fontSize = 14.sp,
                                     color = palette.fgStrong,
