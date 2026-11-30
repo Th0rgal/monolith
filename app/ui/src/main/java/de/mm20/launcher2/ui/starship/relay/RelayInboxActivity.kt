@@ -278,6 +278,8 @@ private object RelayAudioPlayer {
  * Unified messaging inbox for WhatsApp, Signal, Telegram, and SMS.
  */
 class RelayInboxActivity : ComponentActivity() {
+    private val pendingContactId = mutableStateOf<Long?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -286,12 +288,31 @@ class RelayInboxActivity : ComponentActivity() {
             navigationBarStyle = if (isDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
         RelayStore.init(this)
+        RelayNotifications.ensureChannels(this)
         RelayStore.purgeSystemNoiseContacts(this)
         RelayAvatars.backfillShortcutAvatarsAsync(this)
         RelayMediaClient.pruneMediaCacheAsync(this)
         RelayBridgeClient.refreshStatusAsync(this)
+        consumeTargetIntent(intent)
         setContent {
-            RelayInboxRoot(palette = relayPalette(isDark))
+            RelayInboxRoot(
+                palette = relayPalette(isDark),
+                deepLinkContactId = pendingContactId.value,
+                onDeepLinkConsumed = { pendingContactId.value = null },
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeTargetIntent(intent)
+    }
+
+    private fun consumeTargetIntent(intent: Intent?) {
+        val cid = intent?.getLongExtra(RelayNotifications.EXTRA_CONTACT_ID, -1L) ?: -1L
+        if (cid > 0L) {
+            pendingContactId.value = cid
         }
     }
 
@@ -306,12 +327,17 @@ class RelayInboxActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        RelayNotifications.activeOpenContactId = null
         RelayAudioPlayer.stop()
     }
 }
 
 @Composable
-private fun RelayInboxRoot(palette: RelayPalette) {
+private fun RelayInboxRoot(
+    palette: RelayPalette,
+    deepLinkContactId: Long? = null,
+    onDeepLinkConsumed: () -> Unit = {},
+) {
     val context = LocalContext.current
     val contacts by RelayStore.contacts.collectAsState()
     val msgVersion by RelayStore.messagesVersion.collectAsState()
@@ -324,6 +350,26 @@ private fun RelayInboxRoot(palette: RelayPalette) {
     var showDeleteDialogFor by remember { mutableStateOf<RelayContact?>(null) }
     var showBridgesDialog by remember { mutableStateOf(false) }
     var autoReconnectChannel by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(deepLinkContactId) {
+        if (deepLinkContactId != null && deepLinkContactId > 0L) {
+            unreadOnEntryIds = RelayStore.getUnreadLocalMessageIds(context, deepLinkContactId)
+            RelayStore.markReadLocally(context, deepLinkContactId)
+            RelayNotifications.cancelForContact(context, deepLinkContactId)
+            selectedContactId = deepLinkContactId
+            targetMessageId = null
+            onDeepLinkConsumed()
+        }
+    }
+
+    DisposableEffect(selectedContactId) {
+        RelayNotifications.activeOpenContactId = selectedContactId
+        onDispose {
+            if (RelayNotifications.activeOpenContactId == selectedContactId) {
+                RelayNotifications.activeOpenContactId = null
+            }
+        }
+    }
 
     val selectedContact = contacts.firstOrNull { it.id == selectedContactId }
 

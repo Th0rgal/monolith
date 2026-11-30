@@ -166,6 +166,7 @@ class StarshipShellService : Service() {
     private var displayManager: android.hardware.display.DisplayManager? = null
     private var displayListener: android.hardware.display.DisplayManager.DisplayListener? = null
     private var composeView: ComposeView? = null
+    private var bannerViewRef: ComposeView? = null
     private var auraViewRef: ComposeView? = null
     private var auraParamsRef: WindowManager.LayoutParams? = null
     private var backdropViewRef: View? = null
@@ -173,6 +174,7 @@ class StarshipShellService : Service() {
     private var bottomDialogRef: android.app.Dialog? = null
     private var coverWindowManager: WindowManager? = null
     private var coverIslandViewRef: ComposeView? = null
+    private var coverBannerViewRef: ComposeView? = null
     private var overlayOwner: StarshipOverlayOwner? = null
     private var mediaManager: MediaSessionManager? = null
     private var connectivityManager: ConnectivityManager? = null
@@ -190,13 +192,24 @@ class StarshipShellService : Service() {
         super.onCreate()
         runCatching {
             de.mm20.launcher2.ui.starship.relay.RelayStore.init(this)
+            de.mm20.launcher2.ui.starship.relay.RelayNotifications.ensureChannels(this)
         }.onFailure {
             android.util.Log.e("StarshipShell", "RelayStore.init failed (non-fatal)", it)
         }
         de.mm20.launcher2.notifications.NotificationService.onRawNotificationPosted = { ctx, sbn ->
             de.mm20.launcher2.ui.starship.relay.RelayNotificationIngestor.onNotificationPosted(ctx, sbn)
+            StarshipBannerBus.onExternalNotificationPosted(ctx, sbn)
         }
         startForegroundNotification()
+        // Lightweight background Relay gateway poll so Favorites still alert even if WhatsApp/TG/SG are muted or removed
+        serviceScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(20_000L)
+                runCatching {
+                    de.mm20.launcher2.ui.starship.relay.RelayTextSync.syncAsync(applicationContext)
+                }
+            }
+        }
         de.mm20.launcher2.ui.starship.paloma.PalomaAgentMcpServer.ensureStarted(this)
         runCatching { setupMediaObserver() }.onFailure { android.util.Log.e("StarshipShell", "setupMediaObserver failed", it) }
         runCatching { setupWifiSignalSync() }.onFailure { android.util.Log.e("StarshipShell", "setupWifiSignalSync failed", it) }
@@ -387,24 +400,26 @@ class StarshipShellService : Service() {
             }
         }
         bottomDialogRef = null
-        listOfNotNull(composeView, auraViewRef, backdropViewRef).forEach { v ->
+        listOfNotNull(composeView, bannerViewRef, auraViewRef, backdropViewRef).forEach { v ->
             try {
                 windowManager?.removeView(v)
             } catch (_: Throwable) {
             }
         }
         composeView = null
+        bannerViewRef = null
         auraViewRef = null
         auraParamsRef = null
         backdropViewRef = null
         backdropParamsRef = null
-        coverIslandViewRef?.let { v ->
+        listOfNotNull(coverIslandViewRef, coverBannerViewRef).forEach { v ->
             try {
                 coverWindowManager?.removeView(v)
             } catch (_: Throwable) {
             }
         }
         coverIslandViewRef = null
+        coverBannerViewRef = null
         coverWindowManager = null
         mainWindowContext = null
         overlayOwner?.stop()
@@ -741,6 +756,51 @@ class StarshipShellService : Service() {
         view.visibility = View.GONE
         wm.addView(view, params)
         composeView = view
+
+        // Main Display #0 ephemeral frosted-glass priority banner overlay (bypasses Android DND)
+        val mainBannerView = ComposeView(mainCtx).apply {
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeViewModelStoreOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setContent {
+                val activeBanner by StarshipBannerBus.current.collectAsState()
+                val isMainActive by mainDisplayOn.collectAsState()
+                val visible = activeBanner != null && isMainActive
+                SideEffect {
+                    val target = if (visible) View.VISIBLE else View.GONE
+                    if (this.visibility != target) this.visibility = target
+                }
+                val dark = isNightMode(applicationContext.resources.configuration)
+                StarshipBannerCard(
+                    banner = if (isMainActive) activeBanner else null,
+                    isDark = dark,
+                    compact = false,
+                    onDismiss = { StarshipBannerBus.dismissCurrent() },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+            }
+        }
+        val mainBannerParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = cutoutBottomPx + (10 * density).toInt()
+            fitInsetsTypes = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        }
+        mainBannerView.visibility = View.GONE
+        wm.addView(mainBannerView, mainBannerParams)
+        bannerViewRef = mainBannerView
 
         // Paloma fullscreen non-touchable perimeter aura overlay (pinned to Display #0 WindowContext)
         val auraView = ComposeView(mainCtx).apply {
@@ -1110,6 +1170,52 @@ class StarshipShellService : Service() {
                 coverIslandView.visibility = View.GONE
                 coverWm.addView(coverIslandView, coverParams)
                 coverIslandViewRef = coverIslandView
+
+                // External cover screen (Display #1) top-anchored priority banner (clears bottom-right cameras)
+                val coverDensity = coverCtx.resources.displayMetrics.density
+                val coverBannerView = ComposeView(coverCtx).apply {
+                    setViewTreeLifecycleOwner(owner)
+                    setViewTreeViewModelStoreOwner(owner)
+                    setViewTreeSavedStateRegistryOwner(owner)
+                    setContent {
+                        val activeBanner by StarshipBannerBus.current.collectAsState()
+                        val isMainActive by mainDisplayOn.collectAsState()
+                        val visible = activeBanner != null && !isMainActive
+                        SideEffect {
+                            val target = if (visible) View.VISIBLE else View.GONE
+                            if (this.visibility != target) this.visibility = target
+                        }
+                        val dark = isNightMode(applicationContext.resources.configuration)
+                        StarshipBannerCard(
+                            banner = if (!isMainActive) activeBanner else null,
+                            isDark = dark,
+                            compact = true,
+                            onDismiss = { StarshipBannerBus.dismissCurrent() },
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        )
+                    }
+                }
+                val coverBannerParams = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    y = (10 * coverDensity).toInt()
+                    fitInsetsTypes = 0
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    }
+                }
+                coverBannerView.visibility = View.GONE
+                coverWm.addView(coverBannerView, coverBannerParams)
+                coverBannerViewRef = coverBannerView
             }
         } catch (t: Throwable) {
             android.util.Log.w("StarshipShell", "Cover Display #1 island attach skipped: ${t.message}")
