@@ -248,14 +248,18 @@ class StarshipShellService : Service() {
                     de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(this, injected, showOverlay = true)
                 } else {
                     val curPhase = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value.phase
+                    val isSpeaking = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.isSpeakingNow()
                     val nowMs = android.os.SystemClock.elapsedRealtime()
                     if (curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening && nowMs - lastVoiceStartMs < 500L) {
                         // Ignore hardware key bounce within 500ms of starting voice capture
-                    } else if (curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening ||
+                    } else if (isSpeaking ||
+                        curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening ||
                         curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Thinking ||
                         curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Streaming ||
                         curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
                     ) {
+                        // First click while speaking/active interrupts immediately without starting listening;
+                        // a second click then starts voice capture cleanly.
                         mainHandler.post {
                             try {
                                 speechRecognizer?.cancel()

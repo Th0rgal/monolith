@@ -46,6 +46,7 @@ data class PalomaUiState(
     val latestProseBanner: String = "",
     val activeStepLabel: String = "",
     val micAmplitude: Float = 0f,
+    val isSpeaking: Boolean = false,
     val isMuted: Boolean = false,
     val backdropBlurEnabled: Boolean = true,
     val messages: List<PalomaMessage> = emptyList(),
@@ -109,7 +110,17 @@ object PalomaHarness {
     @Volatile
     private var activeTtsWebSocket: okhttp3.WebSocket? = null
     @Volatile
+    private var activeTtsCall: okhttp3.Call? = null
+    @Volatile
     private var ttsQueue: kotlinx.coroutines.channels.Channel<String>? = null
+    private val ttsGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    fun isSpeakingNow(): Boolean =
+        _state.value.isSpeaking ||
+            ttsJob?.isActive == true ||
+            activeAudioTrack != null ||
+            activeTtsWebSocket != null ||
+            activeTtsCall != null
 
     private fun createPcm24kTrack(): android.media.AudioTrack {
         val sampleRate = 24_000
@@ -142,6 +153,8 @@ object PalomaHarness {
         val secrets = PalomaConfig.load(context)
         if (!secrets.hasElevenLabsKey && !secrets.hasOpenAiKey) return null
         stopSpeaking()
+        val gen = ttsGeneration.incrementAndGet()
+        _state.update { it.copy(isSpeaking = true) }
         val ch = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         ttsQueue = ch
 
@@ -159,6 +172,11 @@ object PalomaHarness {
                     wsReq,
                     object : okhttp3.WebSocketListener() {
                         override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) {
+                            if (ttsGeneration.get() != gen || _state.value.isMuted) {
+                                webSocket.cancel()
+                                doneLatch.countDown()
+                                return
+                            }
                             val bos = JSONObject().apply {
                                 put("text", " ")
                                 put(
@@ -175,8 +193,8 @@ object PalomaHarness {
                         }
 
                         override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
-                            if (_state.value.isMuted) {
-                                webSocket.close(1000, "muted")
+                            if (ttsGeneration.get() != gen || _state.value.isMuted) {
+                                webSocket.cancel()
                                 doneLatch.countDown()
                                 return
                             }
@@ -186,7 +204,7 @@ object PalomaHarness {
                                 if (b64.isNotEmpty()) {
                                     val pcm = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
                                     val evenLen = pcm.size and 1.inv()
-                                    if (evenLen > 0) {
+                                    if (evenLen > 0 && ttsGeneration.get() == gen && !_state.value.isMuted) {
                                         if (track == null) {
                                             track = createPcm24kTrack().also {
                                                 activeAudioTrack = it
@@ -217,7 +235,7 @@ object PalomaHarness {
                 activeTtsWebSocket = ws
                 try {
                     for (rawSentence in ch) {
-                        if (_state.value.isMuted) break
+                        if (ttsGeneration.get() != gen || _state.value.isMuted) break
                         val clean = rawSentence.replace(Regex("[*_`#]+"), "").trim()
                         if (clean.isEmpty()) continue
                         val msg = JSONObject().apply {
@@ -226,8 +244,10 @@ object PalomaHarness {
                         }.toString()
                         ws.send(msg)
                     }
-                    ws.send(JSONObject().put("text", "").toString())
-                    doneLatch.await(25, java.util.concurrent.TimeUnit.SECONDS)
+                    if (ttsGeneration.get() == gen && !_state.value.isMuted) {
+                        ws.send(JSONObject().put("text", "").toString())
+                        doneLatch.await(25, java.util.concurrent.TimeUnit.SECONDS)
+                    }
                 } catch (_: Throwable) {
                 } finally {
                     try {
@@ -242,6 +262,9 @@ object PalomaHarness {
                     } catch (_: Throwable) {
                     }
                     if (activeAudioTrack === track) activeAudioTrack = null
+                    if (ttsGeneration.get() == gen) {
+                        _state.update { it.copy(isSpeaking = false) }
+                    }
                 }
             }
             return ch
@@ -253,7 +276,7 @@ object PalomaHarness {
             var previousText = ""
             try {
                 for (rawSentence in ch) {
-                    if (_state.value.isMuted) break
+                    if (ttsGeneration.get() != gen || _state.value.isMuted) break
                     val clean = rawSentence.replace(Regex("[*_`#]+"), "").trim()
                     if (clean.isEmpty()) continue
 
@@ -297,38 +320,47 @@ object PalomaHarness {
                             .build()
                     }
 
-                    PalomaConfig.httpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            android.util.Log.w("PalomaTTS", "Streaming TTS HTTP ${resp.code}")
-                            return@use
-                        }
-                        if (track == null) {
-                            track = createPcm24kTrack().also {
-                                activeAudioTrack = it
-                                it.play()
+                    val call = PalomaConfig.httpClient.newCall(req)
+                    activeTtsCall = call
+                    try {
+                        call.execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                android.util.Log.w("PalomaTTS", "Streaming TTS HTTP ${resp.code}")
+                                return@use
+                            }
+                            if (ttsGeneration.get() != gen || _state.value.isMuted) return@use
+                            if (track == null) {
+                                track = createPcm24kTrack().also {
+                                    activeAudioTrack = it
+                                    it.play()
+                                }
+                            }
+                            val stream = resp.body.byteStream()
+                            val buf = ByteArray(4096)
+                            var hasCarry = false
+                            var carryByte: Byte = 0
+                            while (ttsGeneration.get() == gen && ttsJob?.isActive == true && !_state.value.isMuted) {
+                                val offset = if (hasCarry) {
+                                    buf[0] = carryByte
+                                    1
+                                } else 0
+                                val n = stream.read(buf, offset, buf.size - offset)
+                                if (n <= 0) break
+                                val total = offset + n
+                                val evenLen = total and 1.inv()
+                                if (evenLen > 0 && ttsGeneration.get() == gen && !_state.value.isMuted) {
+                                    track?.write(buf, 0, evenLen)
+                                }
+                                hasCarry = (total and 1) != 0
+                                if (hasCarry) carryByte = buf[total - 1]
                             }
                         }
-                        val stream = resp.body.byteStream()
-                        val buf = ByteArray(4096)
-                        var hasCarry = false
-                        var carryByte: Byte = 0
-                        while (ttsJob?.isActive == true && !_state.value.isMuted) {
-                            val offset = if (hasCarry) {
-                                buf[0] = carryByte
-                                1
-                            } else 0
-                            val n = stream.read(buf, offset, buf.size - offset)
-                            if (n <= 0) break
-                            val total = offset + n
-                            val evenLen = total and 1.inv()
-                            if (evenLen > 0) track?.write(buf, 0, evenLen)
-                            hasCarry = (total and 1) != 0
-                            if (hasCarry) carryByte = buf[total - 1]
-                        }
+                    } finally {
+                        if (activeTtsCall === call) activeTtsCall = null
                     }
                 }
                 // Let the hardware AudioTrack buffer drain the final syllable cleanly before closing
-                if (ttsJob?.isActive == true && !_state.value.isMuted && track != null) {
+                if (ttsGeneration.get() == gen && ttsJob?.isActive == true && !_state.value.isMuted && track != null) {
                     val tailSilence = ByteArray(14_400) // ~300ms of 24kHz 16-bit mono silence
                     track?.write(tailSilence, 0, tailSilence.size)
                     kotlinx.coroutines.delay(340L)
@@ -339,7 +371,7 @@ object PalomaHarness {
                 }
             } finally {
                 try {
-                    if (ttsJob?.isActive == true && !_state.value.isMuted) {
+                    if (ttsGeneration.get() == gen && ttsJob?.isActive == true && !_state.value.isMuted) {
                         track?.stop()
                     } else {
                         track?.pause()
@@ -349,6 +381,9 @@ object PalomaHarness {
                 } catch (_: Throwable) {
                 }
                 if (activeAudioTrack === track) activeAudioTrack = null
+                if (ttsGeneration.get() == gen) {
+                    _state.update { it.copy(isSpeaking = false) }
+                }
             }
         }
         return ch
@@ -390,8 +425,14 @@ object PalomaHarness {
     }
 
     fun stopSpeaking() {
+        ttsGeneration.incrementAndGet()
         ttsQueue?.close()
         ttsQueue = null
+        try {
+            activeTtsCall?.cancel()
+        } catch (_: Throwable) {
+        }
+        activeTtsCall = null
         try {
             activeTtsWebSocket?.cancel()
         } catch (_: Throwable) {
@@ -408,6 +449,7 @@ object PalomaHarness {
             t?.release()
         } catch (_: Throwable) {
         }
+        _state.update { if (it.isSpeaking) it.copy(isSpeaking = false) else it }
     }
 
     fun showError(message: String) {
@@ -506,6 +548,7 @@ object PalomaHarness {
         if (prompt.isEmpty()) return
 
         activeJob?.cancel()
+        stopSpeaking()
         val userMsg = PalomaMessage(role = "user", text = prompt)
         _state.update {
             it.copy(
