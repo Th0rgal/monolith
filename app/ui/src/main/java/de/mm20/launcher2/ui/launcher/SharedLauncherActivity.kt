@@ -134,25 +134,28 @@ abstract class SharedLauncherActivity(
             val snackbarHostState = remember { SnackbarHostState() }
             val wallpaperColors by wallpaperColorsAsState()
             val dimBackground by viewModel.dimBackground.collectAsState()
-            val preferDarkOverWallpaper = !dimBackground &&
-                (!androidx.compose.foundation.isSystemInDarkTheme() || wallpaperColors.supportsDarkText)
             CompositionLocalProvider(
                 LocalEnterHomeTransitionManager provides enterHomeTransitionManager,
                 LocalWindowSize provides windowSize,
                 LocalSnackbarHostState provides snackbarHostState,
                 LocalWallpaperColors provides wallpaperColors,
-                LocalPreferDarkContentOverWallpaper provides preferDarkOverWallpaper,
                 LocalBottomSheetManager provides bottomSheetManager,
             ) {
                 LauncherTheme {
+                    val darkTheme = LocalDarkTheme.current
+                    // Monolith owns the synced dark/light wallpaper pair, so never let a stale
+                    // WallpaperColors.HINT_SUPPORTS_DARK_TEXT keep dark text/icons in dark mode.
+                    val preferDarkOverWallpaper = !dimBackground && !darkTheme
+                    val preferDarkSystemIcons = !darkTheme
+                    CompositionLocalProvider(
+                        LocalPreferDarkContentOverWallpaper provides preferDarkOverWallpaper,
+                    ) {
                     ProvideCompositionLocals {
                         val statusBarColor by viewModel.statusBarColor.collectAsState()
                         val navBarColor by viewModel.navBarColor.collectAsState()
 
                         val chargingAnimation by viewModel.chargingAnimation.collectAsState()
 
-                        val darkTheme = LocalDarkTheme.current
-                        val preferDarkSystemIcons = !darkTheme || wallpaperColors.supportsDarkText
                         val lightStatus =
                             !dimBackground && (statusBarColor == SystemBarColors.Dark || statusBarColor == SystemBarColors.Auto && preferDarkSystemIcons)
                         val lightNav =
@@ -620,6 +623,7 @@ abstract class SharedLauncherActivity(
                             }
                             LauncherBottomSheets()
                         }
+                    }
                     }
                 }
             }
