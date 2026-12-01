@@ -73,6 +73,8 @@
         <activity
             android:name=".starship.CoverWallpaperConfigActivity"
             android:exported="true"
+            android:icon="@mipmap/ic_wallpapers"
+            android:roundIcon="@mipmap/ic_wallpapers"
             android:label="Wallpapers"
             android:launchMode="singleTask"
             android:taskAffinity="de.mm20.launcher2.coverwp"
@@ -81,6 +83,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="moto_cli_fullscreen_mode"
+                android:value="true" />
         </activity>
 
         <activity
@@ -93,6 +98,8 @@
         <activity
             android:name=".starship.relay.RelayInboxActivity"
             android:exported="true"
+            android:icon="@mipmap/ic_relay"
+            android:roundIcon="@mipmap/ic_relay"
             android:label="Relay"
             android:launchMode="singleTask"
             android:taskAffinity="de.mm20.launcher2.relay"
@@ -101,6 +108,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="moto_cli_fullscreen_mode"
+                android:value="true" />
         </activity>
 
         <activity
@@ -123,6 +133,10 @@
             android:excludeFromRecents="true"
             android:launchMode="singleInstance"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <receiver
+            android:name=".starship.relay.RelayNotificationActionReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".starship.paloma.PalomaAgentStopReceiver"

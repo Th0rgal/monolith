@@ -59,6 +59,7 @@ fun SearchBar(
     level: SearchBarLevel,
     value: String,
     onValueChange: (String) -> Unit,
+    placeholder: String? = null,
     focusRequester: FocusRequester = remember { FocusRequester() },
     onFocus: () -> Unit = {},
     onUnfocus: () -> Unit = {},
@@ -190,9 +191,10 @@ fun SearchBar(
                     Box(
                         modifier = Modifier.weight(1f)
                     ) {
+                        val resolvedPlaceholder = placeholder ?: stringResource(R.string.search_bar_placeholder)
                         if (value.isEmpty()) {
                             Text(
-                                text = stringResource(R.string.search_bar_placeholder),
+                                text = resolvedPlaceholder,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = contentColor
                             )
@@ -205,7 +207,7 @@ fun SearchBar(
                                 .focusRequester(focusRequester)
                                 .fillMaxWidth()
                                 .semantics {
-                                    contentDescription = context.getString(R.string.search_bar_placeholder)
+                                    contentDescription = placeholder ?: context.getString(R.string.search_bar_placeholder)
                                 },
                             textStyle = MaterialTheme.typography.titleMedium.copy(
                                 color = contentColor

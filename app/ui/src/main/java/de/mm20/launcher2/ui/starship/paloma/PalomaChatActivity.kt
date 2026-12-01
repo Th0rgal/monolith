@@ -150,18 +150,19 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (isCoverScreen) {
+                    val interruptible = ui.isSpeaking || ui.phase != PalomaPhase.Idle
                     Text(
-                        text = if (ui.phase == PalomaPhase.Listening) "Stop" else "Mic",
+                        text = if (interruptible) "Stop" else "Mic",
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontFamily = OrbMonoFontFamily,
                             fontWeight = FontWeight.Medium,
                         ),
-                        color = if (ui.phase == PalomaPhase.Listening) Color(0xFFE05D5D) else accent,
+                        color = if (interruptible) Color(0xFFE05D5D) else accent,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .border(1.dp, rule, RoundedCornerShape(8.dp))
                             .clickable {
-                                if (ui.phase == PalomaPhase.Listening) {
+                                if (PalomaHarness.isSpeakingNow() || PalomaHarness.state.value.phase != PalomaPhase.Idle) {
                                     MonolithSpeechService.stopCapture()
                                     PalomaHarness.stopActiveRun()
                                 } else {
@@ -310,18 +311,19 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            val micInterruptible = ui.isSpeaking || ui.phase != PalomaPhase.Idle
             Text(
-                text = if (ui.phase == PalomaPhase.Listening) "Stop" else "Mic",
+                text = if (micInterruptible) "Stop" else "Mic",
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontFamily = OrbMonoFontFamily,
                     fontWeight = FontWeight.Medium,
                 ),
-                color = if (ui.phase == PalomaPhase.Listening) Color(0xFFE05D5D) else meta,
+                color = if (micInterruptible) Color(0xFFE05D5D) else meta,
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
                     .border(1.dp, rule, RoundedCornerShape(12.dp))
                     .clickable {
-                        if (ui.phase == PalomaPhase.Listening) {
+                        if (PalomaHarness.isSpeakingNow() || PalomaHarness.state.value.phase != PalomaPhase.Idle) {
                             MonolithSpeechService.stopCapture()
                             PalomaHarness.stopActiveRun()
                         } else {

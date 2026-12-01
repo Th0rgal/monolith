@@ -107,6 +107,7 @@ import de.mm20.launcher2.ui.launcher.scaffold.animation.PushScaffoldAnimationCon
 import de.mm20.launcher2.ui.launcher.scaffold.animation.RubberbandScaffoldAnimationController
 import de.mm20.launcher2.ui.launcher.scaffold.animation.ScaffoldAnimationController
 import de.mm20.launcher2.ui.launcher.scaffold.animation.ZoomInScaffoldAnimationController
+import de.mm20.launcher2.ui.launcher.scaffold.components.CuratedAppsComponent
 import de.mm20.launcher2.ui.launcher.scaffold.components.ScaffoldComponent
 import de.mm20.launcher2.ui.launcher.scaffold.components.SearchComponent
 import de.mm20.launcher2.ui.launcher.search.SearchVM
@@ -657,6 +658,10 @@ internal class LauncherScaffoldState(
 
     suspend fun onSearchBarTap() {
         if (currentComponent is SearchComponent) return
+        if (currentComponent === CuratedAppsComponent && CuratedAppsComponent.editMode) {
+            CuratedAppsComponent.openPickerFromSearchBar()
+            return
+        }
         openSearch()
     }
 
@@ -1376,6 +1381,9 @@ internal fun LauncherScaffold(
                     .asPaddingValues(),
             )
 
+            val isCuratedAppsEdit =
+                state.currentComponent === CuratedAppsComponent && CuratedAppsComponent.editMode
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1399,21 +1407,38 @@ internal fun LauncherScaffold(
                     style = config.searchBarStyle,
                     focused = state.isSearchBarFocused,
                     actions = searchActions,
-                    level = { state.searchBarLevel },
+                    level = {
+                        if (isCuratedAppsEdit && CuratedAppsComponent.showPicker) SearchBarLevel.Active
+                        else state.searchBarLevel
+                    },
                     bottomSearchBar = config.searchBarPosition == SearchBarPosition.Bottom,
                     onFocusChange = {
-                        if (it) {
-                            scope.launch { state.onSearchBarTap() }
+                        if (isCuratedAppsEdit) {
+                            if (it) {
+                                CuratedAppsComponent.openPickerFromSearchBar()
+                            }
+                            state.isSearchBarFocused = it
+                        } else {
+                            if (it) {
+                                scope.launch { state.onSearchBarTap() }
+                            }
+                            state.isSearchBarFocused = it
                         }
-                        state.isSearchBarFocused = it
                     },
-                    onKeyboardActionGo = if (launchOnEnter) {
+                    onKeyboardActionGo = if (isCuratedAppsEdit) {
+                        { CuratedAppsComponent.onPickerSubmitFirstMatch?.invoke() }
+                    } else if (launchOnEnter) {
                         { searchVM.launchBestMatchOrAction(activity) }
                     } else null,
                     highlightedAction = highlightedResult as? SearchAction,
                     darkColors = config.darkSearchBar,
                     isSearchOpen = isSearchOpen,
                     drawerHazeState = if (isSearchOpen) drawerHazeState else null,
+                    customValue = if (isCuratedAppsEdit) CuratedAppsComponent.pickerQuery else null,
+                    onCustomValueChange = if (isCuratedAppsEdit) {
+                        { CuratedAppsComponent.updatePickerQuery(it) }
+                    } else null,
+                    customPlaceholder = if (isCuratedAppsEdit) "Search apps to add…" else null,
                 )
             }
             if (isFilterBarVisible) {

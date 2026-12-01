@@ -125,8 +125,9 @@ class MonolithCoverActivity : ComponentActivity() {
     private var isDarkMode by mutableStateOf(false)
 
     private fun refreshDarkMode() {
-        isDarkMode = (applicationContext.resources.configuration.uiMode and
-            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val dark = MonolithLiveWallpaperService.resolveSystemDark(applicationContext)
+        isDarkMode = dark
+        MonolithLiveWallpaperService.syncDarkMode(dark)
     }
     private var homeResetPulse by mutableIntStateOf(0)
 

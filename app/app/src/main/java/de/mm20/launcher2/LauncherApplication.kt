@@ -106,11 +106,12 @@ class LauncherApplication : Application(), CoroutineScope, ImageLoaderFactory {
             )
         }
 
-        // Wire Relay notification ingestion at Application startup so active notifications
-        // replayed by NotificationService.onListenerConnected() are never missed.
+        // Wire Relay notification ingestion + Monolith two-tier DND-bypass banner bus at Application startup
         de.mm20.launcher2.ui.starship.relay.RelayStore.init(this)
+        de.mm20.launcher2.ui.starship.relay.RelayNotifications.ensureChannels(this)
         de.mm20.launcher2.notifications.NotificationService.onRawNotificationPosted = { ctx, sbn ->
             de.mm20.launcher2.ui.starship.relay.RelayNotificationIngestor.onNotificationPosted(ctx, sbn)
+            de.mm20.launcher2.ui.starship.StarshipBannerBus.onExternalNotificationPosted(ctx, sbn)
         }
         de.mm20.launcher2.notifications.NotificationService.onRawNotificationRemoved = { ctx, sbn, reason ->
             de.mm20.launcher2.ui.starship.relay.RelayNotificationIngestor.onNotificationRemoved(ctx, sbn, reason)

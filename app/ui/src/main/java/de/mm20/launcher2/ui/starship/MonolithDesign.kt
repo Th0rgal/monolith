@@ -11,15 +11,26 @@ import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.InsetDrawable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import dev.chrisbanes.haze.HazeState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import dev.chrisbanes.haze.HazeState
 import androidx.core.graphics.withScale
 import de.mm20.launcher2.weather.WeatherRepository
 import java.io.File
@@ -162,7 +173,10 @@ object MonolithDesign {
         if (pkg.startsWith("sh.sandboxed") || pkg.startsWith("md.thomas.orb")) {
             canvas.drawColor(0xFF000000.toInt())
             val fg = (drawable as? AdaptiveIconDrawable)?.foreground ?: drawable
-            val fgScale = if (drawable is AdaptiveIconDrawable) 1.12f else 0.74f
+            // Orb's raw PNG sphere is 65.6% of its canvas. Target ~63% visible diameter on pure black:
+            // - Updated Orb APK wraps orb_app_icon in an 18% InsetDrawable -> standard 1.5f adaptive scale yields 63%.
+            // - Legacy Orb APK has raw BitmapDrawable -> 0.96f yields exact same 63%.
+            val fgScale = if (drawable is AdaptiveIconDrawable && fg is InsetDrawable) 1.5f else 0.96f
             canvas.withScale(fgScale, fgScale, sizePx / 2f, sizePx / 2f) {
                 fg.bounds = Rect(0, 0, sizePx, sizePx)
                 fg.draw(canvas)
@@ -289,4 +303,48 @@ fun rememberCurrentWeatherBrief(): WeatherBrief? {
         locationUpper = city,
         condition = first.condition,
     )
+}
+
+/**
+ * Shared Orb / Folio tactile press physics: gentle 0.94x spring depression on press,
+ * zero harsh Material ripple on frosted floating pills.
+ */
+fun Modifier.orbPressClickable(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.94f,
+    onClick: () -> Unit,
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "orbPressScale",
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            enabled = enabled,
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onClick,
+        )
+}
+
+/**
+ * True when running on the Razr 60 Ultra external cover display (~412x360dp square/compact viewport),
+ * where bottom floating islands must anchor BottomStart to clear the bottom-right twin cameras.
+ */
+@Composable
+fun rememberIsRazrCoverScreen(): Boolean {
+    val cfg = LocalConfiguration.current
+    val h = cfg.screenHeightDp
+    val w = cfg.screenWidthDp
+    return h in 1..540 && w in 280..540
 }

@@ -182,18 +182,37 @@ object RelayTextSync {
                         refresh = false,
                     )
                     if (inserted) insertedAny = true
-                } else if (msg.replyToText.isNotBlank()) {
-                    val enriched = RelayStore.enrichIncomingReplyMetadata(
+                } else {
+                    // Ingest incoming messages directly from the gateway too, so Relay Favorites
+                    // notifications work even when WhatsApp/Telegram/Signal notifications are disabled
+                    // or the source app is uninstalled. Deduplicates cleanly against notification ingest.
+                    val tsMs = normalizeToEpochMs(msg.tsUnix)
+                    val title = msg.chatName.ifBlank { msg.sender.ifBlank { msg.chatPhone.ifBlank { msg.chatJid } } }
+                    val cid = RelayStore.ingestIncomingMessage(
                         context = context,
                         channel = channel,
-                        chatJid = msg.chatJid,
-                        chatName = msg.chatName,
+                        conversationKey = msg.chatJid,
+                        rawTitle = title,
+                        sender = msg.sender.ifBlank { title },
                         body = msg.text,
-                        timestampMs = normalizeToEpochMs(msg.tsUnix),
-                        replyToSender = msg.replyToSender,
-                        replyToText = msg.replyToText,
+                        timestamp = tsMs,
+                        phoneOrHandle = msg.chatPhone,
+                        externalKey = msg.chatJid,
                     )
-                    if (enriched) enrichedAny = true
+                    if (cid > 0L) insertedAny = true
+                    if (msg.replyToText.isNotBlank()) {
+                        val enriched = RelayStore.enrichIncomingReplyMetadata(
+                            context = context,
+                            channel = channel,
+                            chatJid = msg.chatJid,
+                            chatName = msg.chatName,
+                            body = msg.text,
+                            timestampMs = tsMs,
+                            replyToSender = msg.replyToSender,
+                            replyToText = msg.replyToText,
+                        )
+                        if (enriched) enrichedAny = true
+                    }
                 }
             }
             if (insertedAny || enrichedAny) {

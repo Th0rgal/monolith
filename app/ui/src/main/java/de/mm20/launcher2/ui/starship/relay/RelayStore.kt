@@ -281,6 +281,17 @@ object RelayStore {
         database.insert("messages", null, cv)
         notifyMessagesChanged()
 
+        // Dispatch Relay two-tier notification (Priority DND-bypass + over-screen banner for Favorites,
+        // quiet tray-only for non-favorites).
+        RelayNotifications.onNewIncomingMessage(
+            context = context,
+            contactId = contactId,
+            channel = channel,
+            sender = cleanSender,
+            body = body,
+            timestampMs = timestamp,
+        )
+
         // Mirror WhatsApp and SMS messages to Hindsight
         if (channel == RelayChannel.WHATSAPP || channel == RelayChannel.SMS) {
             scope.launch {
@@ -848,12 +859,40 @@ object RelayStore {
         return out
     }
 
+    data class ContactNotificationMeta(
+        val displayName: String,
+        val isPinned: Boolean,
+        val isArchived: Boolean,
+        val avatarPath: String?,
+    )
+
+    fun getContactNotificationMeta(context: Context, contactId: Long): ContactNotificationMeta? {
+        return try {
+            val database = db(context)
+            database.rawQuery(
+                "SELECT display_name, is_pinned, is_archived, avatar_path FROM contacts WHERE id=? LIMIT 1",
+                arrayOf(contactId.toString()),
+            ).use { c ->
+                if (!c.moveToFirst()) return null
+                ContactNotificationMeta(
+                    displayName = c.getString(0).orEmpty(),
+                    isPinned = c.getInt(1) == 1,
+                    isArchived = c.getInt(2) == 1,
+                    avatarPath = if (c.isNull(3)) null else c.getString(3),
+                )
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun markReadLocally(context: Context, contactId: Long) {
         val database = db(context)
         database.execSQL(
             "UPDATE messages SET is_read_locally=1 WHERE contact_id=? AND is_read_locally=0",
             arrayOf(contactId.toString()),
         )
+        RelayNotifications.cancelForContact(context, contactId)
         notifyMessagesChanged()
     }
 

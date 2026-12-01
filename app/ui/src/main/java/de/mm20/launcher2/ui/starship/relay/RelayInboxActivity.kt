@@ -98,6 +98,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import de.mm20.launcher2.ui.starship.orbPressClickable
+import de.mm20.launcher2.ui.starship.rememberIsRazrCoverScreen
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbBodyFontFamily
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbDisplaySerifFontFamily
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbMonoFontFamily
@@ -143,54 +145,54 @@ private data class RelayPalette(
 private fun relayPalette(isDark: Boolean): RelayPalette = if (isDark) {
     RelayPalette(
         isDark = true,
-        bg = Color(0xFF131315),
-        surface = Color(0xFF1A1A1D),
-        surfaceHover = Color(0xFF222226),
-        border = Color(0xFF29292E),
-        divider = Color(0xFF212125),
-        fgStrong = Color(0xFFF4F4F5),
-        fgMuted = Color(0xFF94949B),
-        fgSubtle = Color(0xFF66666D),
+        bg = Color(0xFF141414),
+        surface = Color(0xFF1C1B1A),
+        surfaceHover = Color(0xFF242321),
+        border = Color(0xFF2B2926),
+        divider = Color(0xFF22211F),
+        fgStrong = Color(0xFFF3F0EA),
+        fgMuted = Color(0xFF9C978E),
+        fgSubtle = Color(0xFF6E6A63),
         blue = Color(0xFF86AEE4),
         red = Color(0xFFE05D5D),
         amber = Color(0xFFE5A43B),
         green = Color(0xFF4ADE80),
         // Soft slate blue (borderless) for messages unread by Thomas
         unreadMeBubble = Color(0xFF192B44),
-        // Soft lighter gray (borderless) for messages read by Thomas, unseen by sender
-        unseenSenderBubble = Color(0xFF2C2C32),
-        unseenSenderDot = Color(0xFFA1A1AA),
-        // Calm dark surface for fully seen incoming messages
-        readIncomingBubble = Color(0xFF1C1C20),
-        // Distinct dark charcoal + crisp hairline border for Thomas's outgoing messages
-        outgoingBubble = Color(0xFF151518),
-        outgoingBorder = Color(0xFF33333A),
+        // Soft warm charcoal (borderless) for messages read by Thomas, unseen by sender
+        unseenSenderBubble = Color(0xFF2B2A28),
+        unseenSenderDot = Color(0xFFA19C94),
+        // Calm obsidian surface for fully seen incoming messages
+        readIncomingBubble = Color(0xFF1D1C1B),
+        // Distinct dark obsidian + crisp hairline border for Thomas's outgoing messages
+        outgoingBubble = Color(0xFF171615),
+        outgoingBorder = Color(0xFF34322E),
     )
 } else {
     RelayPalette(
         isDark = false,
-        bg = Color(0xFFF5F6F8),
-        surface = Color(0xFFFFFFFF),
-        surfaceHover = Color(0xFFECEEF2),
-        border = Color(0xFFDCE0E6),
-        divider = Color(0xFFE6E9EF),
-        fgStrong = Color(0xFF111318),
-        fgMuted = Color(0xFF5A6070),
-        fgSubtle = Color(0xFF8890A0),
+        bg = Color(0xFFFBFAF6),
+        surface = Color(0xFFF5F2EB),
+        surfaceHover = Color(0xFFECE8DF),
+        border = Color(0xFFE2DDD3),
+        divider = Color(0xFFEAE5DC),
+        fgStrong = Color(0xFF141414),
+        fgMuted = Color(0xFF5D5952),
+        fgSubtle = Color(0xFF8C877E),
         blue = Color(0xFF2D6FD1),
         red = Color(0xFFCC3B3B),
         amber = Color(0xFFD08312),
         green = Color(0xFF1E9E56),
         // Soft sky blue (borderless) for messages unread by Thomas
-        unreadMeBubble = Color(0xFFE0ECFD),
-        // Soft light gray (borderless) for messages read by Thomas, unseen by sender
-        unseenSenderBubble = Color(0xFFE4E6EC),
-        unseenSenderDot = Color(0xFF949CAE),
-        // Clean white for fully seen incoming messages
+        unreadMeBubble = Color(0xFFE2ECFA),
+        // Soft warm stone (borderless) for messages read by Thomas, unseen by sender
+        unseenSenderBubble = Color(0xFFECE8E0),
+        unseenSenderDot = Color(0xFF969188),
+        // Clean warm paper card for fully seen incoming messages
         readIncomingBubble = Color(0xFFFFFFFF),
-        // Distinct clean alabaster with hairline border for outgoing messages
-        outgoingBubble = Color(0xFFF0F1F5),
-        outgoingBorder = Color(0xFFD2D6E0),
+        // Distinct warm alabaster with hairline border for outgoing messages
+        outgoingBubble = Color(0xFFF2EFE8),
+        outgoingBorder = Color(0xFFDAD4C8),
     )
 }
 
@@ -276,6 +278,8 @@ private object RelayAudioPlayer {
  * Unified messaging inbox for WhatsApp, Signal, Telegram, and SMS.
  */
 class RelayInboxActivity : ComponentActivity() {
+    private val pendingContactId = mutableStateOf<Long?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -284,12 +288,31 @@ class RelayInboxActivity : ComponentActivity() {
             navigationBarStyle = if (isDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
         RelayStore.init(this)
+        RelayNotifications.ensureChannels(this)
         RelayStore.purgeSystemNoiseContacts(this)
         RelayAvatars.backfillShortcutAvatarsAsync(this)
         RelayMediaClient.pruneMediaCacheAsync(this)
         RelayBridgeClient.refreshStatusAsync(this)
+        consumeTargetIntent(intent)
         setContent {
-            RelayInboxRoot(palette = relayPalette(isDark))
+            RelayInboxRoot(
+                palette = relayPalette(isDark),
+                deepLinkContactId = pendingContactId.value,
+                onDeepLinkConsumed = { pendingContactId.value = null },
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeTargetIntent(intent)
+    }
+
+    private fun consumeTargetIntent(intent: Intent?) {
+        val cid = intent?.getLongExtra(RelayNotifications.EXTRA_CONTACT_ID, -1L) ?: -1L
+        if (cid > 0L) {
+            pendingContactId.value = cid
         }
     }
 
@@ -304,12 +327,17 @@ class RelayInboxActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        RelayNotifications.activeOpenContactId = null
         RelayAudioPlayer.stop()
     }
 }
 
 @Composable
-private fun RelayInboxRoot(palette: RelayPalette) {
+private fun RelayInboxRoot(
+    palette: RelayPalette,
+    deepLinkContactId: Long? = null,
+    onDeepLinkConsumed: () -> Unit = {},
+) {
     val context = LocalContext.current
     val contacts by RelayStore.contacts.collectAsState()
     val msgVersion by RelayStore.messagesVersion.collectAsState()
@@ -322,6 +350,26 @@ private fun RelayInboxRoot(palette: RelayPalette) {
     var showDeleteDialogFor by remember { mutableStateOf<RelayContact?>(null) }
     var showBridgesDialog by remember { mutableStateOf(false) }
     var autoReconnectChannel by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(deepLinkContactId) {
+        if (deepLinkContactId != null && deepLinkContactId > 0L) {
+            unreadOnEntryIds = RelayStore.getUnreadLocalMessageIds(context, deepLinkContactId)
+            RelayStore.markReadLocally(context, deepLinkContactId)
+            RelayNotifications.cancelForContact(context, deepLinkContactId)
+            selectedContactId = deepLinkContactId
+            targetMessageId = null
+            onDeepLinkConsumed()
+        }
+    }
+
+    DisposableEffect(selectedContactId) {
+        RelayNotifications.activeOpenContactId = selectedContactId
+        onDispose {
+            if (RelayNotifications.activeOpenContactId == selectedContactId) {
+                RelayNotifications.activeOpenContactId = null
+            }
+        }
+    }
 
     val selectedContact = contacts.firstOrNull { it.id == selectedContactId }
 
@@ -1261,16 +1309,25 @@ private fun RelayConversationList(
         }
 
         // Floating Monolith frosted-glass bottom island (matching Folio Photos FolioBottomPillBar)
+        // On Razr 60 Ultra cover screen, anchor BottomStart left of the bottom-right twin cameras.
+        val isCoverScreen = rememberIsRazrCoverScreen()
         RelayBottomPillBar(
             activeFilter = activeFilter,
             unreadCount = unreadThreadsCount,
             favoritesCount = favoritesCount,
             palette = palette,
             hazeState = listHazeState,
+            compact = isCoverScreen,
             onSelect = { activeFilter = it },
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 14.dp),
+                .align(if (isCoverScreen) Alignment.BottomStart else Alignment.BottomCenter)
+                .then(
+                    if (isCoverScreen) {
+                        Modifier.padding(start = 10.dp, end = 148.dp, bottom = 10.dp)
+                    } else {
+                        Modifier.padding(bottom = 14.dp)
+                    },
+                ),
         )
     }
 }
@@ -1312,6 +1369,7 @@ private fun RelayBottomPillBar(
     favoritesCount: Int,
     palette: RelayPalette,
     hazeState: HazeState,
+    compact: Boolean = false,
     onSelect: (InboxFilter) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1334,7 +1392,7 @@ private fun RelayBottomPillBar(
             .border(0.75.dp, borderColor, shape),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = if (compact) 4.dp else 5.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1343,6 +1401,7 @@ private fun RelayBottomPillBar(
                 selected = activeFilter is InboxFilter.All || activeFilter is InboxFilter.Alerts || activeFilter is InboxFilter.Archived,
                 badge = null,
                 palette = palette,
+                compact = compact,
                 icon = { fg ->
                     RelayAllChatIcon(tint = fg, modifier = Modifier.size(15.dp))
                 },
@@ -1353,6 +1412,7 @@ private fun RelayBottomPillBar(
                 selected = activeFilter is InboxFilter.Unread,
                 badge = unreadCount.takeIf { it > 0 }?.toString(),
                 palette = palette,
+                compact = compact,
                 icon = { fg ->
                     val tint = if (activeFilter is InboxFilter.Unread || unreadCount > 0) palette.blue else fg
                     RelayUnreadDotIcon(
@@ -1370,6 +1430,7 @@ private fun RelayBottomPillBar(
                 selected = activeFilter is InboxFilter.Favorites,
                 badge = favoritesCount.takeIf { it > 0 }?.toString(),
                 palette = palette,
+                compact = compact,
                 icon = { fg ->
                     val hasFavs = activeFilter is InboxFilter.Favorites || favoritesCount > 0
                     val tint = when {
@@ -1397,6 +1458,7 @@ private fun RelayBottomPillTab(
     selected: Boolean,
     badge: String?,
     palette: RelayPalette,
+    compact: Boolean = false,
     icon: @Composable (Color) -> Unit,
     onClick: () -> Unit,
 ) {
@@ -1428,20 +1490,22 @@ private fun RelayBottomPillTab(
                     Modifier
                 },
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 8.dp),
+            .orbPressClickable(onClick = onClick)
+            .padding(horizontal = if (compact) 10.dp else 13.dp, vertical = if (compact) 7.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp),
     ) {
         icon(fg)
-        Text(
-            text = label,
-            fontFamily = OrbBodyFontFamily,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = fg,
-            maxLines = 1,
-        )
+        if (!compact || selected) {
+            Text(
+                text = label,
+                fontFamily = OrbBodyFontFamily,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+            )
+        }
         if (!badge.isNullOrBlank()) {
             Text(
                 text = badge,

@@ -249,11 +249,12 @@ fun PalomaBottomOverlayCard(
         ) {
             val isBusy = ui.phase == PalomaPhase.Listening ||
                 ui.phase == PalomaPhase.Thinking ||
-                ui.phase == PalomaPhase.Streaming
-            val dotColor = when (ui.phase) {
-                PalomaPhase.Listening -> Color(0xFF86AEE4)
-                PalomaPhase.Thinking -> Color(0xFFE0A96D)
-                PalomaPhase.Streaming -> Color(0xFF6BCB8B)
+                ui.phase == PalomaPhase.Streaming ||
+                ui.isSpeaking
+            val dotColor = when {
+                ui.phase == PalomaPhase.Listening -> Color(0xFF86AEE4)
+                ui.phase == PalomaPhase.Thinking -> Color(0xFFE0A96D)
+                ui.phase == PalomaPhase.Streaming || ui.isSpeaking -> Color(0xFF6BCB8B)
                 else -> meta
             }
 
@@ -262,10 +263,11 @@ fun PalomaBottomOverlayCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val statusText = when (ui.phase) {
-                    PalomaPhase.Listening -> "PALOMA · LISTENING"
-                    PalomaPhase.Thinking -> "PALOMA · THINKING"
-                    PalomaPhase.Streaming -> "PALOMA · REPLYING"
+                val statusText = when {
+                    ui.phase == PalomaPhase.Listening -> "PALOMA · LISTENING"
+                    ui.phase == PalomaPhase.Thinking -> "PALOMA · THINKING"
+                    ui.phase == PalomaPhase.Streaming -> "PALOMA · REPLYING"
+                    ui.isSpeaking -> "PALOMA · SPEAKING"
                     else -> "PALOMA · TAP TO OPEN"
                 }
                 Row(
