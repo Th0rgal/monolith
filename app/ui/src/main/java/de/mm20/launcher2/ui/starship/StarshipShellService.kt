@@ -215,7 +215,8 @@ class StarshipShellService : Service() {
             ACTION_VOICE_AGENT -> {
                 val injected = intent.getStringExtra("prompt")?.trim().orEmpty()
                 if (injected.isNotEmpty()) {
-                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(this, injected, showOverlay = true)
+                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.prepareQuickModeSession(this)
+                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(this, injected, showOverlay = true, speak = true)
                 } else {
                     val curPhase = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value.phase
                     val nowMs = android.os.SystemClock.elapsedRealtime()
@@ -248,6 +249,7 @@ class StarshipShellService : Service() {
 
     private fun startPalomaVoiceCapture() {
         de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopSpeaking()
+        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.prepareQuickModeSession(this)
         de.mm20.launcher2.ui.starship.paloma.PalomaConfig.prewarmConnections(this)
         de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening("Listening…", 0.08f)
         de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.captureAndTranscribe(
@@ -264,7 +266,7 @@ class StarshipShellService : Service() {
             },
             onFinalTranscript = { text ->
                 android.util.Log.d("StarshipShell", "Paloma transcript: $text")
-                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(this, text, showOverlay = true)
+                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(this, text, showOverlay = true, speak = true)
             },
             onError = { err ->
                 android.util.Log.w("StarshipShell", "Paloma STT error: $err")

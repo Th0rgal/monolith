@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -29,6 +30,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,6 +51,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.mm20.launcher2.ui.locals.LocalDarkTheme
@@ -63,6 +67,7 @@ class PalomaChatActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PalomaHarness.ensureLoaded(this)
         PalomaConfig.prewarmConnections(this)
         setContent {
             LauncherTheme {
@@ -94,6 +99,8 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
     val ui by PalomaHarness.state.collectAsState()
     var input by remember { mutableStateOf("") }
     var showComposer by remember(isCoverScreen) { mutableStateOf(!isCoverScreen) }
+    var modelMenuExpanded by remember { mutableStateOf(false) }
+    var sessionMenuExpanded by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     val bg = if (isDark) Color(0xFF131110) else Color(0xFFFBFAF6)
@@ -102,8 +109,9 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
     val meta = MonolithDesign.cardSecondary(isDark)
     val rule = MonolithDesign.editorialRule(isDark)
     val accent = if (isDark) Color(0xFF199E70) else Color(0xFF10855B)
+    val obliteratedTint = if (isDark) Color(0xFFE58A6E) else Color(0xFFB5492B)
 
-    LaunchedEffect(ui.messages.size) {
+    LaunchedEffect(ui.messages.size, ui.activeSessionId) {
         if (ui.messages.isNotEmpty()) {
             listState.animateScrollToItem(ui.messages.lastIndex)
         }
@@ -113,7 +121,8 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
         val text = input.trim()
         if (text.isEmpty()) return
         input = ""
-        PalomaHarness.submitPrompt(context, text, showOverlay = false)
+        // Typed messages in PalomaChatActivity stay silent (text-only reply, no TTS audio).
+        PalomaHarness.submitPrompt(context, text, showOverlay = false, speak = false)
     }
 
     Column(
@@ -125,98 +134,268 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
             .imePadding(),
     ) {
         // Editorial Header
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Bottom,
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column {
-                Text(
-                    text = "PALOMA · BUILTIN/FAST",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = OrbMonoFontFamily,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    letterSpacing = 1.sp,
-                    color = meta,
-                )
+            // Top bar: Left = Model selector (PALOMA · BUILTIN/FAST ▾) | Right = Session selector (SESSIONS ▾)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Left: Model selector (persisted per session)
+                Box {
+                    val isObliterated = ui.activeModel.equals(PalomaModels.OBLITERATED_MODEL, ignoreCase = true)
+                    Text(
+                        text = "PALOMA · ${ui.activeModel.uppercase()} ▾",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = OrbMonoFontFamily,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        letterSpacing = 0.8.sp,
+                        color = if (isObliterated) obliteratedTint else meta,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(
+                                width = 1.dp,
+                                color = if (isObliterated) obliteratedTint.copy(alpha = 0.45f) else rule,
+                                shape = RoundedCornerShape(6.dp),
+                            )
+                            .clickable { modelMenuExpanded = true }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    DropdownMenu(
+                        expanded = modelMenuExpanded,
+                        onDismissRequest = { modelMenuExpanded = false },
+                        modifier = Modifier
+                            .background(surface)
+                            .border(1.dp, rule, RoundedCornerShape(8.dp)),
+                    ) {
+                        PalomaModels.OPTIONS.forEach { opt ->
+                            val selected = ui.activeModel.equals(opt.id, ignoreCase = true)
+                            val optTint = if (opt.id == PalomaModels.OBLITERATED_MODEL) obliteratedTint else accent
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = if (selected) "● ${opt.label}" else opt.label,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontFamily = OrbMonoFontFamily,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            ),
+                                            color = if (selected) optTint else ink,
+                                        )
+                                        Text(
+                                            text = opt.subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = meta,
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    modelMenuExpanded = false
+                                    PalomaHarness.setSessionModel(context, opt.id)
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Right: Session selector (parallel to model selector)
+                Box {
+                    val sessionBadge = if (ui.sessions.size > 1) {
+                        "SESSIONS (${ui.sessions.size}) ▾"
+                    } else {
+                        "SESSIONS ▾"
+                    }
+                    Text(
+                        text = sessionBadge,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = OrbMonoFontFamily,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        letterSpacing = 0.8.sp,
+                        color = meta,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(1.dp, rule, RoundedCornerShape(6.dp))
+                            .clickable { sessionMenuExpanded = true }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    DropdownMenu(
+                        expanded = sessionMenuExpanded,
+                        onDismissRequest = { sessionMenuExpanded = false },
+                        modifier = Modifier
+                            .widthIn(min = 240.dp, max = 310.dp)
+                            .background(surface)
+                            .border(1.dp, rule, RoundedCornerShape(8.dp)),
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "+ New session",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = OrbMonoFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = accent,
+                                )
+                            },
+                            onClick = {
+                                sessionMenuExpanded = false
+                                PalomaHarness.createNewSession(context)
+                            },
+                        )
+                        if (ui.sessions.isNotEmpty()) {
+                            HorizontalDivider(thickness = 1.dp, color = rule)
+                        }
+                        ui.sessions.take(15).forEach { sess ->
+                            val isActive = sess.id == ui.activeSessionId
+                            val isSessionOblit = sess.model.equals(PalomaModels.OBLITERATED_MODEL, ignoreCase = true)
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                text = if (isActive) "● ${sess.title}" else sess.title,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                                ),
+                                                color = if (isActive) ink else ink.copy(alpha = 0.85f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            val metaParts = buildList {
+                                                add(formatRelativeSessionAge(sess.updatedAtMs))
+                                                add("${sess.messageCount} msg")
+                                                if (isSessionOblit || sess.model != PalomaModels.DEFAULT_MODEL) {
+                                                    add(sess.model)
+                                                }
+                                            }.joinToString(" · ")
+                                            Text(
+                                                text = metaParts,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = OrbMonoFontFamily),
+                                                color = if (isSessionOblit) obliteratedTint else meta,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (ui.sessions.size > 1) {
+                                            Text(
+                                                text = "✕",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = OrbMonoFontFamily),
+                                                color = meta.copy(alpha = 0.7f),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .clickable {
+                                                        PalomaHarness.deleteSession(context, sess.id)
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    sessionMenuExpanded = false
+                                    PalomaHarness.selectSession(context, sess.id)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Title + action buttons row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
                 Text(
                     text = "Paloma",
                     style = MaterialTheme.typography.displaySmall,
                     color = ink,
                 )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (isCoverScreen) {
-                    Text(
-                        text = if (ui.phase == PalomaPhase.Listening) "Stop" else "Mic",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = OrbMonoFontFamily,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = if (ui.phase == PalomaPhase.Listening) Color(0xFFE05D5D) else accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .border(1.dp, rule, RoundedCornerShape(8.dp))
-                            .clickable {
-                                if (ui.phase == PalomaPhase.Listening) {
-                                    MonolithSpeechService.stopCapture()
-                                    PalomaHarness.stopActiveRun()
-                                } else {
-                                    MonolithSpeechService.captureAndTranscribe(
-                                        context = context,
-                                        onAmplitude = { amp -> PalomaHarness.updateListening(PalomaHarness.state.value.liveTranscript.ifBlank { "Listening…" }, amp) },
-                                        onPartialTranscript = { partial -> PalomaHarness.updateListening(partial, PalomaHarness.state.value.micAmplitude) },
-                                        onFinalTranscript = { text -> PalomaHarness.submitPrompt(context, text, showOverlay = false) },
-                                        onError = { err -> if (err.isNotBlank()) PalomaHarness.showError(err) else PalomaHarness.stopActiveRun() },
-                                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (isCoverScreen) {
+                        Text(
+                            text = if (ui.phase == PalomaPhase.Listening) "Stop" else "Mic",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = OrbMonoFontFamily,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = if (ui.phase == PalomaPhase.Listening) Color(0xFFE05D5D) else accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(1.dp, rule, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    if (ui.phase == PalomaPhase.Listening) {
+                                        MonolithSpeechService.stopCapture()
+                                        PalomaHarness.stopActiveRun()
+                                    } else {
+                                        MonolithSpeechService.captureAndTranscribe(
+                                            context = context,
+                                            onAmplitude = { amp -> PalomaHarness.updateListening(PalomaHarness.state.value.liveTranscript.ifBlank { "Listening…" }, amp) },
+                                            onPartialTranscript = { partial -> PalomaHarness.updateListening(partial, PalomaHarness.state.value.micAmplitude) },
+                                            onFinalTranscript = { text -> PalomaHarness.submitPrompt(context, text, showOverlay = false, speak = true) },
+                                            onError = { err -> if (err.isNotBlank()) PalomaHarness.showError(err) else PalomaHarness.stopActiveRun() },
+                                        )
+                                    }
                                 }
-                            }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
-                    Text(
-                        text = if (showComposer) "Hide KB" else "Keyboard",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = OrbMonoFontFamily),
-                        color = ink,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .border(1.dp, rule, RoundedCornerShape(8.dp))
-                            .clickable { showComposer = !showComposer }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
-                    Text(
-                        text = "✕",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = OrbMonoFontFamily),
-                        color = meta,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onClose)
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                    )
-                } else {
-                    Text(
-                        text = "New",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = OrbMonoFontFamily),
-                        color = meta,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { PalomaHarness.clearConversation(context) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
-                    Text(
-                        text = "Done",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = OrbMonoFontFamily,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = ink,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onClose)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                        Text(
+                            text = if (showComposer) "Hide KB" else "Keyboard",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = OrbMonoFontFamily),
+                            color = ink,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(1.dp, rule, RoundedCornerShape(8.dp))
+                                .clickable { showComposer = !showComposer }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                        Text(
+                            text = "✕",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = OrbMonoFontFamily),
+                            color = meta,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onClose)
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                        )
+                    } else {
+                        Text(
+                            text = "New",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = OrbMonoFontFamily),
+                            color = meta,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { PalomaHarness.createNewSession(context) }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                        Text(
+                            text = "Done",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = OrbMonoFontFamily,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = ink,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onClose)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
         }
@@ -328,7 +507,7 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
                             MonolithSpeechService.captureAndTranscribe(
                                 context = context,
                                 onAmplitude = { amp -> PalomaHarness.updateListening("Listening…", amp) },
-                                onFinalTranscript = { text -> PalomaHarness.submitPrompt(context, text, showOverlay = false) },
+                                onFinalTranscript = { text -> PalomaHarness.submitPrompt(context, text, showOverlay = false, speak = true) },
                                 onError = { PalomaHarness.stopActiveRun() },
                             )
                         }
@@ -421,5 +600,15 @@ private fun ChatMessageRow(
             }
         }
         Spacer(modifier = Modifier.height(2.dp))
+    }
+}
+
+private fun formatRelativeSessionAge(updatedAtMs: Long): String {
+    val diffSec = ((System.currentTimeMillis() - updatedAtMs).coerceAtLeast(0L)) / 1000L
+    return when {
+        diffSec < 60L -> "now"
+        diffSec < 3600L -> "${diffSec / 60L}m"
+        diffSec < 86400L -> "${diffSec / 3600L}h"
+        else -> "${diffSec / 86400L}d"
     }
 }

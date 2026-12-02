@@ -49,6 +49,10 @@ data class PalomaUiState(
     val isMuted: Boolean = false,
     val backdropBlurEnabled: Boolean = true,
     val messages: List<PalomaMessage> = emptyList(),
+    val activeSessionId: String = "",
+    val activeSessionTitle: String = PalomaSessionStore.DEFAULT_TITLE,
+    val activeModel: String = PalomaModels.DEFAULT_MODEL,
+    val sessions: List<PalomaSessionSummary> = emptyList(),
     /** True while an external agent (Paloma Android MCP server) is driving the phone. */
     val externalAgent: Boolean = false,
 )
@@ -69,6 +73,100 @@ object PalomaHarness {
     private var activeJob: Job? = null
     @Volatile
     private var archivedMessageCount: Int = 0
+    @Volatile
+    private var activeRunSpeaks: Boolean = true
+    @Volatile
+    private var sessionStore: PalomaSessionStore? = null
+
+    private const val TEXT_MODE_SYSTEM_ADDENDUM =
+        " TEXT MODE: Thomas typed this message in the chat app with audio output disabled. " +
+            "Reply cleanly in written form (concise formatting or bullets are fine when helpful) and do NOT call the speak tool."
+
+    private fun store(context: Context): PalomaSessionStore {
+        sessionStore?.let { return it }
+        return synchronized(this) {
+            sessionStore ?: PalomaSessionStore(
+                java.io.File(context.applicationContext.filesDir, PalomaSessionStore.FILE_NAME)
+            ).also { sessionStore = it }
+        }
+    }
+
+    private fun syncSessionState(s: PalomaSessionStore, active: PalomaSession, resetLive: Boolean = false) {
+        val summaries = s.sessionSummaries()
+        _state.update { cur ->
+            cur.copy(
+                activeSessionId = active.id,
+                activeSessionTitle = active.title,
+                activeModel = active.model,
+                messages = active.messages,
+                sessions = summaries,
+                liveTranscript = if (resetLive) "" else cur.liveTranscript,
+                streamingReply = if (resetLive) "" else cur.streamingReply,
+                latestProseBanner = if (resetLive) "" else cur.latestProseBanner,
+            )
+        }
+    }
+
+    fun ensureLoaded(context: Context) {
+        val s = store(context)
+        val active = s.ensureLoaded()
+        if (_state.value.activeSessionId != active.id || _state.value.sessions.isEmpty()) {
+            archivedMessageCount = active.messages.size
+            syncSessionState(s, active, resetLive = false)
+        }
+    }
+
+    /**
+     * Quick voice mode: resumes the most recent session if updated within 12h,
+     * otherwise creates a fresh session automatically.
+     */
+    fun prepareQuickModeSession(context: Context) {
+        val s = store(context)
+        val prevId = _state.value.activeSessionId
+        val active = s.prepareQuickModeSession()
+        if (prevId != active.id || _state.value.sessions.isEmpty()) {
+            archivedMessageCount = active.messages.size
+            syncSessionState(s, active, resetLive = prevId != active.id)
+        }
+    }
+
+    fun createNewSession(context: Context, model: String = PalomaModels.DEFAULT_MODEL) {
+        archiveConversationIfNeeded(context)
+        stopActiveRun()
+        val s = store(context)
+        val created = s.createNewSession(model)
+        archivedMessageCount = created.messages.size
+        syncSessionState(s, created, resetLive = true)
+    }
+
+    fun selectSession(context: Context, sessionId: String) {
+        val s = store(context)
+        if (_state.value.activeSessionId == sessionId) return
+        archiveConversationIfNeeded(context)
+        stopActiveRun()
+        val selected = s.selectSession(sessionId) ?: return
+        archivedMessageCount = selected.messages.size
+        syncSessionState(s, selected, resetLive = true)
+    }
+
+    fun deleteSession(context: Context, sessionId: String) {
+        val s = store(context)
+        val deletingActive = _state.value.activeSessionId == sessionId
+        if (deletingActive) {
+            stopActiveRun()
+        }
+        val next = s.deleteSession(sessionId)
+        if (deletingActive) {
+            archivedMessageCount = next.messages.size
+        }
+        syncSessionState(s, next, resetLive = deletingActive)
+    }
+
+    fun setSessionModel(context: Context, model: String) {
+        val s = store(context)
+        val updated = s.setActiveModel(model)
+        syncSessionState(s, updated, resetLive = false)
+    }
 
     private const val SYSTEM_PROMPT =
         "You are Paloma, Thomas Marchand's voice-first personal assistant on his Motorola Razr 60 Ultra. " +
@@ -373,7 +471,7 @@ object PalomaHarness {
                 activeStepLabel = clean.take(48),
             )
         }
-        if (_state.value.isMuted) return
+        if (!activeRunSpeaks || _state.value.isMuted) return
         val existing = ttsQueue
         val ch = if (existing != null && !existing.isClosedForSend) {
             existing
@@ -487,26 +585,28 @@ object PalomaHarness {
     }
 
     fun clearConversation(context: Context) {
-        archiveConversationIfNeeded(context)
-        stopActiveRun()
-        archivedMessageCount = 0
-        _state.update {
-            it.copy(
-                messages = emptyList(),
-                liveTranscript = "",
-                streamingReply = "",
-                latestProseBanner = "",
-            )
-        }
+        createNewSession(context)
     }
 
-    fun submitPrompt(context: Context, rawPrompt: String, showOverlay: Boolean = true) {
+    fun submitPrompt(
+        context: Context,
+        rawPrompt: String,
+        showOverlay: Boolean = true,
+        speak: Boolean = true,
+    ) {
         MonolithSpeechService.stopCapture()
         val prompt = rawPrompt.trim()
         if (prompt.isEmpty()) return
 
+        ensureLoaded(context)
         activeJob?.cancel()
+        activeRunSpeaks = speak
+        if (!speak) stopSpeaking()
+
+        val s = store(context)
         val userMsg = PalomaMessage(role = "user", text = prompt)
+        val updatedSession = s.appendMessage(userMsg)
+        val summaries = s.sessionSummaries()
         _state.update {
             it.copy(
                 overlayVisible = showOverlay || it.overlayVisible,
@@ -514,38 +614,49 @@ object PalomaHarness {
                 liveTranscript = prompt,
                 streamingReply = "",
                 micAmplitude = 0f,
-                messages = it.messages + userMsg,
+                activeSessionId = updatedSession.id,
+                activeSessionTitle = updatedSession.title,
+                activeModel = updatedSession.model,
+                messages = updatedSession.messages,
+                sessions = summaries,
             )
         }
 
+        val sessionModel = updatedSession.model
         activeJob = scope.launch {
             try {
                 // 1. Fast <50ms local reflex bypass for trivial commands
                 tryLocalReflex(context, prompt)?.let { reflexReply ->
                     val msg = PalomaMessage(role = "assistant", text = reflexReply)
+                    val afterReflex = s.appendMessage(msg)
+                    val nextSummaries = s.sessionSummaries()
                     _state.update {
                         it.copy(
                             phase = PalomaPhase.Idle,
                             streamingReply = reflexReply,
                             latestProseBanner = reflexReply,
-                            messages = it.messages + msg,
+                            messages = afterReflex.messages,
+                            sessions = nextSummaries,
                         )
                     }
                     return@launch
                 }
 
-                // 2. Bounded Pi-style streaming tool-calling loop on OrbRouter builtin/fast
-                runAgentLoop(context)
+                // 2. Bounded Pi-style streaming tool-calling loop on OrbRouter (session model)
+                runAgentLoop(context, model = sessionModel, speak = speak)
             } catch (_: CancellationException) {
                 _state.update { it.copy(phase = PalomaPhase.Idle) }
             } catch (t: Throwable) {
                 val err = "Couldn't reach Paloma: ${t.message?.take(90) ?: "network error"}"
+                val afterErr = s.appendMessage(PalomaMessage(role = "assistant", text = err))
+                val nextSummaries = s.sessionSummaries()
                 _state.update {
                     it.copy(
                         phase = PalomaPhase.Idle,
                         streamingReply = err,
                         latestProseBanner = err,
-                        messages = it.messages + PalomaMessage(role = "assistant", text = err),
+                        messages = afterErr.messages,
+                        sessions = nextSummaries,
                     )
                 }
             }
@@ -583,23 +694,29 @@ object PalomaHarness {
         }
     }
 
-    private fun runAgentLoop(context: Context) {
+    private fun runAgentLoop(context: Context, model: String, speak: Boolean) {
         val secrets = PalomaConfig.load(context)
+        val effectiveModel = PalomaModels.normalize(model)
+        val s = store(context)
         if (!secrets.hasRouterKey) {
             val msg = "Paloma secrets not provisioned yet (missing paloma_secrets.json)."
+            val afterMsg = s.appendMessage(PalomaMessage(role = "assistant", text = msg))
+            val nextSummaries = s.sessionSummaries()
             _state.update {
                 it.copy(
                     phase = PalomaPhase.Idle,
                     streamingReply = msg,
                     latestProseBanner = msg,
-                    messages = it.messages + PalomaMessage(role = "assistant", text = msg),
+                    messages = afterMsg.messages,
+                    sessions = nextSummaries,
                 )
             }
             return
         }
 
+        val systemPrompt = if (speak) SYSTEM_PROMPT else SYSTEM_PROMPT + TEXT_MODE_SYSTEM_ADDENDUM
         val apiMessages = JSONArray().apply {
-            put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
+            put(JSONObject().put("role", "system").put("content", systemPrompt))
             _state.value.messages.takeLast(12).forEach { m ->
                 put(JSONObject().put("role", m.role).put("content", m.text))
             }
@@ -608,12 +725,13 @@ object PalomaHarness {
         val executedTools = mutableListOf<PalomaToolTrace>()
         var controllingPhone = false
         var lastNarrationMs = 0L
-        val narrationEnabled = context.getSharedPreferences("paloma_prefs", Context.MODE_PRIVATE)
+        val narrationEnabled = speak && context.getSharedPreferences("paloma_prefs", Context.MODE_PRIVATE)
             .getBoolean("voice_narration", true)
         val milestoneTools = setOf("phone_open_app", "phone_open_url", "sidesystem_exec", "phone_take_photo", "orb_start_mission")
         var spokeViaTool = false
 
         fun enqueueSessionSpeech(text: String) {
+            if (!speak) return
             val clean = text.trim()
             if (clean.isEmpty() || _state.value.isMuted) return
             val existing = ttsQueue
@@ -633,6 +751,7 @@ object PalomaHarness {
 
             val responseJson = streamRouterWithFailover(
                 secrets = secrets,
+                model = effectiveModel,
                 messages = apiMessages,
                 tools = toolsSchema,
                 allowTools = true,
@@ -648,17 +767,19 @@ object PalomaHarness {
                         )
                     }
                     // Flush clause/sentence-by-sentence to streaming TTS as soon as the first natural pause arrives
-                    val sbStr = sentenceBuf.toString()
-                    val boundaryIdx = listOf(". ", "? ", "! ", "\n", ", ", "; ")
-                        .map { sbStr.indexOf(it) }
-                        .filter { it >= 16 }
-                        .minOrNull()
-                    if (boundaryIdx != null) {
-                        val sentence = sbStr.substring(0, boundaryIdx + 1).trim()
-                        sentenceBuf.delete(0, boundaryIdx + 2)
-                        if (sentence.isNotEmpty()) {
-                            enqueueSessionSpeech(sentence)
-                            streamedAnySpeech = true
+                    if (speak) {
+                        val sbStr = sentenceBuf.toString()
+                        val boundaryIdx = listOf(". ", "? ", "! ", "\n", ", ", "; ")
+                            .map { sbStr.indexOf(it) }
+                            .filter { it >= 16 }
+                            .minOrNull()
+                        if (boundaryIdx != null) {
+                            val sentence = sbStr.substring(0, boundaryIdx + 1).trim()
+                            sentenceBuf.delete(0, boundaryIdx + 2)
+                            if (sentence.isNotEmpty()) {
+                                enqueueSessionSpeech(sentence)
+                                streamedAnySpeech = true
+                            }
                         }
                     }
                 },
@@ -671,15 +792,15 @@ object PalomaHarness {
             if (toolCalls == null || toolCalls.length() == 0) {
                 var finalReply = content
                 if (finalReply.isBlank() && executedTools.isNotEmpty()) {
-                    // Model finished tool calls without prose: force a concise spoken answer.
-                    apiMessages.put(
-                        JSONObject().put("role", "user").put(
-                            "content",
-                            "Now give a direct, concise spoken answer (1-2 sentences) to Thomas in the EXACT SAME LANGUAGE as his last message, based on what you just did and saw."
-                        )
-                    )
+                    // Model finished tool calls without prose: force a concise answer.
+                    val wrapInstruction = if (speak) {
+                        "Now give a direct, concise spoken answer (1-2 sentences) to Thomas in the EXACT SAME LANGUAGE as his last message, based on what you just did and saw."
+                    } else {
+                        "Now give a direct, concise written answer to Thomas in the EXACT SAME LANGUAGE as his last message, based on what you just did and saw."
+                    }
+                    apiMessages.put(JSONObject().put("role", "user").put("content", wrapInstruction))
                     val summaryJson = try {
-                        callRouterWithFailover(secrets, apiMessages, toolsSchema, allowTools = false)
+                        callRouterWithFailover(secrets, effectiveModel, apiMessages, toolsSchema, allowTools = false)
                     } catch (_: Throwable) {
                         null
                     }
@@ -688,6 +809,13 @@ object PalomaHarness {
                     if (summaryText.isNotEmpty()) finalReply = summaryText
                 }
                 finalReply = finalReply.ifBlank { "Done." }
+                val assistantMsg = PalomaMessage(
+                    role = "assistant",
+                    text = finalReply,
+                    tools = executedTools.toList(),
+                )
+                val afterReply = s.appendMessage(assistantMsg)
+                val nextSummaries = s.sessionSummaries()
                 _state.update {
                     it.copy(
                         phase = PalomaPhase.Idle,
@@ -695,18 +823,17 @@ object PalomaHarness {
                         activeStepLabel = "",
                         streamingReply = finalReply,
                         latestProseBanner = finalReply,
-                        messages = it.messages + PalomaMessage(
-                            role = "assistant",
-                            text = finalReply,
-                            tools = executedTools.toList(),
-                        ),
+                        messages = afterReply.messages,
+                        sessions = nextSummaries,
                     )
                 }
-                if (streamedAnySpeech) {
-                    val tail = sentenceBuf.toString().trim()
-                    if (tail.isNotEmpty()) enqueueSessionSpeech(tail)
-                } else {
-                    enqueueSessionSpeech(finalReply)
+                if (speak) {
+                    if (streamedAnySpeech) {
+                        val tail = sentenceBuf.toString().trim()
+                        if (tail.isNotEmpty()) enqueueSessionSpeech(tail)
+                    } else {
+                        enqueueSessionSpeech(finalReply)
+                    }
                 }
                 return
             }
@@ -779,6 +906,14 @@ object PalomaHarness {
         }
 
         val fallbackReply = "J'ai terminé les étapes demandées."
+        val afterFallback = s.appendMessage(
+            PalomaMessage(
+                role = "assistant",
+                text = fallbackReply,
+                tools = executedTools.toList(),
+            )
+        )
+        val nextSummaries = s.sessionSummaries()
         _state.update {
             it.copy(
                 phase = PalomaPhase.Idle,
@@ -786,11 +921,8 @@ object PalomaHarness {
                 activeStepLabel = "",
                 streamingReply = fallbackReply,
                 latestProseBanner = fallbackReply,
-                messages = it.messages + PalomaMessage(
-                    role = "assistant",
-                    text = fallbackReply,
-                    tools = executedTools.toList(),
-                ),
+                messages = afterFallback.messages,
+                sessions = nextSummaries,
             )
         }
         enqueueSessionSpeech(fallbackReply)
@@ -801,20 +933,21 @@ object PalomaHarness {
 
     private fun streamRouterWithFailover(
         secrets: PalomaSecrets,
+        model: String,
         messages: JSONArray,
         tools: JSONArray,
         allowTools: Boolean = true,
         onTextDelta: (String) -> Unit,
     ): JSONObject {
         val payload = JSONObject().apply {
-            put("model", secrets.model)
+            put("model", model)
             put("messages", messages)
             if (allowTools) {
                 put("tools", tools)
                 put("tool_choice", "auto")
             }
             put("max_tokens", 1024)
-            put("reasoning_effort", if (secrets.model.contains("deepseek", ignoreCase = true)) "none" else "low")
+            put("reasoning_effort", if (model.contains("deepseek", ignoreCase = true)) "none" else "low")
             put("stream", true)
         }.toString()
 
@@ -903,19 +1036,20 @@ object PalomaHarness {
 
     private fun callRouterWithFailover(
         secrets: PalomaSecrets,
+        model: String,
         messages: JSONArray,
         tools: JSONArray,
         allowTools: Boolean = true,
     ): JSONObject {
         val payload = JSONObject().apply {
-            put("model", secrets.model)
+            put("model", model)
             put("messages", messages)
             if (allowTools) {
                 put("tools", tools)
                 put("tool_choice", "auto")
             }
             put("max_tokens", 1024)
-            put("reasoning_effort", if (secrets.model.contains("deepseek", ignoreCase = true)) "none" else "low")
+            put("reasoning_effort", if (model.contains("deepseek", ignoreCase = true)) "none" else "low")
         }.toString()
 
         val endpoints = listOf(secrets.orbrouterPrimary, secrets.orbrouterFallback).distinct()
