@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Rising sun disc (warm parchment) -->
+    <path
+        android:fillColor="#F4E9CF"
+        android:pathData="M65,42 m-8.5,0 a8.5,8.5 0 1,0 17,0 a8.5,8.5 0 1,0 -17,0" />
+    <!-- Back horizon dune (warm parchment) -->
+    <path
+        android:fillColor="#F4E9CF"
+        android:pathData="M28,67 Q44,50 61,61 Q71,67 80,62 L80,73 L28,73 Z" />
+    <!-- Foreground ridge (deep espresso, woodblock style) -->
+    <path
+        android:fillColor="#1B1510"
+        android:pathData="M28,74 L28,68 Q40,56 54,66 Q67,75 80,64 L80,74 Z" />
+</vector>

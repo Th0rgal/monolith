@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Back bubble (deep espresso) -->
+    <path
+        android:fillColor="#1B1510"
+        android:pathData="M48,35 L70,35 C74.4,35 78,38.6 78,43 L78,56 C78,60.4 74.4,64 70,64 L66,64 L71,71 L60,64 L48,64 C43.6,64 40,60.4 40,56 L40,43 C40,38.6 43.6,35 48,35 Z" />
+    <!-- Front bubble (warm parchment) -->
+    <path
+        android:fillColor="#F4E9CF"
+        android:pathData="M38,44 L60,44 C64.4,44 68,47.6 68,52 L68,63 C68,67.4 64.4,71 60,71 L46,71 L37,77 L40,71 L38,71 C33.6,71 30,67.4 30,63 L30,52 C30,47.6 33.6,44 38,44 Z" />
+    <!-- 3 crisp ink message dots -->
+    <path android:fillColor="#1B1510" android:pathData="M41,57.5 m-2.3,0 a2.3,2.3 0 1,0 4.6,0 a2.3,2.3 0 1,0 -4.6,0" />
+    <path android:fillColor="#1B1510" android:pathData="M49,57.5 m-2.3,0 a2.3,2.3 0 1,0 4.6,0 a2.3,2.3 0 1,0 -4.6,0" />
+    <path android:fillColor="#1B1510" android:pathData="M57,57.5 m-2.3,0 a2.3,2.3 0 1,0 4.6,0 a2.3,2.3 0 1,0 -4.6,0" />
+</vector>
