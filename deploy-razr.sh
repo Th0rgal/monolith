@@ -42,6 +42,8 @@ adb -s "$DEVICE" shell "
   pm grant de.mm20.launcher2.debug android.permission.RECORD_AUDIO
   pm grant de.mm20.launcher2.debug android.permission.CAMERA
   pm grant de.mm20.launcher2.debug android.permission.READ_CONTACTS
+  settings put secure enabled_accessibility_services 'io.github.sds100.keymapper/io.github.sds100.keymapper.system.accessibility.MyAccessibilityService'
+  sleep 1
   settings put secure enabled_accessibility_services 'de.mm20.launcher2.debug/de.mm20.launcher2.ui.starship.MonolithCoverRedirectService:io.github.sds100.keymapper/io.github.sds100.keymapper.system.accessibility.MyAccessibilityService'
   settings put secure accessibility_enabled 1
   am start-foreground-service -n de.mm20.launcher2.debug/de.mm20.launcher2.ui.starship.StarshipShellService
