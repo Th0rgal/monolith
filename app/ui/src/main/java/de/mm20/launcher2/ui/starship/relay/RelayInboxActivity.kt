@@ -194,7 +194,10 @@ private fun relayPalette(isDark: Boolean): RelayPalette = if (isDark) {
     )
 }
 
-private val URL_REGEX = Regex("https?://[^\\s<>\"'\\)]+", RegexOption.IGNORE_CASE)
+private val URL_REGEX = Regex(
+    "(?:https?://|(?:www\\.|(?:mobile\\.)?(?:x|twitter)\\.com/))[^\\s<>\"'\\)]+",
+    RegexOption.IGNORE_CASE,
+)
 private val MONOLITH_HEART_ROSE = Color(0xFFEF7F8B)
 private val MONOLITH_FROSTED_HAIRLINE_DARK = Color(0xFFEAE5DC).copy(alpha = 0.20f)
 private val MONOLITH_FROSTED_HAIRLINE_LIGHT = Color(0xFF171614).copy(alpha = 0.12f)
@@ -2624,12 +2627,19 @@ private fun RelayMessageBubbleContent(
                     )
                 }
                 val caption = cleanMediaCaption(message.body)
-                Text(
-                    text = if (caption.isNotEmpty()) "${attachmentKindLabel(message.kind)} · $caption" else attachmentKindLabel(message.kind),
-                    fontFamily = OrbBodyFontFamily,
-                    fontSize = 13.5.sp,
-                    color = palette.fgMuted,
-                )
+                if (caption.isNotEmpty() && URL_REGEX.containsMatchIn(caption)) {
+                    LinkifiedMessageText(
+                        text = "${attachmentKindLabel(message.kind)} · $caption",
+                        palette = palette,
+                    )
+                } else {
+                    Text(
+                        text = if (caption.isNotEmpty()) "${attachmentKindLabel(message.kind)} · $caption" else attachmentKindLabel(message.kind),
+                        fontFamily = OrbBodyFontFamily,
+                        fontSize = 13.5.sp,
+                        color = palette.fgMuted,
+                    )
+                }
             }
         }
 
@@ -2793,8 +2803,9 @@ private fun LinkifiedMessageText(
     text: String,
     palette: RelayPalette,
 ) {
+    val context = LocalContext.current
     val linkColor = palette.blue
-    val annotated = remember(text, linkColor) {
+    val annotated = remember(text, linkColor, context) {
         val matches = URL_REGEX.findAll(text).toList()
         if (matches.isEmpty()) {
             null
@@ -2802,18 +2813,33 @@ private fun LinkifiedMessageText(
             buildAnnotatedString {
                 append(text)
                 for (m in matches) {
+                    val trimmed = m.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}')
+                    if (trimmed.isEmpty()) continue
+                    val targetUrl = if (trimmed.startsWith("http://", ignoreCase = true) ||
+                        trimmed.startsWith("https://", ignoreCase = true)
+                    ) trimmed else "https://$trimmed"
                     addLink(
                         LinkAnnotation.Url(
-                            url = m.value,
+                            url = targetUrl,
                             styles = TextLinkStyles(
                                 style = SpanStyle(
                                     color = linkColor,
                                     textDecoration = TextDecoration.Underline,
                                 ),
                             ),
+                            linkInteractionListener = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
+                                }
+                            },
                         ),
                         start = m.range.first,
-                        end = m.range.last + 1,
+                        end = m.range.first + trimmed.length,
                     )
                 }
             }
