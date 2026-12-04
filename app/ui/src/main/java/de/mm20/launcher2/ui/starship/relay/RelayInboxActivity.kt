@@ -279,6 +279,10 @@ private object RelayAudioPlayer {
  * Unified messaging inbox for WhatsApp, Signal, Telegram, and SMS.
  */
 class RelayInboxActivity : ComponentActivity() {
+    companion object {
+        private val pendingOpenContactId = kotlinx.coroutines.flow.MutableStateFlow<Long?>(null)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -287,12 +291,32 @@ class RelayInboxActivity : ComponentActivity() {
             navigationBarStyle = if (isDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
         RelayStore.init(this)
+        RelayNotificationPoster.ensureChannel(this)
         RelayStore.purgeSystemNoiseContacts(this)
         RelayAvatars.backfillShortcutAvatarsAsync(this)
         RelayMediaClient.pruneMediaCacheAsync(this)
         RelayBridgeClient.refreshStatusAsync(this)
+        handleOpenIntent(intent)
         setContent {
-            RelayInboxRoot(palette = relayPalette(isDark))
+            RelayInboxRoot(
+                palette = relayPalette(isDark),
+                pendingContactIdFlow = pendingOpenContactId,
+                onConsumePendingContactId = { pendingOpenContactId.value = null },
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOpenIntent(intent)
+    }
+
+    private fun handleOpenIntent(intent: Intent?) {
+        val cid = intent?.getLongExtra(RelayNotificationPoster.EXTRA_CONTACT_ID, -1L) ?: -1L
+        if (cid > 0L) {
+            pendingOpenContactId.value = cid
+            RelayNotificationPoster.cancelForContact(this, cid)
         }
     }
 
@@ -307,16 +331,22 @@ class RelayInboxActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        RelayNotificationPoster.activeVisibleContactId = null
         RelayAudioPlayer.stop()
     }
 }
 
 @Composable
-private fun RelayInboxRoot(palette: RelayPalette) {
+private fun RelayInboxRoot(
+    palette: RelayPalette,
+    pendingContactIdFlow: kotlinx.coroutines.flow.StateFlow<Long?>,
+    onConsumePendingContactId: () -> Unit,
+) {
     val context = LocalContext.current
     val contacts by RelayStore.contacts.collectAsState()
     val msgVersion by RelayStore.messagesVersion.collectAsState()
     val bridges by RelayBridgeClient.bridges.collectAsState()
+    val pendingOpenId by pendingContactIdFlow.collectAsState()
     var selectedContactId by remember { mutableStateOf<Long?>(null) }
     var targetMessageId by remember { mutableStateOf<Long?>(null) }
     var unreadOnEntryIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -325,6 +355,25 @@ private fun RelayInboxRoot(palette: RelayPalette) {
     var showDeleteDialogFor by remember { mutableStateOf<RelayContact?>(null) }
     var showBridgesDialog by remember { mutableStateOf(false) }
     var autoReconnectChannel by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(pendingOpenId) {
+        val cid = pendingOpenId ?: return@LaunchedEffect
+        unreadOnEntryIds = RelayStore.getUnreadLocalMessageIds(context, cid)
+        RelayStore.markReadLocally(context, cid)
+        RelayNotificationPoster.cancelForContact(context, cid)
+        selectedContactId = cid
+        onConsumePendingContactId()
+    }
+
+    DisposableEffect(selectedContactId) {
+        RelayNotificationPoster.activeVisibleContactId = selectedContactId
+        selectedContactId?.let { RelayNotificationPoster.cancelForContact(context, it) }
+        onDispose {
+            if (RelayNotificationPoster.activeVisibleContactId == selectedContactId) {
+                RelayNotificationPoster.activeVisibleContactId = null
+            }
+        }
+    }
 
     val selectedContact = contacts.firstOrNull { it.id == selectedContactId }
 
@@ -387,10 +436,14 @@ private fun RelayInboxRoot(palette: RelayPalette) {
             val messages = remember(selectedContact.id, msgVersion) {
                 RelayStore.getMessagesForContact(context, selectedContact.id)
             }
+            val dbReactions = remember(selectedContact.id, msgVersion) {
+                RelayStore.getReactionsForContact(context, selectedContact.id)
+            }
             RelayThreadView(
                 contact = selectedContact,
                 allContacts = contacts,
                 messages = messages,
+                dbReactions = dbReactions,
                 unreadOnEntryIds = unreadOnEntryIds,
                 initialHighlightMessageId = targetMessageId,
                 palette = palette,
@@ -1526,6 +1579,7 @@ private fun RelayThreadView(
     contact: RelayContact,
     allContacts: List<RelayContact>,
     messages: List<RelayMessage>,
+    dbReactions: Map<Long, List<RelayReactionEntry>> = emptyMap(),
     unreadOnEntryIds: Set<Long>,
     initialHighlightMessageId: Long?,
     palette: RelayPalette,
@@ -1555,9 +1609,10 @@ private fun RelayThreadView(
         onDispose { RelayAudioPlayer.stop() }
     }
 
-    val processed = remember(messages) { RelayReactions.processThreadReactions(messages) }
+    val processed = remember(messages, dbReactions) { RelayReactions.processThreadReactions(messages, dbReactions) }
     val displayMessages = processed.displayMessages
     val reactionsByMessageId = processed.reactionsByMessageId
+    val myReactionsByMessageId = processed.myReactionsByMessageId
 
     val firstUnreadIdx = remember(displayMessages, unreadOnEntryIds) {
         if (unreadOnEntryIds.isEmpty()) {
@@ -2128,6 +2183,90 @@ private fun RelayThreadView(
                                     onDismissRequest = { showBubbleMenu = false },
                                     containerColor = palette.surface,
                                 ) {
+                                    if (m.channel == RelayChannel.SIGNAL) {
+                                        val myEmojis = myReactionsByMessageId[m.id].orEmpty()
+                                        val quickEmojis = listOf("❤️", "👍", "😂", "😮", "😢", "🙏")
+                                        Row(
+                                            modifier = Modifier
+                                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            for (emoji in quickEmojis) {
+                                                val alreadyReacted = emoji in myEmojis
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (alreadyReacted) Color(0xFF60A5FA).copy(alpha = 0.25f)
+                                                            else palette.bg.copy(alpha = 0.6f),
+                                                        )
+                                                        .clickable {
+                                                            showBubbleMenu = false
+                                                            val remove = alreadyReacted
+                                                            // Optimistic local update
+                                                            RelayStore.upsertReaction(
+                                                                context = context,
+                                                                contactId = contact.id,
+                                                                channel = m.channel,
+                                                                targetMessageId = m.id,
+                                                                sender = "Thomas",
+                                                                emoji = emoji,
+                                                                isOutgoing = true,
+                                                                remove = remove,
+                                                            )
+                                                            val chatJid = contact.identities
+                                                                .firstOrNull { it.channel == RelayChannel.SIGNAL && it.externalKey.isNotBlank() }
+                                                                ?.externalKey
+                                                                ?.ifBlank { m.conversationKey }
+                                                                ?: m.conversationKey
+                                                            coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                                val res = RelayBridgeClient.sendReactionBlocking(
+                                                                    context = context,
+                                                                    channelCode = m.channel.code,
+                                                                    chatJid = chatJid,
+                                                                    targetTsMs = m.timestamp,
+                                                                    emoji = emoji,
+                                                                    remove = remove,
+                                                                    senderHint = m.sender,
+                                                                    bodyHint = m.body,
+                                                                )
+                                                                if (res.isFailure) {
+                                                                    // Rollback optimistic change on error
+                                                                    RelayStore.upsertReaction(
+                                                                        context = context,
+                                                                        contactId = contact.id,
+                                                                        channel = m.channel,
+                                                                        targetMessageId = m.id,
+                                                                        sender = "Thomas",
+                                                                        emoji = emoji,
+                                                                        isOutgoing = true,
+                                                                        remove = !remove,
+                                                                    )
+                                                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                                        android.widget.Toast.makeText(
+                                                                            context,
+                                                                            "Reaction failed: ${res.exceptionOrNull()?.message ?: "error"}",
+                                                                            android.widget.Toast.LENGTH_SHORT,
+                                                                        ).show()
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(text = emoji, fontSize = 18.sp)
+                                                }
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(0.75.dp)
+                                                .background(palette.border),
+                                        )
+                                    }
                                     if (m.body.isNotBlank()) {
                                         DropdownMenuItem(
                                             text = {
@@ -3107,6 +3246,8 @@ private fun RelayBridgesDialog(
     var activePairing by remember { mutableStateOf<RelayBridgePairing?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
+    var notifEnabled by remember { mutableStateOf(RelayNotificationPoster.isEnabled(context)) }
+    var suppressSource by remember { mutableStateOf(RelayNotificationPoster.isSuppressSourceEnabled(context)) }
 
     fun startReconnect(channel: String, forceRelink: Boolean = false) {
         if (busyChannel != null) return
@@ -3202,6 +3343,82 @@ private fun RelayBridgesDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.bg)
+                        .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
+                        .clickable {
+                            notifEnabled = !notifEnabled
+                            RelayNotificationPoster.setEnabled(context, notifEnabled)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Relay notifications",
+                            fontFamily = OrbBodyFontFamily,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.fgStrong,
+                        )
+                        Text(
+                            text = "Unified alerts with Reply & VU ✓",
+                            fontFamily = OrbBodyFontFamily,
+                            fontSize = 11.5.sp,
+                            color = palette.fgMuted,
+                        )
+                    }
+                    Text(
+                        text = if (notifEnabled) "ON" else "OFF",
+                        fontFamily = OrbMonoFontFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (notifEnabled) Color(0xFF4ADE80) else palette.fgSubtle,
+                    )
+                }
+                if (notifEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.bg)
+                            .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
+                            .clickable {
+                                suppressSource = !suppressSource
+                                RelayNotificationPoster.setSuppressSourceEnabled(context, suppressSource)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Hide source app alerts",
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.fgStrong,
+                            )
+                            Text(
+                                text = "Dismiss WA/SG/TG notifs without read receipt",
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 11.sp,
+                                color = palette.fgMuted,
+                            )
+                        }
+                        Text(
+                            text = if (suppressSource) "ON" else "OFF",
+                            fontFamily = OrbMonoFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (suppressSource) Color(0xFF60A5FA) else palette.fgSubtle,
+                        )
+                    }
+                }
                 val list = bridges.ifEmpty {
                     listOf(
                         RelayBridgeStatus("SG", "Signal", "offline", false, "Checking…", "", false, true),

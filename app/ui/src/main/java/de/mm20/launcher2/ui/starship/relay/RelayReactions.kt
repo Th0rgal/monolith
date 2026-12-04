@@ -12,15 +12,15 @@ internal object RelayReactions {
         RegexOption.DOT_MATCHES_ALL,
     )
     private val WA_REACTION_EN_REGEX = Regex(
-        "^Reacted\\s+(\\S+)\\s+to:?\\s*[\"“«](.+)[\"”»]\\.?$",
+        "^Reacted\\s+(\\S+)\\s+to(?:\\s+your\\s+message)?:?\\s*[\"“«](.+)[\"”»]\\.?$",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
     private val WA_REACTION_FR_REGEX = Regex(
-        "^A\\s+r[eé]agi\\s+(\\S+)\\s+[aà]\\s*[\"“«](.+)[\"”»]\\.?$",
+        "^A\\s+r[eé]agi\\s+(?:par\\s+)?(\\S+)\\s+[aà](?:\\s+votre\\s+message)?:?\\s*[\"“«](.+)[\"”»]\\.?$",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
     private val PHOTO_REACTION_REGEX = Regex(
-        "^(?:Reacted\\s+|A\\s+r[eé]agi\\s+)?(\\S+)\\s+(?:to|[aà])\\s+(?:your\\s+|a\\s+|an\\s+|une\\s+|un\\s+|votre\\s+)?(?:photo|image|video|vid[eé]o|message|voice\\s+message|audio|sticker|document)\\.?$",
+        "^(?:Reacted\\s+|A\\s+r[eé]agi\\s+(?:par\\s+)?)?(\\S+)\\s+(?:to|[aà])\\s+(?:your\\s+|a\\s+|an\\s+|une\\s+|un\\s+|votre\\s+)?(?:photo|image|video|vid[eé]o|message|voice\\s+message|audio|sticker|document)\\.?$",
         RegexOption.IGNORE_CASE,
     )
     private val LEADING_PREFIX_EMOJI = Regex("^(?:🔗|📷|🖼️?|🎥|📹|🎬|🎤|🎙️?|🎵|📄|💟|①)\\s*")
@@ -35,6 +35,7 @@ internal object RelayReactions {
     data class ProcessedThread(
         val displayMessages: List<RelayMessage>,
         val reactionsByMessageId: Map<Long, List<Pair<String, Int>>>,
+        val myReactionsByMessageId: Map<Long, Set<String>> = emptyMap(),
     )
 
     fun parseReaction(raw: String): ParsedReaction? {
@@ -74,11 +75,37 @@ internal object RelayReactions {
         return null
     }
 
-    fun processThreadReactions(messages: List<RelayMessage>): ProcessedThread {
+    fun processThreadReactions(
+        messages: List<RelayMessage>,
+        dbReactions: Map<Long, List<RelayReactionEntry>> = emptyMap(),
+    ): ProcessedThread {
         val hiddenIds = HashSet<Long>()
         val rawReactions = LinkedHashMap<Long, MutableList<Pair<String, String>>>()
+        val myReactions = HashMap<Long, MutableSet<String>>()
+
+        // Seed with structured reactions persisted from Signal bridge / local optimistic taps
+        for ((targetId, entries) in dbReactions) {
+            val list = rawReactions.getOrPut(targetId) { mutableListOf() }
+            for (e in entries) {
+                val senderKey = sanitizeDisplayName(e.sender).lowercase()
+                if (list.none { it.first == senderKey && it.second == e.emoji }) {
+                    list.add(senderKey to e.emoji)
+                }
+                if (e.isOutgoing) {
+                    myReactions.getOrPut(targetId) { LinkedHashSet() }.add(e.emoji)
+                }
+            }
+        }
 
         for ((idx, m) in messages.withIndex()) {
+            // Hide any legacy Signal "null" placeholder message that predated DB v7 cleanup
+            if (m.channel == RelayChannel.SIGNAL &&
+                m.kind == RelayAttachments.Kind.TEXT &&
+                m.body.trim().let { it.equals("null", ignoreCase = true) || it.equals("none", ignoreCase = true) }
+            ) {
+                hiddenIds.add(m.id)
+                continue
+            }
             if (m.isOutgoing || m.kind != RelayAttachments.Kind.TEXT) continue
             val parsed = parseReaction(m.body) ?: continue
 
@@ -103,7 +130,11 @@ internal object RelayReactions {
         }
 
         val display = if (hiddenIds.isEmpty()) messages else messages.filter { it.id !in hiddenIds }
-        return ProcessedThread(displayMessages = display, reactionsByMessageId = grouped)
+        return ProcessedThread(
+            displayMessages = display,
+            reactionsByMessageId = grouped,
+            myReactionsByMessageId = myReactions,
+        )
     }
 
     internal fun normalizeForMatch(raw: String): String {

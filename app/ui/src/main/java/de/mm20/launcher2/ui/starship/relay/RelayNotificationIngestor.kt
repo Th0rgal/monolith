@@ -125,6 +125,9 @@ object RelayNotificationIngestor {
 
         var hasMediaPlaceholder = false
         var resolvedContactId = -1L
+        var latestSender = rawTitle
+        var latestBody = ""
+        var latestTs = 0L
 
         // Extract notification-level BigPicture bitmap if present
         val extraPictureSaved: Pair<String, String>? = extractExtraPicture(context, extras)?.let { bmp ->
@@ -152,7 +155,14 @@ object RelayNotificationIngestor {
                 mediaPath = localMedia?.second,
                 mediaSha256 = localMedia?.first,
             )
-            if (cid > 0L) resolvedContactId = cid
+            if (cid > 0L) {
+                resolvedContactId = cid
+                if (timestamp >= latestTs) {
+                    latestTs = timestamp
+                    latestSender = sender
+                    latestBody = body
+                }
+            }
             if (!hasImg && (channel == RelayChannel.WHATSAPP || channel == RelayChannel.TELEGRAM || channel == RelayChannel.SIGNAL) &&
                 RelayAttachments.classify(channel, body, false).state == RelayAttachments.State.PLACEHOLDER
             ) {
@@ -232,6 +242,23 @@ object RelayNotificationIngestor {
                         displayName = rawTitle,
                         contactId = targetCid,
                     )
+                }
+            }
+        }
+
+        if (resolvedContactId > 0L && latestBody.isNotBlank()) {
+            RelayNotificationPoster.notifyIncomingMessage(
+                context = context,
+                contactId = resolvedContactId,
+                channel = channel,
+                contactTitle = rawTitle,
+                sender = latestSender,
+                body = latestBody,
+                timestamp = if (latestTs > 0L) latestTs else sbn.postTime,
+            )
+            if (RelayNotificationPoster.isSuppressSourceEnabled(context)) {
+                runCatching {
+                    de.mm20.launcher2.notifications.NotificationService.cancelNotificationByKey(sbn.key)
                 }
             }
         }

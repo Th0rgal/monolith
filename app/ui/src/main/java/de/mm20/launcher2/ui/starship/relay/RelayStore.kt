@@ -79,6 +79,14 @@ data class RelayContact(
     val isArchived: Boolean = false,
 )
 
+data class RelayReactionEntry(
+    val targetMessageId: Long,
+    val sender: String,
+    val emoji: String,
+    val isOutgoing: Boolean,
+    val timestamp: Long,
+)
+
 data class RelaySearchHit(
     val contactId: Long,
     val contactName: String,
@@ -91,7 +99,7 @@ data class RelaySearchHit(
  * cached notification avatars, and background sync of WhatsApp and SMS messages to Hindsight.
  */
 object RelayStore {
-    private const val DB_VERSION = 6
+    private const val DB_VERSION = 7
     private const val OUTGOING_SENDER = "Thomas"
     private const val MESSAGE_COLUMNS =
         "id, contact_id, channel, conversation_key, sender, body, timestamp, " +
@@ -166,7 +174,10 @@ object RelayStore {
         mediaSha256: String? = null,
     ): Long {
         val hasLocalImage = !mediaPath.isNullOrBlank()
-        if (body.isBlank() && !hasNotificationImage && !hasLocalImage) return -1L
+        val trimmedBody = body.trim()
+        if ((trimmedBody.isEmpty() || trimmedBody.equals("null", ignoreCase = true) || trimmedBody.equals("none", ignoreCase = true)) &&
+            !hasNotificationImage && !hasLocalImage
+        ) return -1L
         val cleanTitle = sanitizeDisplayName(rawTitle).ifBlank { rawTitle.trim() }
         val cleanSender = sanitizeDisplayName(sender).ifBlank { cleanTitle }
         val database = db(context)
@@ -418,7 +429,12 @@ object RelayStore {
         refresh: Boolean = true,
     ): Boolean {
         val cleanBody = body.trim()
-        if (cleanBody.isEmpty() || chatJid.isBlank() || timestampMs <= 0L) return false
+        if (cleanBody.isEmpty() ||
+            cleanBody.equals("null", ignoreCase = true) ||
+            cleanBody.equals("none", ignoreCase = true) ||
+            chatJid.isBlank() ||
+            timestampMs <= 0L
+        ) return false
 
         val cleanChatJid = chatJid.trim()
         val cleanChatName = sanitizeDisplayName(chatName)
@@ -1511,6 +1527,22 @@ object RelayStore {
             db.execSQL("CREATE INDEX idx_msg_state ON messages(contact_id, state)")
             db.execSQL("CREATE INDEX idx_id_chan_key ON identities(channel, conversation_key)")
             db.execSQL("CREATE INDEX idx_id_ext_key ON identities(channel, external_key)")
+            db.execSQL(
+                """
+                CREATE TABLE reactions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    contact_id INTEGER NOT NULL,
+                    channel TEXT NOT NULL,
+                    target_message_id INTEGER NOT NULL,
+                    sender TEXT NOT NULL,
+                    emoji TEXT NOT NULL,
+                    is_outgoing INTEGER NOT NULL DEFAULT 0,
+                    timestamp INTEGER NOT NULL,
+                    UNIQUE(target_message_id, sender, emoji)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX idx_reactions_contact ON reactions(contact_id, target_message_id)")
         }
 
         private fun existingColumns(db: SQLiteDatabase, table: String): Set<String> {
@@ -1693,6 +1725,155 @@ object RelayStore {
                     db.execSQL("DELETE FROM messages WHERE id=?", arrayOf(delId.toString()))
                 }
             }
+            if (oldVersion < 7) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS reactions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        contact_id INTEGER NOT NULL,
+                        channel TEXT NOT NULL,
+                        target_message_id INTEGER NOT NULL,
+                        sender TEXT NOT NULL,
+                        emoji TEXT NOT NULL,
+                        is_outgoing INTEGER NOT NULL DEFAULT 0,
+                        timestamp INTEGER NOT NULL,
+                        UNIQUE(target_message_id, sender, emoji)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_reactions_contact ON reactions(contact_id, target_message_id)")
+                // Purge legacy Signal reaction messages erroneously archived as literal "null"
+                db.execSQL("DELETE FROM messages WHERE channel='SG' AND lower(trim(body)) IN ('null', 'none')")
+            }
         }
+    }
+
+    fun getReactionsForContact(context: Context, contactId: Long): Map<Long, List<RelayReactionEntry>> {
+        val database = db(context)
+        val out = LinkedHashMap<Long, MutableList<RelayReactionEntry>>()
+        runCatching {
+            database.rawQuery(
+                "SELECT target_message_id, sender, emoji, is_outgoing, timestamp " +
+                    "FROM reactions WHERE contact_id=? ORDER BY timestamp ASC",
+                arrayOf(contactId.toString()),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val targetId = c.getLong(0)
+                    val entry = RelayReactionEntry(
+                        targetMessageId = targetId,
+                        sender = c.getString(1).orEmpty(),
+                        emoji = c.getString(2).orEmpty(),
+                        isOutgoing = c.getInt(3) != 0,
+                        timestamp = c.getLong(4),
+                    )
+                    out.getOrPut(targetId) { mutableListOf() }.add(entry)
+                }
+            }
+        }
+        return out
+    }
+
+    fun upsertReaction(
+        context: Context,
+        contactId: Long,
+        channel: RelayChannel,
+        targetMessageId: Long,
+        sender: String,
+        emoji: String,
+        isOutgoing: Boolean,
+        remove: Boolean = false,
+        timestampMs: Long = System.currentTimeMillis(),
+        notify: Boolean = true,
+    ): Boolean {
+        val cleanEmoji = emoji.trim()
+        if (cleanEmoji.isEmpty() || contactId <= 0L || targetMessageId <= 0L) return false
+        val cleanSender = sanitizeDisplayName(sender).ifBlank { if (isOutgoing) OUTGOING_SENDER else "Unknown" }
+        val database = db(context)
+        val changed = if (remove) {
+            database.delete(
+                "reactions",
+                "target_message_id=? AND lower(sender)=lower(?) AND emoji=?",
+                arrayOf(targetMessageId.toString(), cleanSender, cleanEmoji),
+            ) > 0
+        } else {
+            val cv = ContentValues().apply {
+                put("contact_id", contactId)
+                put("channel", channel.code)
+                put("target_message_id", targetMessageId)
+                put("sender", cleanSender)
+                put("emoji", cleanEmoji)
+                put("is_outgoing", if (isOutgoing) 1 else 0)
+                put("timestamp", timestampMs)
+            }
+            database.insertWithOnConflict("reactions", null, cv, SQLiteDatabase.CONFLICT_REPLACE) > 0L
+        }
+        if (changed && notify) notifyMessagesChanged()
+        return changed
+    }
+
+    fun applyRemoteReaction(
+        context: Context,
+        channel: RelayChannel,
+        chatJid: String,
+        chatName: String,
+        sender: String,
+        fromMe: Boolean,
+        emoji: String,
+        targetTimestampMs: Long,
+        remove: Boolean,
+        timestampMs: Long,
+    ): Boolean {
+        val cleanEmoji = emoji.trim()
+        if (cleanEmoji.isEmpty() || targetTimestampMs <= 0L) return false
+        val database = db(context)
+        // Find the target message within ±15s in this channel (preferring matching chatJid / contact)
+        val lo = targetTimestampMs - 15_000L
+        val hi = targetTimestampMs + 15_000L
+        var targetMsgId = -1L
+        var targetContactId = -1L
+        var bestScore = -1
+        val normChat = chatJid.trim().lowercase()
+        val normName = sanitizeDisplayName(chatName).lowercase()
+        database.rawQuery(
+            """
+            SELECT m.id, m.contact_id, m.conversation_key, m.timestamp, c.display_name
+            FROM messages m
+            JOIN contacts c ON c.id = m.contact_id
+            WHERE m.channel = ? AND m.timestamp BETWEEN ? AND ?
+            ORDER BY ABS(m.timestamp - ?) ASC
+            LIMIT 20
+            """.trimIndent(),
+            arrayOf(channel.code, lo.toString(), hi.toString(), targetTimestampMs.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val mid = c.getLong(0)
+                val cid = c.getLong(1)
+                val ckey = c.getString(2).orEmpty().trim().lowercase()
+                val mts = c.getLong(3)
+                val cname = sanitizeDisplayName(c.getString(4).orEmpty()).lowercase()
+                var score = 0
+                if (normChat.isNotEmpty() && (ckey == normChat || ckey.contains(normChat))) score += 10
+                if (normName.isNotEmpty() && cname == normName) score += 8
+                if (kotlin.math.abs(mts - targetTimestampMs) <= 2_000L) score += 4
+                if (score > bestScore) {
+                    bestScore = score
+                    targetMsgId = mid
+                    targetContactId = cid
+                }
+            }
+        }
+        if (targetMsgId <= 0L || targetContactId <= 0L) return false
+        return upsertReaction(
+            context = context,
+            contactId = targetContactId,
+            channel = channel,
+            targetMessageId = targetMsgId,
+            sender = if (fromMe) OUTGOING_SENDER else sender,
+            emoji = cleanEmoji,
+            isOutgoing = fromMe,
+            remove = remove,
+            timestampMs = timestampMs,
+            notify = false,
+        )
     }
 }

@@ -102,5 +102,9 @@ class NotificationService : NotificationListenerService() {
         internal fun getInstance(): NotificationService? {
             return instance?.get()
         }
+
+        fun cancelNotificationByKey(key: String) {
+            instance?.get()?.cancelNotification(key)
+        }
     }
 }

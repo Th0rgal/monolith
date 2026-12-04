@@ -45,6 +45,9 @@ object RelayTextSync {
         val replyToSender: String = "",
         val replyToText: String = "",
         val editedTargetTs: Long = 0L,
+        val reactionEmoji: String = "",
+        val reactionTargetTs: Long = 0L,
+        val reactionRemove: Boolean = false,
     )
 
     /** Triggers a background sync of outgoing WA/TG/SG text messages. */
@@ -95,6 +98,9 @@ object RelayTextSync {
                         replyToSender = obj.optNonNullString("reply_to_sender"),
                         replyToText = obj.optNonNullString("reply_to_text"),
                         editedTargetTs = obj.optFlexibleLong("edited_target_ts").let { if (it > 0L) normalizeToUnixSeconds(it) else 0L },
+                        reactionEmoji = obj.optNonNullString("reaction_emoji"),
+                        reactionTargetTs = obj.optFlexibleLong("reaction_target_ts").let { if (it > 0L) normalizeToUnixSeconds(it) else 0L },
+                        reactionRemove = obj.optFlexibleBoolean("reaction_remove"),
                     )
                 )
             }
@@ -147,13 +153,30 @@ object RelayTextSync {
             var insertedAny = false
             var enrichedAny = false
             for (msg in messages) {
-                if (msg.text.isBlank() || msg.chatJid.isBlank() || msg.tsUnix <= 0L) continue
+                if (msg.chatJid.isBlank() || msg.tsUnix <= 0L) continue
                 val channel = when (msg.channel.uppercase()) {
                     "WA", "WHATSAPP" -> RelayChannel.WHATSAPP
                     "TG", "TELEGRAM" -> RelayChannel.TELEGRAM
                     "SG", "SIGNAL" -> RelayChannel.SIGNAL
                     else -> RelayChannel.WHATSAPP
                 }
+                if (msg.reactionEmoji.isNotBlank() && msg.reactionTargetTs > 0L) {
+                    val reacted = RelayStore.applyRemoteReaction(
+                        context = context,
+                        channel = channel,
+                        chatJid = msg.chatJid,
+                        chatName = msg.chatName,
+                        sender = msg.sender,
+                        fromMe = msg.fromMe,
+                        emoji = msg.reactionEmoji,
+                        targetTimestampMs = normalizeToEpochMs(msg.reactionTargetTs),
+                        remove = msg.reactionRemove,
+                        timestampMs = normalizeToEpochMs(msg.tsUnix),
+                    )
+                    if (reacted) enrichedAny = true
+                    continue
+                }
+                if (msg.text.isBlank() || msg.text.trim().equals("null", ignoreCase = true)) continue
                 if (msg.editedTargetTs > 0L) {
                     val edited = RelayStore.applyRemoteEdit(
                         context = context,

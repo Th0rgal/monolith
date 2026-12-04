@@ -167,6 +167,55 @@ object RelayBridgeClient {
         }
     }
 
+    /** Sends or removes an emoji reaction via DGX Spark `POST /api/relay/react` (currently Signal). */
+    fun sendReactionBlocking(
+        context: Context,
+        channelCode: String,
+        chatJid: String,
+        targetTsMs: Long,
+        emoji: String,
+        remove: Boolean = false,
+        senderHint: String = "",
+        bodyHint: String = "",
+    ): Result<Unit> {
+        val config = RelayGateway.loadConfig(context)
+            ?: return Result.failure(IllegalStateException("Gateway not configured"))
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = "${config.baseUrl}/api/relay/react"
+            conn = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = RELAY_HTTP_CONNECT_TIMEOUT_MS
+                readTimeout = 20_000
+                setRequestProperty("Authorization", "Bearer ${config.token}")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+                doOutput = true
+            }
+            val payload = JSONObject().apply {
+                put("channel", channelCode.uppercase())
+                put("chat_jid", chatJid.trim())
+                put("target_ts_ms", targetTsMs)
+                put("emoji", emoji.trim())
+                put("remove", remove)
+                put("sender_hint", senderHint.trim())
+                put("body_hint", bodyHint.trim().take(120))
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                Result.success(Unit)
+            } else {
+                val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                Result.failure(IllegalStateException(err.take(180).ifBlank { "HTTP $code" }))
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     internal fun parseStatusJson(raw: String): List<RelayBridgeStatus> {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return emptyList()

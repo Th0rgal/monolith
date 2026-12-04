@@ -113,6 +113,10 @@
             android:taskAffinity="de.mm20.launcher2.relay"
             android:theme="@style/LauncherTheme" />
 
+        <receiver
+            android:name=".starship.relay.RelayNotificationActionReceiver"
+            android:exported="false" />
+
         <activity
             android:name=".starship.paloma.PalomaChatActivity"
             android:exported="true"
