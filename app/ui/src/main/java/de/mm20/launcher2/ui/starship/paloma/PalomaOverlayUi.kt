@@ -538,7 +538,7 @@ fun PalomaDynamicIslandPill(
         label = "islandWingWidth",
     )
     val orbSize by androidx.compose.animation.core.animateDpAsState(
-        targetValue = if (expandedIntro) 30.dp else 25.dp,
+        targetValue = if (expandedIntro) 25.dp else 22.dp,
         animationSpec = androidx.compose.animation.core.spring(
             dampingRatio = 0.78f,
             stiffness = 260f,
@@ -552,7 +552,7 @@ fun PalomaDynamicIslandPill(
             .background(Color(0xFF000000))
             .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(999.dp))
             .clickable(onClick = onExpand)
-            .padding(horizontal = 7.dp, vertical = 4.dp),
+            .padding(horizontal = 7.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Left wing: larger pure circular Orb (no squircle/icon background)
@@ -564,7 +564,7 @@ fun PalomaDynamicIslandPill(
         }
 
         // Camera punch-hole spacer (dead center)
-        Spacer(modifier = Modifier.width(34.dp))
+        Spacer(modifier = Modifier.width(30.dp))
 
         // Right wing: subtle monochrome glass Stop button (instead of a loud red circle)
         Box(

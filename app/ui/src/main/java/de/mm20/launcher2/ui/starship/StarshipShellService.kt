@@ -523,13 +523,16 @@ class StarshipShellService : Service() {
         val metrics = wm.currentWindowMetrics
         val cutoutRect = metrics.windowInsets.displayCutout?.boundingRects?.firstOrNull()
         val density = resources.displayMetrics.density
-        val cutoutBottomPx = cutoutRect?.bottom?.takeIf { it > 0 } ?: (43 * density).toInt()
-        val topOffsetPx = (6 * density).toInt()
-        val activePillHeightDp = ((cutoutBottomPx - topOffsetPx) / density + 6f).coerceIn(38f, 48f)
+        val cutoutBottomDp = cutoutRect?.bottom?.takeIf { it > 0 }?.let { it / density } ?: 43.3f
+        // Center the active pill directly over the physical punch-hole lens without overflowing
+        // below cutoutBottomDp (on Razr 60 Ultra: cutoutBottom=43.3dp -> top=10.3dp, height=29dp).
+        val topOffsetDp = (cutoutBottomDp - 33f).coerceIn(8f, 12f)
+        val topOffsetPx = (topOffsetDp * density).toInt()
+        val activePillHeightDp = (cutoutBottomDp - topOffsetDp - 4f).coerceIn(26f, 32f)
         val cutoutWidthDp = if (cutoutRect != null && cutoutRect.width() < metrics.bounds.width() / 2) {
-            (cutoutRect.width() / density).coerceIn(34f, 44f)
+            (cutoutRect.width() / density - 8f).coerceIn(26f, 34f)
         } else {
-            39f
+            30f
         }
 
         val owner = StarshipOverlayOwner().also { it.start() }
@@ -985,17 +988,20 @@ private fun StarshipDynamicIsland(
     val palomaControlling = palomaUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
     val agentActive = agent.phase != AgentPhase.Idle
     val isExpanded = expanded || agentActive
-    val visible = palomaControlling || orbApprovalNotif != null || fujiNotif != null || isExpanded || media != null
+    // Stay completely invisible (camera-only) at rest and during passive media playback;
+    // only appear for active live activities (Paloma phone control, Orb approval, Fuji import, or agent).
+    val visible = palomaControlling || orbApprovalNotif != null || fujiNotif != null || isExpanded
     LaunchedEffect(visible) { onVisibilityChange(visible) }
     if (!visible) return
 
     if (orbApprovalNotif != null && !palomaControlling) {
         Row(
             modifier = Modifier
+                .height(pillHeightDp.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(Color(0xFF000000))
                 .border(1.dp, Color(0xFFE0A96D).copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
@@ -1017,7 +1023,7 @@ private fun StarshipDynamicIsland(
                     maxLines = 1,
                 )
             }
-            Spacer(modifier = Modifier.width(34.dp))
+            Spacer(modifier = Modifier.width(cutoutWidthDp.dp))
             Row(
                 modifier = Modifier.width(64.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1117,8 +1123,7 @@ private fun StarshipDynamicIsland(
                 } else {
                     expanded = !expanded
                 }
-            }
-            .padding(bottom = if (isExpanded) 0.dp else 10.dp),
+            },
         contentAlignment = Alignment.TopCenter,
     ) {
         Box(
@@ -1132,42 +1137,14 @@ private fun StarshipDynamicIsland(
                         stiffness = Spring.StiffnessMedium,
                     )
                 )
-                .then(
-                    if (!isExpanded) {
-                        Modifier
-                            .height(pillHeightDp.dp)
-                            .padding(horizontal = 14.dp)
-                    } else {
-                        Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                    }
-                ),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
-            if (!isExpanded) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF86AEE4)),
-                    )
-                    Spacer(modifier = Modifier.width(cutoutWidthDp.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF199E70)),
-                    )
-                }
-            } else {
-                Column(
-                    modifier = Modifier.widthIn(min = 270.dp, max = 336.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Spacer(modifier = Modifier.height((pillHeightDp - 14f).coerceAtLeast(18f).dp))
+            Column(
+                modifier = Modifier.widthIn(min = 270.dp, max = 336.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Spacer(modifier = Modifier.height((pillHeightDp - 10f).coerceAtLeast(16f).dp))
 
                     if (agentActive) {
                         val dotColor = when (agent.phase) {
@@ -1279,7 +1256,6 @@ private fun StarshipDynamicIsland(
                             }
                         }
                     }
-                }
             }
         }
     }
@@ -1320,8 +1296,7 @@ private fun FujiBridgeDynamicIslandPill(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onToggleExpand,
-            )
-            .padding(bottom = if (expanded) 0.dp else 8.dp),
+            ),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
@@ -1335,12 +1310,12 @@ private fun FujiBridgeDynamicIslandPill(
                         stiffness = Spring.StiffnessMedium,
                     )
                 )
-                .padding(horizontal = 12.dp, vertical = if (expanded) 10.dp else 4.dp),
+                .padding(horizontal = 12.dp, vertical = if (expanded) 10.dp else 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (!expanded) {
                 Row(
-                    modifier = Modifier.height((pillHeightDp - 8f).coerceIn(28f, 36f).dp),
+                    modifier = Modifier.height((pillHeightDp - 6f).coerceIn(22f, 26f).dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
