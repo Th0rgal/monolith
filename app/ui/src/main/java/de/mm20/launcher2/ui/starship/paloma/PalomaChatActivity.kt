@@ -1,11 +1,18 @@
 package de.mm20.launcher2.ui.starship.paloma
 
+import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,11 +28,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -41,13 +51,18 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -58,6 +73,9 @@ import de.mm20.launcher2.ui.locals.LocalDarkTheme
 import de.mm20.launcher2.ui.starship.MonolithDesign
 import de.mm20.launcher2.ui.theme.LauncherTheme
 import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbMonoFontFamily
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Full-screen thomas.md Warm Paper / Warm Charcoal Paloma Chat App.
@@ -69,6 +87,7 @@ class PalomaChatActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         PalomaHarness.ensureLoaded(this)
         PalomaConfig.prewarmConnections(this)
+        val initialSharedUris = extractSharedUris(intent)
         setContent {
             LauncherTheme {
                 val isDark = LocalDarkTheme.current
@@ -80,7 +99,10 @@ class PalomaChatActivity : ComponentActivity() {
                         else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
                     )
                 }
-                PalomaChatScreen(onClose = { finish() })
+                PalomaChatScreen(
+                    initialSharedUris = initialSharedUris,
+                    onClose = { finish() },
+                )
             }
         }
     }
@@ -89,15 +111,46 @@ class PalomaChatActivity : ComponentActivity() {
         super.onStop()
         PalomaHarness.archiveConversationIfNeeded(this)
     }
+
+    @Suppress("DEPRECATION")
+    private fun extractSharedUris(intent: Intent?): List<Uri> {
+        if (intent == null) return emptyList()
+        return when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                listOfNotNull(uri)
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                uris?.filterNotNull().orEmpty()
+            }
+            else -> emptyList()
+        }
+    }
 }
 
 @Composable
-private fun PalomaChatScreen(onClose: () -> Unit) {
+private fun PalomaChatScreen(
+    initialSharedUris: List<Uri> = emptyList(),
+    onClose: () -> Unit,
+) {
     val context = LocalContext.current
     val isDark = LocalDarkTheme.current
     val isCoverScreen = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 620
     val ui by PalomaHarness.state.collectAsState()
+    val coroutineScope = rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
+    var pendingAttachments by remember { mutableStateOf<List<PalomaAttachment>>(emptyList()) }
+    var importingAttachments by remember { mutableStateOf(false) }
+    var attachMenuExpanded by remember { mutableStateOf(false) }
     var showComposer by remember(isCoverScreen) { mutableStateOf(!isCoverScreen) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var sessionMenuExpanded by remember { mutableStateOf(false) }
@@ -111,6 +164,42 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
     val accent = if (isDark) Color(0xFF199E70) else Color(0xFF10855B)
     val obliteratedTint = if (isDark) Color(0xFFE58A6E) else Color(0xFFB5492B)
 
+    fun importUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val remaining = (PalomaAttachments.MAX_ATTACHMENTS_PER_MESSAGE - pendingAttachments.size).coerceAtLeast(0)
+        if (remaining <= 0) return
+        val batch = uris.take(remaining)
+        importingAttachments = true
+        coroutineScope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                batch.mapNotNull { uri -> PalomaAttachments.importFromUri(context, uri) }
+            }
+            if (imported.isNotEmpty()) {
+                pendingAttachments = (pendingAttachments + imported)
+                    .take(PalomaAttachments.MAX_ATTACHMENTS_PER_MESSAGE)
+            }
+            importingAttachments = false
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(PalomaAttachments.MAX_ATTACHMENTS_PER_MESSAGE),
+    ) { uris ->
+        importUris(uris)
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        importUris(uris)
+    }
+
+    LaunchedEffect(initialSharedUris) {
+        if (initialSharedUris.isNotEmpty()) {
+            importUris(initialSharedUris)
+        }
+    }
+
     LaunchedEffect(ui.messages.size, ui.activeSessionId) {
         if (ui.messages.isNotEmpty()) {
             listState.animateScrollToItem(ui.messages.lastIndex)
@@ -119,10 +208,18 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
 
     fun sendCurrent() {
         val text = input.trim()
-        if (text.isEmpty()) return
+        val attachmentsToSend = pendingAttachments
+        if (text.isEmpty() && attachmentsToSend.isEmpty()) return
         input = ""
+        pendingAttachments = emptyList()
         // Typed messages in PalomaChatActivity stay silent (text-only reply, no TTS audio).
-        PalomaHarness.submitPrompt(context, text, showOverlay = false, speak = false)
+        PalomaHarness.submitPrompt(
+            context = context,
+            rawPrompt = text,
+            showOverlay = false,
+            speak = false,
+            attachments = attachmentsToSend,
+        )
     }
 
     Column(
@@ -456,14 +553,119 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
         if (showComposer) {
             HorizontalDivider(thickness = 1.dp, color = rule)
 
+            if (pendingAttachments.isNotEmpty() || importingAttachments) {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(pendingAttachments, key = { it.id }) { att ->
+                        PendingAttachmentChip(
+                            attachment = att,
+                            surface = surface,
+                            ink = ink,
+                            meta = meta,
+                            rule = rule,
+                            onRemove = {
+                                pendingAttachments = pendingAttachments.filterNot { it.id == att.id }
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    PalomaAttachments.deleteLocalFile(att)
+                                }
+                            },
+                        )
+                    }
+                    if (importingAttachments) {
+                        item(key = "importing") {
+                            Text(
+                                text = "Attaching…",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = OrbMonoFontFamily),
+                                color = meta,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(surface)
+                                    .border(1.dp, rule, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             // Composer
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+            Box {
+                val canAttachMore = pendingAttachments.size < PalomaAttachments.MAX_ATTACHMENTS_PER_MESSAGE
+                Text(
+                    text = "+",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = OrbMonoFontFamily,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = if (canAttachMore) ink else meta.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, rule, RoundedCornerShape(12.dp))
+                        .clickable(enabled = canAttachMore) { attachMenuExpanded = true }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                )
+                DropdownMenu(
+                    expanded = attachMenuExpanded,
+                    onDismissRequest = { attachMenuExpanded = false },
+                    modifier = Modifier.background(surface),
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Photos from library",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = ink,
+                                )
+                                Text(
+                                    text = "Up to ${PalomaAttachments.MAX_ATTACHMENTS_PER_MESSAGE} images",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = OrbMonoFontFamily),
+                                    color = meta,
+                                )
+                            }
+                        },
+                        onClick = {
+                            attachMenuExpanded = false
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Files",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = ink,
+                                )
+                                Text(
+                                    text = "PDF, code, text, documents",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = OrbMonoFontFamily),
+                                    color = meta,
+                                )
+                            }
+                        },
+                        onClick = {
+                            attachMenuExpanded = false
+                            filePickerLauncher.launch(arrayOf("*/*"))
+                        },
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -474,7 +676,7 @@ private fun PalomaChatScreen(onClose: () -> Unit) {
             ) {
                 if (input.isEmpty()) {
                     Text(
-                        text = "Message Paloma…",
+                        text = if (pendingAttachments.isNotEmpty()) "Add a note or send…" else "Message Paloma…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = meta.copy(alpha = 0.7f),
                     )
@@ -556,19 +758,37 @@ private fun ChatMessageRow(
             letterSpacing = 0.8.sp,
             color = meta,
         )
-        val codeBg = ink.copy(alpha = 0.08f)
-        val formatted = remember(msg.text, codeBg) {
-            if (isUser) androidx.compose.ui.text.AnnotatedString(msg.text)
-            else parsePalomaMarkdown(msg.text, codeBg)
+        if (msg.attachments.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(msg.attachments, key = { it.id }) { att ->
+                    SentAttachmentCard(
+                        attachment = att,
+                        surface = surface,
+                        ink = ink,
+                        meta = meta,
+                        rule = rule,
+                    )
+                }
+            }
         }
-        Text(
-            text = formatted,
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = 16.sp,
-                lineHeight = 24.sp,
-            ),
-            color = ink,
-        )
+        if (msg.text.isNotBlank()) {
+            val codeBg = ink.copy(alpha = 0.08f)
+            val formatted = remember(msg.text, codeBg) {
+                if (isUser) androidx.compose.ui.text.AnnotatedString(msg.text)
+                else parsePalomaMarkdown(msg.text, codeBg)
+            }
+            Text(
+                text = formatted,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 16.sp,
+                    lineHeight = 24.sp,
+                ),
+                color = ink,
+            )
+        }
         if (msg.tools.isNotEmpty()) {
             Text(
                 text = if (showTools) "Hide ${msg.tools.size} tool calls" else "${msg.tools.size} tool call(s) · tap to inspect",
@@ -600,6 +820,167 @@ private fun ChatMessageRow(
             }
         }
         Spacer(modifier = Modifier.height(2.dp))
+    }
+}
+
+@Composable
+private fun PendingAttachmentChip(
+    attachment: PalomaAttachment,
+    surface: Color,
+    ink: Color,
+    meta: Color,
+    rule: Color,
+    onRemove: () -> Unit,
+) {
+    if (attachment.isImage) {
+        val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = attachment.localPath) {
+            value = withContext(Dispatchers.IO) {
+                PalomaAttachments.loadThumbnail(attachment.localPath, maxEdgePx = 220)?.asImageBitmap()
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(surface)
+                .border(1.dp, rule, RoundedCornerShape(10.dp)),
+        ) {
+            val bmp = thumb
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = attachment.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(
+                    text = "IMG",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = OrbMonoFontFamily),
+                    color = meta,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+            Text(
+                text = "✕",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = OrbMonoFontFamily,
+                    fontSize = 10.sp,
+                ),
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .clickable(onClick = onRemove)
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(surface)
+                .border(1.dp, rule, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.widthIn(max = 150.dp)) {
+                Text(
+                    text = attachment.displayName,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = PalomaAttachments.formatSize(attachment.sizeBytes),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = OrbMonoFontFamily),
+                    color = meta,
+                    maxLines = 1,
+                )
+            }
+            Text(
+                text = "✕",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = OrbMonoFontFamily),
+                color = meta,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onRemove)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SentAttachmentCard(
+    attachment: PalomaAttachment,
+    surface: Color,
+    ink: Color,
+    meta: Color,
+    rule: Color,
+) {
+    if (attachment.isImage) {
+        val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = attachment.localPath) {
+            value = withContext(Dispatchers.IO) {
+                PalomaAttachments.loadThumbnail(attachment.localPath, maxEdgePx = 420)?.asImageBitmap()
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(136.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(surface)
+                .border(1.dp, rule, RoundedCornerShape(12.dp)),
+        ) {
+            val bmp = thumb
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = attachment.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(
+                    text = attachment.displayName,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = OrbMonoFontFamily),
+                    color = meta,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(8.dp),
+                )
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 220.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(surface)
+                .border(1.dp, rule, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = attachment.displayName,
+                style = MaterialTheme.typography.labelMedium,
+                color = ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = PalomaAttachments.formatSize(attachment.sizeBytes),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = OrbMonoFontFamily),
+                color = meta,
+                maxLines = 1,
+            )
+        }
     }
 }
 

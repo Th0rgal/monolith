@@ -176,7 +176,15 @@ class PalomaSessionStore(
         val cur = ensureActiveSessionLocked()
         val now = clock()
         val nextTitle = if ((cur.title.isBlank() || cur.title == DEFAULT_TITLE) && message.role == "user") {
-            deriveTitle(message.text)
+            val seed = message.text.ifBlank {
+                val first = message.attachments.firstOrNull()
+                when {
+                    first == null -> ""
+                    first.isImage -> "Photo · ${first.displayName}"
+                    else -> "File · ${first.displayName}"
+                }
+            }
+            deriveTitle(seed)
         } else {
             cur.title
         }
@@ -276,12 +284,29 @@ class PalomaSessionStore(
                             )
                         )
                     }
+                    val attsArr = m.optJSONArray("attachments") ?: JSONArray()
+                    val atts = mutableListOf<PalomaAttachment>()
+                    for (k in 0 until attsArr.length()) {
+                        val a = attsArr.optJSONObject(k) ?: continue
+                        val localPath = a.optString("local_path", "")
+                        if (localPath.isBlank()) continue
+                        atts.add(
+                            PalomaAttachment(
+                                id = a.optString("id", "").ifBlank { UUID.randomUUID().toString() },
+                                displayName = a.optString("display_name", "attachment"),
+                                mimeType = a.optString("mime_type", "application/octet-stream"),
+                                localPath = localPath,
+                                sizeBytes = a.optLong("size_bytes", 0L),
+                            )
+                        )
+                    }
                     msgs.add(
                         PalomaMessage(
                             id = m.optLong("id", System.nanoTime()),
                             role = m.optString("role", "user"),
                             text = m.optString("text", ""),
                             tools = tools,
+                            attachments = atts,
                             timestampMs = m.optLong("timestamp_ms", updatedAtMs),
                         )
                     )
@@ -319,6 +344,17 @@ class PalomaSessionStore(
                                 .put("summary", t.summary)
                         )
                     }
+                    val attsArr = JSONArray()
+                    for (a in m.attachments) {
+                        attsArr.put(
+                            JSONObject()
+                                .put("id", a.id)
+                                .put("display_name", a.displayName)
+                                .put("mime_type", a.mimeType)
+                                .put("local_path", a.localPath)
+                                .put("size_bytes", a.sizeBytes)
+                        )
+                    }
                     msgsArr.put(
                         JSONObject()
                             .put("id", m.id)
@@ -326,6 +362,7 @@ class PalomaSessionStore(
                             .put("text", m.text)
                             .put("timestamp_ms", m.timestampMs)
                             .put("tools", toolsArr)
+                            .put("attachments", attsArr)
                     )
                 }
                 arr.put(

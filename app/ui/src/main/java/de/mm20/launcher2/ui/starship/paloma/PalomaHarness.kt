@@ -35,6 +35,7 @@ data class PalomaMessage(
     val role: String, // "user" | "assistant"
     val text: String,
     val tools: List<PalomaToolTrace> = emptyList(),
+    val attachments: List<PalomaAttachment> = emptyList(),
     val timestampMs: Long = System.currentTimeMillis(),
 )
 
@@ -593,10 +594,11 @@ object PalomaHarness {
         rawPrompt: String,
         showOverlay: Boolean = true,
         speak: Boolean = true,
+        attachments: List<PalomaAttachment> = emptyList(),
     ) {
         MonolithSpeechService.stopCapture()
         val prompt = rawPrompt.trim()
-        if (prompt.isEmpty()) return
+        if (prompt.isEmpty() && attachments.isEmpty()) return
 
         ensureLoaded(context)
         activeJob?.cancel()
@@ -604,14 +606,21 @@ object PalomaHarness {
         if (!speak) stopSpeaking()
 
         val s = store(context)
-        val userMsg = PalomaMessage(role = "user", text = prompt)
+        val userMsg = PalomaMessage(
+            role = "user",
+            text = prompt,
+            attachments = attachments,
+        )
         val updatedSession = s.appendMessage(userMsg)
         val summaries = s.sessionSummaries()
+        val displayTranscript = prompt.ifEmpty {
+            attachments.joinToString(", ") { it.displayName }
+        }
         _state.update {
             it.copy(
                 overlayVisible = showOverlay || it.overlayVisible,
                 phase = PalomaPhase.Thinking,
-                liveTranscript = prompt,
+                liveTranscript = displayTranscript,
                 streamingReply = "",
                 micAmplitude = 0f,
                 activeSessionId = updatedSession.id,
@@ -625,21 +634,23 @@ object PalomaHarness {
         val sessionModel = updatedSession.model
         activeJob = scope.launch {
             try {
-                // 1. Fast <50ms local reflex bypass for trivial commands
-                tryLocalReflex(context, prompt)?.let { reflexReply ->
-                    val msg = PalomaMessage(role = "assistant", text = reflexReply)
-                    val afterReflex = s.appendMessage(msg)
-                    val nextSummaries = s.sessionSummaries()
-                    _state.update {
-                        it.copy(
-                            phase = PalomaPhase.Idle,
-                            streamingReply = reflexReply,
-                            latestProseBanner = reflexReply,
-                            messages = afterReflex.messages,
-                            sessions = nextSummaries,
-                        )
+                // 1. Fast <50ms local reflex bypass for trivial text-only commands
+                if (attachments.isEmpty()) {
+                    tryLocalReflex(context, prompt)?.let { reflexReply ->
+                        val msg = PalomaMessage(role = "assistant", text = reflexReply)
+                        val afterReflex = s.appendMessage(msg)
+                        val nextSummaries = s.sessionSummaries()
+                        _state.update {
+                            it.copy(
+                                phase = PalomaPhase.Idle,
+                                streamingReply = reflexReply,
+                                latestProseBanner = reflexReply,
+                                messages = afterReflex.messages,
+                                sessions = nextSummaries,
+                            )
+                        }
+                        return@launch
                     }
-                    return@launch
                 }
 
                 // 2. Bounded Pi-style streaming tool-calling loop on OrbRouter (session model)
@@ -715,10 +726,16 @@ object PalomaHarness {
         }
 
         val systemPrompt = if (speak) SYSTEM_PROMPT else SYSTEM_PROMPT + TEXT_MODE_SYSTEM_ADDENDUM
+        val recentMessages = _state.value.messages.takeLast(12)
+        val binaryCutoffIdx = (recentMessages.size - 4).coerceAtLeast(0)
         val apiMessages = JSONArray().apply {
             put(JSONObject().put("role", "system").put("content", systemPrompt))
-            _state.value.messages.takeLast(12).forEach { m ->
-                put(JSONObject().put("role", m.role).put("content", m.text))
+            recentMessages.forEachIndexed { idx, m ->
+                val content = PalomaAttachments.buildApiContent(
+                    message = m,
+                    includeBinaryPayloads = idx >= binaryCutoffIdx,
+                )
+                put(JSONObject().put("role", m.role).put("content", content))
             }
         }
         val toolsSchema = PalomaMcpClients.buildToolSchemas()
