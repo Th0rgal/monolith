@@ -105,15 +105,18 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
         }
 
         // Hook hardware AI key (scancode 217 -> KEYCODE_F13) in PhoneWindowManager:
-        // - ACTION_DOWN: pre-warm Cloudflare Anycast OrbRouter & Hindsight TLS connections.
-        // - Short press (< 400ms): spawn Paloma Voice Overlay (or stop if active).
-        // - Long press (>= 400ms): launch full-screen PalomaChatActivity.
+        // - ACTION_DOWN: pre-warm Cloudflare Anycast OrbRouter & Hindsight TLS connections,
+        //   and arm a 400ms timer so long-press launches PalomaChatActivity IMMEDIATELY on hold
+        //   without waiting for the user to release the button.
+        // - Short press (released before 400ms): spawn Paloma Voice Overlay (or stop if active).
         try {
             val pwmClass = XposedHelpers.findClass(
                 "com.android.server.policy.PhoneWindowManager",
                 lpparam.classLoader,
             )
-            var f13DownTimeMs = 0L
+            val f13Handler = android.os.Handler(android.os.Looper.getMainLooper())
+            var f13LongPressFired = false
+            var f13LongPressRunnable: Runnable? = null
             XposedBridge.hookAllMethods(
                 pwmClass,
                 "interceptKeyBeforeQueueing",
@@ -130,7 +133,8 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                         when (event.action) {
                             KeyEvent.ACTION_DOWN -> {
                                 if (event.repeatCount == 0) {
-                                    f13DownTimeMs = System.currentTimeMillis()
+                                    f13LongPressRunnable?.let { f13Handler.removeCallbacks(it) }
+                                    f13LongPressFired = false
                                     try {
                                         val prewarm = Intent("de.mm20.launcher2.PALOMA_PREWARM").apply {
                                             component = ComponentName(MONOLITH_PKG, STARSHIP_SERVICE_CLS)
@@ -138,20 +142,26 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                                         ctx.startService(prewarm)
                                     } catch (_: Throwable) {
                                     }
+                                    val runnable = Runnable {
+                                        f13LongPressFired = true
+                                        try {
+                                            val chatIntent = Intent().apply {
+                                                component = ComponentName(MONOLITH_PKG, PALOMA_CHAT_CLS)
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            ctx.startActivity(chatIntent)
+                                        } catch (_: Throwable) {
+                                        }
+                                    }
+                                    f13LongPressRunnable = runnable
+                                    f13Handler.postDelayed(runnable, 400L)
                                 }
                             }
                             KeyEvent.ACTION_UP -> {
-                                val heldMs = System.currentTimeMillis() - f13DownTimeMs
-                                f13DownTimeMs = 0L
-                                if (heldMs >= 400L) {
-                                    try {
-                                        val chatIntent = Intent().apply {
-                                            component = ComponentName(MONOLITH_PKG, PALOMA_CHAT_CLS)
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                        ctx.startActivity(chatIntent)
-                                    } catch (_: Throwable) {
-                                    }
+                                f13LongPressRunnable?.let { f13Handler.removeCallbacks(it) }
+                                f13LongPressRunnable = null
+                                if (f13LongPressFired) {
+                                    f13LongPressFired = false
                                 } else {
                                     try {
                                         val voiceIntent = Intent("de.mm20.launcher2.MONOLITH_VOICE_AGENT").apply {
@@ -167,7 +177,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                     }
                 },
             )
-            XposedBridge.log("MonolithSecondaryHomeHook: hooked PhoneWindowManager.interceptKeyBeforeQueueing for KEYCODE_F13 -> Paloma")
+            XposedBridge.log("MonolithSecondaryHomeHook: hooked PhoneWindowManager.interceptKeyBeforeQueueing for KEYCODE_F13 -> Paloma (immediate long-press)")
         } catch (t: Throwable) {
             XposedBridge.log("MonolithSecondaryHomeHook: F13 key hook error")
             XposedBridge.log(t)
