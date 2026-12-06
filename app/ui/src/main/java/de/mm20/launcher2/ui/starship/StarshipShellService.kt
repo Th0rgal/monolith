@@ -6,9 +6,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.app.WallpaperManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
@@ -165,6 +167,7 @@ class StarshipShellService : Service() {
     private var mediaManager: MediaSessionManager? = null
     private var connectivityManager: ConnectivityManager? = null
     private var wifiSignalCallback: ConnectivityManager.NetworkCallback? = null
+    private var islandReceiver: BroadcastReceiver? = null
     private var lastAppliedDark: Boolean? = null
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
@@ -187,6 +190,7 @@ class StarshipShellService : Service() {
         de.mm20.launcher2.ui.starship.paloma.PalomaAgentMcpServer.ensureStarted(this)
         runCatching { setupMediaObserver() }.onFailure { android.util.Log.e("StarshipShell", "setupMediaObserver failed", it) }
         runCatching { setupWifiSignalSync() }.onFailure { android.util.Log.e("StarshipShell", "setupWifiSignalSync failed", it) }
+        runCatching { setupIslandApiReceiver() }.onFailure { android.util.Log.e("StarshipShell", "setupIslandApiReceiver failed", it) }
         if (Settings.canDrawOverlays(this)) {
             runCatching { attachOverlay() }.onFailure { android.util.Log.e("StarshipShell", "attachOverlay failed", it) }
         }
@@ -358,6 +362,11 @@ class StarshipShellService : Service() {
         } catch (_: Throwable) {
         }
         wifiSignalCallback = null
+        try {
+            islandReceiver?.let { unregisterReceiver(it) }
+        } catch (_: Throwable) {
+        }
+        islandReceiver = null
         composeView?.let { v ->
             try {
                 windowManager?.removeView(v)
@@ -403,6 +412,32 @@ class StarshipShellService : Service() {
 
                 bmp.recycle()
             } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun setupIslandApiReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent != null) {
+                    MonolithIslandRegistry.handleBroadcast(intent)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(MonolithIslandContract.ACTION_UPDATE)
+            addAction(MonolithIslandContract.ACTION_DISMISS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter)
+        }
+        islandReceiver = receiver
+        serviceScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(2_000L)
+                MonolithIslandRegistry.pruneExpired()
             }
         }
     }
@@ -817,10 +852,14 @@ class StarshipShellService : Service() {
                                     (n.extras.getBoolean("fuji_active", false) || !n.isClearable)
                             }
                         }
-                        // Show the bottom-left cover Dynamic Island pill during ControllingPhone
-                        // OR while Fuji Bridge is actively importing in the background.
+                        val broadcastIslandItems by MonolithIslandRegistry.broadcastItems.collectAsState()
+                        val apiCoverItem = remember(broadcastIslandItems, activeNotifs) {
+                            MonolithIslandRegistry.resolveTopActivity(broadcastIslandItems, activeNotifs)
+                        }
+                        // Show the bottom-left cover Dynamic Island pill during ControllingPhone,
+                        // an external Monolith Island API activity (e.g. Scribe), OR Fuji Bridge.
                         val showPalomaCover = pUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
-                        val showCoverIsland = showPalomaCover || fujiCoverNotif != null
+                        val showCoverIsland = showPalomaCover || apiCoverItem != null || fujiCoverNotif != null
                         SideEffect {
                             val target = if (showCoverIsland) View.VISIBLE else View.GONE
                             if (this.visibility != target) this.visibility = target
@@ -856,6 +895,18 @@ class StarshipShellService : Service() {
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
                             }
+                        } else if (apiCoverItem != null) {
+                            UnifiedCoverIslandPill(
+                                item = apiCoverItem,
+                                onOpen = {
+                                    try {
+                                        apiCoverItem.contentIntent?.send()
+                                            ?: apiCoverItem.packageName.takeIf { it.isNotBlank() }?.let { launchPackage(it) }
+                                    } catch (_: Throwable) {
+                                        apiCoverItem.packageName.takeIf { it.isNotBlank() }?.let { launchPackage(it) }
+                                    }
+                                },
+                            )
                         } else if (fujiCoverNotif != null) {
                             val idx = fujiCoverNotif.extras.getInt("fuji_index", 0)
                             val cnt = fujiCoverNotif.extras.getInt("fuji_count", 0)
@@ -983,15 +1034,22 @@ private fun StarshipDynamicIsland(
                 (n.extras.getBoolean("fuji_active", false) || !n.isClearable)
         }
     }
+    val broadcastIslandItems by MonolithIslandRegistry.broadcastItems.collectAsState()
+    val apiIslandItem = remember(broadcastIslandItems, activeNotifs) {
+        MonolithIslandRegistry.resolveTopActivity(broadcastIslandItems, activeNotifs)
+    }
     var expanded by remember { mutableStateOf(false) }
 
     val palomaControlling = palomaUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
     val agentActive = agent.phase != AgentPhase.Idle
     val isExpanded = expanded || agentActive
     // Stay completely invisible (camera-only) at rest and during passive media playback;
-    // only appear for active live activities (Paloma phone control, Orb approval, Fuji import, or agent).
-    val visible = palomaControlling || orbApprovalNotif != null || fujiNotif != null || isExpanded
+    // only appear for active live activities (Paloma phone control, Orb approval, Island API, Fuji import, or agent).
+    val visible = palomaControlling || orbApprovalNotif != null || apiIslandItem != null || fujiNotif != null || isExpanded
     LaunchedEffect(visible) { onVisibilityChange(visible) }
+    LaunchedEffect(apiIslandItem?.id) {
+        if (apiIslandItem == null) expanded = false
+    }
     if (!visible) return
 
     if (orbApprovalNotif != null && !palomaControlling) {
@@ -1073,6 +1131,36 @@ private fun StarshipDynamicIsland(
                 de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopActiveRun()
             },
             onExpand = { onStartVoice() },
+        )
+        return
+    }
+
+    if (apiIslandItem != null && !agentActive) {
+        UnifiedDynamicIslandPill(
+            item = apiIslandItem,
+            cutoutWidthDp = cutoutWidthDp,
+            pillHeightDp = pillHeightDp,
+            expanded = expanded,
+            onToggleExpand = { expanded = !expanded },
+            onOpen = {
+                expanded = false
+                try {
+                    apiIslandItem.contentIntent?.send()
+                        ?: apiIslandItem.packageName.takeIf { it.isNotBlank() }?.let { onLaunch(it) }
+                } catch (_: Throwable) {
+                    apiIslandItem.packageName.takeIf { it.isNotBlank() }?.let { onLaunch(it) }
+                }
+            },
+            onStop = apiIslandItem.stopIntent?.let { stopPi ->
+                {
+                    expanded = false
+                    try {
+                        stopPi.send()
+                    } catch (_: Throwable) {
+                        apiIslandItem.packageName.takeIf { it.isNotBlank() }?.let { onLaunch(it) }
+                    }
+                }
+            },
         )
         return
     }
