@@ -91,7 +91,7 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
     private val DEFAULT_SEED_PACKAGES = listOf(
         "com.th0rgal.orbvoice",
         "sh.sandboxed.dashboard.preview",
-        "com.th0rgal.sidesystem",
+        "md.thomas.sidesystem",
         "com.motorola.camera5",
         "com.spotify.music",
         "com.google.android.calendar",
