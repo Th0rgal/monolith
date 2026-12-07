@@ -9,12 +9,14 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.os.BatteryManager
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -567,7 +569,16 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
             val pluggedIn = try {
                 XposedHelpers.getBooleanField(view, "mPluggedIn")
             } catch (_: Throwable) {
-                false
+                try {
+                    XposedHelpers.getBooleanField(view, "mCharging")
+                } catch (_: Throwable) {
+                    try {
+                        val bm = view.context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                        bm?.isCharging == true
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
             }
             var fgColor = try {
                 XposedHelpers.getIntField(view, "mTextColor")
@@ -577,7 +588,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
             if (fgColor == 0) fgColor = Color.WHITE
 
             val density = view.resources.displayMetrics.density
-            val targetW = (27f * density + 0.5f).toInt()
+            val targetW = ((if (pluggedIn) 35f else 27f) * density + 0.5f).toInt()
             val targetH = (13.5f * density + 0.5f).toInt()
             val lp = iv.layoutParams
             if (lp != null && (lp.width != targetW || lp.height != targetH)) {
@@ -667,6 +678,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
         }
         private val bodyRect = RectF()
         private val capRect = RectF()
+        private val boltPath = Path()
 
         fun update(level: Int, pluggedIn: Boolean, fgColor: Int) {
             if (this.level == level && this.pluggedIn == pluggedIn && this.fgColor == fgColor) return
@@ -676,16 +688,19 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
             invalidateSelf()
         }
 
-        override fun getIntrinsicWidth(): Int = (27f * density + 0.5f).toInt()
+        override fun getIntrinsicWidth(): Int =
+            ((if (pluggedIn) 35f else 27f) * density + 0.5f).toInt()
         override fun getIntrinsicHeight(): Int = (13.5f * density + 0.5f).toInt()
 
         override fun draw(canvas: Canvas) {
             val b = bounds
             if (b.width() <= 0 || b.height() <= 0) return
 
+            val boltW = if (pluggedIn) 6.2f * density else 0f
+            val boltGap = if (pluggedIn) 1.5f * density else 0f
             val capW = 1.6f * density
             val capGap = 1.0f * density
-            val bodyRight = b.right - capW - capGap
+            val bodyRight = b.right - boltW - boltGap - capW - capGap
             bodyRect.set(b.left.toFloat(), b.top.toFloat(), bodyRight, b.bottom.toFloat())
             val radius = 3.5f * density
 
@@ -706,7 +721,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
 
             val capH = bodyRect.height() * 0.36f
             val capTop = bodyRect.centerY() - capH / 2f
-            capRect.set(bodyRight + capGap, capTop, b.right.toFloat(), capTop + capH)
+            capRect.set(bodyRight + capGap, capTop, bodyRight + capGap + capW, capTop + capH)
             canvas.drawRoundRect(capRect, capW, capW, trackPaint)
 
             // 2. Centered bold tabular percentage text (visible in the unfilled right portion)
@@ -731,6 +746,23 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                 canvas.drawRoundRect(bodyRect, radius, radius, fillPaint)
                 canvas.drawText(label, textX, textY, filledTextPaint)
                 canvas.restoreToCount(clipSaved)
+            }
+
+            // 4. Crisp charging bolt immediately to the right of the terminal cap
+            if (pluggedIn) {
+                val boltH = bodyRect.height() * 0.80f
+                val boltLeft = capRect.right + boltGap
+                val boltTop = bodyRect.centerY() - boltH / 2f
+                boltPath.reset()
+                boltPath.moveTo(boltLeft + boltW * 0.62f, boltTop)
+                boltPath.lineTo(boltLeft + boltW * 0.08f, boltTop + boltH * 0.56f)
+                boltPath.lineTo(boltLeft + boltW * 0.48f, boltTop + boltH * 0.56f)
+                boltPath.lineTo(boltLeft + boltW * 0.36f, boltTop + boltH)
+                boltPath.lineTo(boltLeft + boltW * 0.92f, boltTop + boltH * 0.44f)
+                boltPath.lineTo(boltLeft + boltW * 0.52f, boltTop + boltH * 0.44f)
+                boltPath.close()
+                fillPaint.color = solidColor
+                canvas.drawPath(boltPath, fillPaint)
             }
         }
 
