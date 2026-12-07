@@ -474,9 +474,11 @@ private fun RelayInboxRoot(
                 onRequestUnmerge = { showUnmergeDialogFor = selectedContact },
                 onRequestDelete = { showDeleteDialogFor = selectedContact },
                 onSend = { identity, text ->
-                    val ok = RelayNotificationIngestor.sendReply(context, selectedContact.id, identity, text)
+                    val (ok, err) = withContext(Dispatchers.IO) {
+                        RelayNotificationIngestor.sendReplyBlocking(context, selectedContact.id, identity, text)
+                    }
                     if (ok) unreadOnEntryIds = emptySet()
-                    ok
+                    ok to err
                 },
             )
         }
@@ -1590,7 +1592,7 @@ private fun RelayThreadView(
     onRequestMerge: () -> Unit,
     onRequestUnmerge: () -> Unit,
     onRequestDelete: () -> Unit,
-    onSend: (RelayIdentity, String) -> Boolean,
+    onSend: suspend (RelayIdentity, String) -> Pair<Boolean, String?>,
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
@@ -1598,6 +1600,10 @@ private fun RelayThreadView(
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
     val fullDateTimeFmt = remember { SimpleDateFormat("MMM d, yyyy · HH:mm:ss", Locale.US) }
     var draft by remember { mutableStateOf("") }
+    var isSending by remember { mutableStateOf(false) }
+    var showLocationPicker by remember { mutableStateOf(false) }
+    var isSharingLocation by remember { mutableStateOf(false) }
+    val activeLiveShare by RelayLocationSharer.activeShare.collectAsState()
     var showOverflowMenu by remember { mutableStateOf(false) }
     var highlightedMessageId by remember(contact.id, initialHighlightMessageId) {
         mutableStateOf(initialHighlightMessageId)
@@ -2458,15 +2464,154 @@ private fun RelayThreadView(
                     }
                 }
             }
+            val currentLive = activeLiveShare?.takeIf { it.contactId == contact.id }
+            if (currentLive != null) {
+                val minsLeft = ((currentLive.expiresAtMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.surface)
+                        .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(palette.green),
+                        )
+                        Text(
+                            text = "Live location (${currentLive.channel.code}) · ${minsLeft}m left",
+                            fontFamily = OrbMonoFontFamily,
+                            fontSize = 11.5.sp,
+                            color = palette.fgStrong,
+                        )
+                    }
+                    Text(
+                        text = "Stop",
+                        fontFamily = OrbBodyFontFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.red,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                RelayLocationSharer.stopLiveShare(context)
+                                Toast.makeText(context, "Stopped live location", Toast.LENGTH_SHORT).show()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (showLocationPicker && selectedIdentity != null) {
+                val target = selectedIdentity!!
+                val supportsLive = RelayLocationSharer.supportsLiveLocation(target.channel)
+                val options: List<Pair<String, Int>> = buildList {
+                    add("Current pin" to 0)
+                    if (supportsLive) {
+                        add("Live 15m" to 900)
+                        add("Live 1h" to 3600)
+                        add("Live 8h" to 28800)
+                    }
+                }
+                androidx.compose.foundation.lazy.LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(options) { (label, durationSec) ->
+                        Text(
+                            text = if (isSharingLocation) "…" else label,
+                            fontFamily = OrbBodyFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.fgStrong,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.surface)
+                                .border(0.75.dp, palette.border, RoundedCornerShape(999.dp))
+                                .clickable(enabled = !isSharingLocation) {
+                                    isSharingLocation = true
+                                    coroutineScope.launch {
+                                        val (ok, err) = RelayLocationSharer.shareLocation(
+                                            context = context,
+                                            contactId = contact.id,
+                                            identity = target,
+                                            liveDurationSec = durationSec,
+                                        )
+                                        isSharingLocation = false
+                                        showLocationPicker = false
+                                        if (!ok) {
+                                            Toast.makeText(
+                                                context,
+                                                err ?: "Could not share location",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
                     .background(palette.surface)
                     .border(0.75.dp, palette.border, RoundedCornerShape(22.dp))
-                    .padding(start = 16.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+                    .padding(start = 10.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(if (showLocationPicker) palette.fgStrong else Color.Transparent)
+                        .clickable(enabled = selectedIdentity != null && !isSharingLocation) {
+                            showLocationPicker = !showLocationPicker
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val pinColor = if (showLocationPicker) palette.bg else palette.fgMuted
+                    androidx.compose.foundation.Canvas(modifier = Modifier.size(14.dp)) {
+                        val cx = size.width / 2f
+                        val cy = size.height * 0.38f
+                        val r = size.width * 0.28f
+                        drawCircle(
+                            color = pinColor,
+                            radius = r,
+                            center = androidx.compose.ui.geometry.Offset(cx, cy),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.6.dp.toPx()),
+                        )
+                        val tail = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(cx - r * 0.72f, cy + r * 0.65f)
+                            lineTo(cx, size.height * 0.94f)
+                            lineTo(cx + r * 0.72f, cy + r * 0.65f)
+                        }
+                        drawPath(
+                            path = tail,
+                            color = pinColor,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = 1.6.dp.toPx(),
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                join = androidx.compose.ui.graphics.StrokeJoin.Round,
+                            ),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(6.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (draft.isEmpty()) {
                         Text(
@@ -2492,17 +2637,29 @@ private fun RelayThreadView(
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Send",
+                    text = if (isSending) "…" else "Send",
                     fontFamily = OrbBodyFontFamily,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (draft.isNotBlank()) palette.fgStrong else palette.fgSubtle,
+                    color = if (draft.isNotBlank() && !isSending) palette.fgStrong else palette.fgSubtle,
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable(enabled = draft.isNotBlank() && selectedIdentity != null) {
+                        .clickable(enabled = draft.isNotBlank() && selectedIdentity != null && !isSending) {
                             val target = selectedIdentity ?: return@clickable
-                            if (onSend(target, draft)) {
-                                draft = ""
+                            val textToSend = draft
+                            isSending = true
+                            coroutineScope.launch {
+                                val (ok, err) = onSend(target, textToSend)
+                                isSending = false
+                                if (ok) {
+                                    draft = ""
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        err ?: "Send failed",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
                             }
                         }
                         .padding(horizontal = 10.dp, vertical = 4.dp),

@@ -426,12 +426,28 @@ object RelayNotificationIngestor {
         identity: RelayIdentity,
         text: String,
     ): Boolean {
+        val (ok, _) = sendReplyBlocking(context, contactId, identity, text)
+        return ok
+    }
+
+    /**
+     * Sends a message directly without launching external messaging apps:
+     * 1. Cached notification `RemoteInput` (instant, zero network overhead)
+     * 2. Native `SmsManager` for SMS
+     * 3. Live DGX Spark bridge (`POST /api/relay/send`) for Telegram, WhatsApp, and Signal
+     */
+    fun sendReplyBlocking(
+        context: Context,
+        contactId: Long,
+        identity: RelayIdentity,
+        text: String,
+    ): Pair<Boolean, String?> {
         val clean = text.trim()
-        if (clean.isEmpty()) return false
+        if (clean.isEmpty()) return false to "Empty message"
 
         val cached = actionCache[cacheKey(identity.channel, identity.conversationKey)]
         if (cached?.replyAction != null && cached.replyRemoteInput != null) {
-            return try {
+            try {
                 val fillIn = Intent()
                 val bundle = Bundle().apply {
                     putCharSequence(cached.replyRemoteInput.resultKey, clean)
@@ -439,14 +455,42 @@ object RelayNotificationIngestor {
                 RemoteInput.addResultsToIntent(arrayOf(cached.replyRemoteInput), fillIn, bundle)
                 cached.replyAction.actionIntent.send(context, 0, fillIn)
                 RelayStore.recordOutgoingMessage(context, contactId, identity.channel, identity.conversationKey, clean)
-                true
+                return true to null
             } catch (t: Throwable) {
-                Log.w(TAG, "RemoteInput reply failed: ${t.message}")
-                false
+                Log.w(TAG, "RemoteInput reply failed, falling through to gateway: ${t.message}")
             }
         }
 
-        return sendColdFallback(context, contactId, identity, clean)
+        if (identity.channel == RelayChannel.SMS) {
+            return try {
+                val phone = identity.phoneOrHandle.ifBlank { identity.rawTitle }
+                @Suppress("DEPRECATION")
+                SmsManager.getDefault().sendTextMessage(phone, null, clean, null, null)
+                RelayStore.recordOutgoingMessage(context, contactId, identity.channel, identity.conversationKey, clean)
+                true to null
+            } catch (t: Throwable) {
+                Log.w(TAG, "SMS send failed: ${t.message}")
+                false to (t.message ?: "SMS send failed")
+            }
+        }
+
+        val chatJid = identity.externalKey.ifBlank { identity.conversationKey }
+        val res = RelayBridgeClient.sendMessageBlocking(
+            context = context,
+            channelCode = identity.channel.code,
+            chatJid = chatJid,
+            phoneOrHandle = identity.phoneOrHandle,
+            rawTitle = identity.rawTitle,
+            text = clean,
+        )
+        return if (res.ok) {
+            RelayStore.recordOutgoingMessage(context, contactId, identity.channel, identity.conversationKey, clean)
+            true to null
+        } else {
+            val err = res.error.ifBlank { "Failed to send via ${identity.channel.label}" }
+            Log.w(TAG, "Gateway send failed (${identity.channel.code}): $err")
+            false to err
+        }
     }
 
     fun sendMarkAsRead(context: Context, contact: RelayContact): Boolean {

@@ -48,6 +48,17 @@ data class RelayReconnectResult(
     val error: String = "",
 )
 
+data class RelaySendResult(
+    val ok: Boolean,
+    val channel: String,
+    val chatJid: String = "",
+    val msgId: String = "",
+    val ts: Long = 0L,
+    val live: Boolean = false,
+    val expiresAt: Long = 0L,
+    val error: String = "",
+)
+
 /**
  * Client for DGX Spark `/api/relay/bridges/` endpoints: monitors live Signal/WhatsApp/Telegram
  * bridge health and triggers interactive phone-side reconnect / pairing sessions.
@@ -213,6 +224,189 @@ object RelayBridgeClient {
             Result.failure(t)
         } finally {
             conn?.disconnect()
+        }
+    }
+
+    /** Sends a text message directly via DGX Spark `POST /api/relay/send` (TG / WA / SG). */
+    fun sendMessageBlocking(
+        context: Context,
+        channelCode: String,
+        chatJid: String,
+        phoneOrHandle: String = "",
+        rawTitle: String = "",
+        text: String,
+    ): RelaySendResult {
+        val config = RelayGateway.loadConfig(context)
+            ?: return RelaySendResult(ok = false, channel = channelCode, error = "Gateway not configured")
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = "${config.baseUrl}/api/relay/send"
+            conn = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = RELAY_HTTP_CONNECT_TIMEOUT_MS
+                readTimeout = 20_000
+                setRequestProperty("Authorization", "Bearer ${config.token}")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+                doOutput = true
+            }
+            val payload = JSONObject().apply {
+                put("channel", channelCode.uppercase())
+                put("chat_jid", chatJid.trim())
+                put("phone_or_handle", phoneOrHandle.trim())
+                put("raw_title", rawTitle.trim())
+                put("text", text)
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                return RelaySendResult(
+                    ok = false,
+                    channel = channelCode,
+                    error = parseErrorDetail(raw).ifBlank { "HTTP $code" },
+                )
+            }
+            val obj = JSONObject(raw)
+            RelaySendResult(
+                ok = obj.optBoolean("ok", true),
+                channel = obj.optNonNullString("channel").ifBlank { channelCode },
+                chatJid = obj.optNonNullString("chat_jid"),
+                msgId = obj.optNonNullString("msg_id"),
+                ts = obj.optLong("ts", 0L),
+            )
+        } catch (t: Throwable) {
+            RelaySendResult(
+                ok = false,
+                channel = channelCode,
+                error = t.message ?: t.javaClass.simpleName,
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /** Sends a static or temporary live location via DGX Spark `POST /api/relay/send_location`. */
+    fun sendLocationBlocking(
+        context: Context,
+        channelCode: String,
+        chatJid: String,
+        phoneOrHandle: String = "",
+        rawTitle: String = "",
+        latitude: Double,
+        longitude: Double,
+        accuracyM: Int = 15,
+        liveDurationSec: Int = 0,
+        label: String = "",
+    ): RelaySendResult {
+        val config = RelayGateway.loadConfig(context)
+            ?: return RelaySendResult(ok = false, channel = channelCode, error = "Gateway not configured")
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = "${config.baseUrl}/api/relay/send_location"
+            conn = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = RELAY_HTTP_CONNECT_TIMEOUT_MS
+                readTimeout = 20_000
+                setRequestProperty("Authorization", "Bearer ${config.token}")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+                doOutput = true
+            }
+            val payload = JSONObject().apply {
+                put("channel", channelCode.uppercase())
+                put("chat_jid", chatJid.trim())
+                put("phone_or_handle", phoneOrHandle.trim())
+                put("raw_title", rawTitle.trim())
+                put("latitude", latitude)
+                put("longitude", longitude)
+                put("accuracy_m", accuracyM.coerceAtLeast(1))
+                put("live_duration_sec", liveDurationSec.coerceAtLeast(0))
+                put("label", label.trim())
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                return RelaySendResult(
+                    ok = false,
+                    channel = channelCode,
+                    error = parseErrorDetail(raw).ifBlank { "HTTP $code" },
+                )
+            }
+            val obj = JSONObject(raw)
+            RelaySendResult(
+                ok = obj.optBoolean("ok", true),
+                channel = obj.optNonNullString("channel").ifBlank { channelCode },
+                chatJid = obj.optNonNullString("chat_jid"),
+                msgId = obj.optNonNullString("msg_id"),
+                ts = obj.optLong("ts", 0L),
+                live = obj.optBoolean("live", liveDurationSec > 0),
+                expiresAt = obj.optLong("expires_at", 0L),
+            )
+        } catch (t: Throwable) {
+            RelaySendResult(
+                ok = false,
+                channel = channelCode,
+                error = t.message ?: t.javaClass.simpleName,
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /** Pushes a live location update or stops an active live share (`POST /api/relay/update_location`). */
+    fun updateLocationBlocking(
+        context: Context,
+        channelCode: String,
+        chatJid: String,
+        msgId: String,
+        latitude: Double,
+        longitude: Double,
+        accuracyM: Int = 15,
+        stop: Boolean = false,
+    ): Boolean {
+        val config = RelayGateway.loadConfig(context) ?: return false
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = "${config.baseUrl}/api/relay/update_location"
+            conn = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = RELAY_HTTP_CONNECT_TIMEOUT_MS
+                readTimeout = 15_000
+                setRequestProperty("Authorization", "Bearer ${config.token}")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+                doOutput = true
+            }
+            val payload = JSONObject().apply {
+                put("channel", channelCode.uppercase())
+                put("chat_jid", chatJid.trim())
+                put("msg_id", msgId.trim())
+                put("latitude", latitude)
+                put("longitude", longitude)
+                put("accuracy_m", accuracyM.coerceAtLeast(1))
+                put("stop", stop)
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+            conn.responseCode in 200..299
+        } catch (_: Throwable) {
+            false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun parseErrorDetail(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        return try {
+            val obj = JSONObject(t)
+            obj.optNonNullString("detail").ifBlank { obj.optNonNullString("error") }.ifBlank { t.take(180) }
+        } catch (_: Throwable) {
+            t.take(180)
         }
     }
 

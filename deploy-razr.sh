@@ -42,6 +42,8 @@ adb -s "$DEVICE" shell "
   pm grant de.mm20.launcher2.debug android.permission.RECORD_AUDIO
   pm grant de.mm20.launcher2.debug android.permission.CAMERA
   pm grant de.mm20.launcher2.debug android.permission.READ_CONTACTS
+  pm grant de.mm20.launcher2.debug android.permission.ACCESS_FINE_LOCATION || true
+  pm grant de.mm20.launcher2.debug android.permission.ACCESS_COARSE_LOCATION || true
   pm grant de.mm20.launcher2.debug android.permission.POST_NOTIFICATIONS || true
   settings put secure enabled_accessibility_services 'io.github.sds100.keymapper/io.github.sds100.keymapper.system.accessibility.MyAccessibilityService'
   sleep 1
