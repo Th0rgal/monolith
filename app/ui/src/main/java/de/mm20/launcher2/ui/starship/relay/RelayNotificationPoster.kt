@@ -6,12 +6,16 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
+import androidx.core.content.LocusIdCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -87,6 +91,77 @@ object RelayNotificationPoster {
 
     fun notificationIdFor(contactId: Long): Int = NOTIF_ID_BASE + ((contactId and 0x7FFF).toInt())
 
+    fun shortcutIdFor(contactId: Long): String = "relay_conv_$contactId"
+
+    private fun centerCropSquare(src: Bitmap, targetPx: Int = 192): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w <= 0 || h <= 0) return src
+        val side = minOf(w, h)
+        val x = (w - side) / 2
+        val y = (h - side) / 2
+        val cropped = if (w != h) Bitmap.createBitmap(src, x, y, side, side) else src
+        val scaled = if (side != targetPx) {
+            Bitmap.createScaledBitmap(cropped, targetPx, targetPx, true)
+        } else {
+            cropped.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        if (cropped !== src && cropped !== scaled && !cropped.isRecycled) {
+            cropped.recycle()
+        }
+        return scaled
+    }
+
+    private fun decodeAvatarBitmap(context: Context, contact: RelayContact?, overrideBmp: Bitmap?): Bitmap? {
+        if (overrideBmp != null && !overrideBmp.isRecycled && overrideBmp.width > 0 && overrideBmp.height > 0) {
+            return runCatching { centerCropSquare(overrideBmp) }.getOrNull()
+        }
+        val path = contact?.avatarPath?.takeIf { it.isNotBlank() }
+        if (path != null) {
+            val f = File(path)
+            if (f.isFile && f.length() > 0L) {
+                val bmp = runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+                if (bmp != null) {
+                    val sq = runCatching { centerCropSquare(bmp) }.getOrNull()
+                    if (sq != null && sq !== bmp && !bmp.isRecycled) bmp.recycle()
+                    if (sq != null) return sq
+                }
+            }
+        }
+        if (contact != null) {
+            val uri = RelayAvatars.peekCachedForContact(contact)
+            if (uri != null) {
+                val bmp = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                }.getOrNull()
+                if (bmp != null) {
+                    val sq = runCatching { centerCropSquare(bmp) }.getOrNull()
+                    if (sq != null && sq !== bmp && !bmp.isRecycled) bmp.recycle()
+                    if (sq != null) return sq
+                }
+            }
+        }
+        return null
+    }
+
+    private fun decodeSenderAvatarIcon(
+        context: Context,
+        senderName: String,
+        allContacts: List<RelayContact>,
+        fallbackIcon: IconCompat?,
+    ): IconCompat? {
+        val f = RelayAvatars.peekSenderAvatarFile(context, senderName, allContacts)
+        if (f != null && f.isFile && f.length() > 0L) {
+            val bmp = runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+            if (bmp != null) {
+                val sq = runCatching { centerCropSquare(bmp) }.getOrNull()
+                if (sq != null && sq !== bmp && !bmp.isRecycled) bmp.recycle()
+                if (sq != null) return IconCompat.createWithBitmap(sq)
+            }
+        }
+        return fallbackIcon
+    }
+
     fun cancelForContact(context: Context, contactId: Long) {
         val nm = context.applicationContext.getSystemService(NotificationManager::class.java) ?: return
         nm.cancel(notificationIdFor(contactId))
@@ -100,6 +175,8 @@ object RelayNotificationPoster {
         sender: String,
         body: String,
         timestamp: Long,
+        avatarBitmapOverride: Bitmap? = null,
+        silentRefresh: Boolean = false,
     ) {
         val appContext = context.applicationContext
         if (contactId <= 0L) return
@@ -109,38 +186,74 @@ object RelayNotificationPoster {
         if (cleanBody.isEmpty() || cleanBody.equals("null", ignoreCase = true) || cleanBody.equals("none", ignoreCase = true)) {
             return
         }
-        // Debounce duplicate NotificationPosted bursts for the same timestamp
+        // Debounce duplicate NotificationPosted bursts for the same timestamp (unless refreshing avatar silently)
         val prevTs = lastPostedTsByContact[contactId] ?: 0L
-        if (timestamp <= prevTs && timestamp > 0L) return
-        lastPostedTsByContact[contactId] = timestamp
+        if (!silentRefresh && timestamp <= prevTs && timestamp > 0L) return
+        if (timestamp > prevTs) {
+            lastPostedTsByContact[contactId] = timestamp
+        }
 
         try {
             ensureChannel(appContext)
             val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
 
-            val contact = RelayStore.contacts.value.firstOrNull { it.id == contactId }
+            val allContacts = RelayStore.contacts.value
+            val contact = allContacts.firstOrNull { it.id == contactId }
             val displayName = contact?.displayName?.takeIf { it.isNotBlank() } ?: contactTitle.ifBlank { sender }
-            val avatarIcon = contact?.avatarPath
-                ?.takeIf { it.isNotBlank() }
-                ?.let { File(it) }
-                ?.takeIf { it.isFile }
-                ?.let { runCatching { BitmapFactory.decodeFile(it.absolutePath) }.getOrNull() }
-                ?.let { IconCompat.createWithBitmap(it) }
+            val avatarBmp = decodeAvatarBitmap(appContext, contact, avatarBitmapOverride)
+            val avatarIcon = avatarBmp?.let { IconCompat.createWithBitmap(it) }
 
-            val me = Person.Builder().setName("Thomas").build()
-            val senderLabel = if (sender.isNotBlank() && !sender.equals(displayName, ignoreCase = true)) {
+            val shortcutId = shortcutIdFor(contactId)
+            val isGroup = sender.isNotBlank() && !sender.equals(displayName, ignoreCase = true)
+
+            val conversationPerson = Person.Builder()
+                .setKey(shortcutId)
+                .setName(displayName)
+                .apply { if (avatarIcon != null) setIcon(avatarIcon) }
+                .build()
+
+            val openIntent = Intent(appContext, RelayInboxActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_CONTACT_ID, contactId)
+            }
+
+            // Publish a long-lived dynamic Conversation Shortcut (just like Telegram) so Android 15
+            // renders the full circular profile picture + badge in Conversations / shade / heads-up.
+            runCatching {
+                val shortcut = ShortcutInfoCompat.Builder(appContext, shortcutId)
+                    .setShortLabel(displayName)
+                    .setLongLived(true)
+                    .setIntent(openIntent)
+                    .setPerson(conversationPerson)
+                    .setLocusId(LocusIdCompat(shortcutId))
+                    .apply { if (avatarIcon != null) setIcon(avatarIcon) }
+                    .build()
+                ShortcutManagerCompat.pushDynamicShortcut(appContext, shortcut)
+            }
+
+            val me = Person.Builder().setKey("relay_me").setName("Thomas").build()
+            val senderLabel = if (isGroup) {
                 "$sender · ${channel.code}"
             } else {
                 "$displayName · ${channel.code}"
             }
+            val primarySenderIcon = if (isGroup) {
+                decodeSenderAvatarIcon(appContext, sender, allContacts, avatarIcon)
+            } else {
+                avatarIcon
+            }
             val senderPerson = Person.Builder()
+                .setKey(if (isGroup) "relay_sender_${sender.lowercase()}" else shortcutId)
                 .setName(senderLabel)
-                .apply { if (avatarIcon != null) setIcon(avatarIcon) }
+                .apply { if (primarySenderIcon != null) setIcon(primarySenderIcon) }
                 .build()
 
             val style = NotificationCompat.MessagingStyle(me)
-                .setConversationTitle("$displayName (${channel.code})")
-                .setGroupConversation(!sender.equals(displayName, ignoreCase = true))
+                .setGroupConversation(isGroup)
+            if (isGroup) {
+                style.setConversationTitle("$displayName (${channel.code})")
+            }
 
             // Include up to the last 4 unread messages in this thread for rich context
             val recentUnread = RelayStore.getMessagesForContact(appContext, contactId)
@@ -149,9 +262,16 @@ object RelayNotificationPoster {
 
             if (recentUnread.isNotEmpty()) {
                 for (m in recentUnread) {
+                    val mSender = m.sender.ifBlank { displayName }
+                    val mIcon = if (isGroup) {
+                        decodeSenderAvatarIcon(appContext, mSender, allContacts, avatarIcon)
+                    } else {
+                        avatarIcon
+                    }
                     val p = Person.Builder()
-                        .setName("${m.sender.ifBlank { displayName }} · ${m.channel.code}")
-                        .apply { if (avatarIcon != null) setIcon(avatarIcon) }
+                        .setKey(if (isGroup) "relay_sender_${mSender.lowercase()}" else shortcutId)
+                        .setName("$mSender · ${m.channel.code}")
+                        .apply { if (mIcon != null) setIcon(mIcon) }
                         .build()
                     style.addMessage(m.body, m.timestamp, p)
                 }
@@ -159,10 +279,6 @@ object RelayNotificationPoster {
                 style.addMessage(cleanBody, if (timestamp > 0L) timestamp else System.currentTimeMillis(), senderPerson)
             }
 
-            val openIntent = Intent(appContext, RelayInboxActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(EXTRA_CONTACT_ID, contactId)
-            }
             val openPi = PendingIntent.getActivity(
                 appContext,
                 notificationIdFor(contactId),
@@ -208,9 +324,14 @@ object RelayNotificationPoster {
 
             val notif = NotificationCompat.Builder(appContext, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.sym_action_chat)
+                .apply { if (avatarBmp != null) setLargeIcon(avatarBmp) }
+                .setShortcutId(shortcutId)
+                .setLocusId(LocusIdCompat(shortcutId))
+                .addPerson(conversationPerson)
                 .setStyle(style)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setOnlyAlertOnce(silentRefresh)
                 .setAutoCancel(true)
                 .setGroup(GROUP_KEY)
                 .setContentIntent(openPi)

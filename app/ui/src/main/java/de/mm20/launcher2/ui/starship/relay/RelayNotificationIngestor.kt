@@ -225,16 +225,21 @@ object RelayNotificationIngestor {
             }
         }
 
+        var notifBmpForPoster: Bitmap? = null
+        val postTs = if (latestTs > 0L) latestTs else sbn.postTime
         if (resolvedContactId > 0L) {
             val targetCid = resolvedContactId
             val appContext = context.applicationContext
             val notifBmp = extractNotificationAvatarBitmap(context, notif, messagingStyle, isGroupChat)
+            notifBmpForPoster = notifBmp?.let {
+                runCatching { it.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+            }
             ioScope.launch {
                 if (notifBmp != null) {
                     RelayAvatars.saveNotificationAvatar(appContext, targetCid, notifBmp)
                     if (!notifBmp.isRecycled) notifBmp.recycle()
                 } else {
-                    RelayAvatars.resolveShortcutOrGatewayAvatar(
+                    val resolvedPath = RelayAvatars.resolveShortcutOrGatewayAvatar(
                         context = appContext,
                         channel = channel,
                         shortcutId = shortcutId,
@@ -242,6 +247,18 @@ object RelayNotificationIngestor {
                         displayName = rawTitle,
                         contactId = targetCid,
                     )
+                    if (resolvedPath != null && latestBody.isNotBlank()) {
+                        RelayNotificationPoster.notifyIncomingMessage(
+                            context = appContext,
+                            contactId = targetCid,
+                            channel = channel,
+                            contactTitle = rawTitle,
+                            sender = latestSender,
+                            body = latestBody,
+                            timestamp = postTs,
+                            silentRefresh = true,
+                        )
+                    }
                 }
             }
         }
@@ -254,8 +271,12 @@ object RelayNotificationIngestor {
                 contactTitle = rawTitle,
                 sender = latestSender,
                 body = latestBody,
-                timestamp = if (latestTs > 0L) latestTs else sbn.postTime,
+                timestamp = postTs,
+                avatarBitmapOverride = notifBmpForPoster,
             )
+            if (notifBmpForPoster != null && !notifBmpForPoster.isRecycled) {
+                notifBmpForPoster.recycle()
+            }
             if (RelayNotificationPoster.isSuppressSourceEnabled(context)) {
                 runCatching {
                     de.mm20.launcher2.notifications.NotificationService.cancelNotificationByKey(sbn.key)
