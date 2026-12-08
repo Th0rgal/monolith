@@ -323,13 +323,28 @@ class RelayInboxActivity : ComponentActivity() {
         }
     }
 
+    private val syncPollHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val syncPollRunnable = object : Runnable {
+        override fun run() {
+            RelayTextSync.syncFastAsync(this@RelayInboxActivity)
+            syncPollHandler.postDelayed(this, 3_000L)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
-        RelayTextSync.syncAsync(this)
+        RelayTextSync.syncFastAsync(this)
         RelaySmsSync.syncAsync(this)
         RelayMediaClient.syncPendingAsync(this)
         RelayAvatars.backfillShortcutAvatarsAsync(this)
         RelayBridgeClient.refreshStatusAsync(this)
+        syncPollHandler.removeCallbacks(syncPollRunnable)
+        syncPollHandler.postDelayed(syncPollRunnable, 3_000L)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        syncPollHandler.removeCallbacks(syncPollRunnable)
     }
 
     override fun onStop() {
@@ -433,7 +448,7 @@ private fun RelayInboxRoot(
         } else {
             LaunchedEffect(selectedContact.id) {
                 RelayMediaClient.syncContactAsync(context, selectedContact.id)
-                RelayTextSync.syncAsync(context)
+                RelayTextSync.syncFastAsync(context)
                 RelaySmsSync.syncAsync(context)
             }
             val messages = remember(selectedContact.id, msgVersion) {

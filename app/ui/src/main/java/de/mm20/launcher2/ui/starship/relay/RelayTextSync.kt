@@ -17,7 +17,7 @@ import org.json.JSONObject
  */
 object RelayTextSync {
     private const val TAG = "RelayTextSync"
-    private const val SINCE_OVERLAP_SEC = 5L
+    private const val SINCE_OVERLAP_SEC = 30L
     private const val BASE_BACKOFF_MS = 2_000L
     private const val MAX_BACKOFF_MS = 60_000L
     private const val PREFS_NAME = "relay_text_sync"
@@ -50,20 +50,29 @@ object RelayTextSync {
         val reactionRemove: Boolean = false,
     )
 
-    /** Triggers a background sync of outgoing WA/TG/SG text messages. */
+    /** Triggers a background sync of outgoing WA/TG/SG text messages (with jitter). */
     fun syncAsync(context: Context) {
         val appContext = context.applicationContext
         scope.launch {
-            runCatching { syncInternal(appContext, skipBackoffAndJitter = false) }
+            runCatching { syncInternal(appContext, skipJitter = false, lookback24h = false) }
                 .onFailure { Log.d(TAG, "sync error: ${it.javaClass.simpleName}") }
         }
     }
 
-    /** Triggers an immediate sync (used by manual refresh in the inbox UI). */
+    /** Triggers a fast, zero-jitter incremental sync (used on resume, thread open, and foreground polling). */
+    fun syncFastAsync(context: Context) {
+        val appContext = context.applicationContext
+        scope.launch {
+            runCatching { syncInternal(appContext, skipJitter = true, lookback24h = false) }
+                .onFailure { Log.d(TAG, "syncFast error: ${it.javaClass.simpleName}") }
+        }
+    }
+
+    /** Triggers an immediate sync with 24h backfill lookback (used by manual refresh in the inbox UI). */
     fun syncNowAsync(context: Context) {
         val appContext = context.applicationContext
         scope.launch {
-            runCatching { syncInternal(appContext, skipBackoffAndJitter = true) }
+            runCatching { syncInternal(appContext, skipJitter = true, lookback24h = true) }
                 .onFailure { Log.d(TAG, "syncNow error: ${it.javaClass.simpleName}") }
         }
     }
@@ -125,15 +134,16 @@ object RelayTextSync {
 
     private suspend fun syncInternal(
         context: Context,
-        skipBackoffAndJitter: Boolean,
+        skipJitter: Boolean,
+        lookback24h: Boolean,
         now: () -> Long = { System.currentTimeMillis() },
     ) {
-        if (!skipBackoffAndJitter && now() < nextRetryAfterMs) return
+        if (!lookback24h && now() < nextRetryAfterMs) return
         val config = RelayGateway.loadConfig(context) ?: return
         if (!inFlight.compareAndSet(false, true)) return
 
         try {
-            if (!skipBackoffAndJitter) {
+            if (!skipJitter) {
                 RelayGateway.jitterDelay()
             }
 
@@ -142,7 +152,7 @@ object RelayTextSync {
             // On manual refresh, look back up to 24h so any channel bridge that briefly lagged
             // behind another channel's watermark (e.g. Telegram catch-up after restart) backfills
             // missed outgoing messages cleanly (RelayStore deduplicates existing rows).
-            val querySince = if (skipBackoffAndJitter && currentSince > 0L) {
+            val querySince = if (lookback24h && currentSince > 0L) {
                 (currentSince - 86_400L).coerceAtLeast(0L)
             } else {
                 currentSince
