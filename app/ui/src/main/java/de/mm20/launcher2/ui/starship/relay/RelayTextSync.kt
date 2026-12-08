@@ -139,8 +139,16 @@ object RelayTextSync {
 
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val currentSince = prefs.getLong(KEY_SINCE, 0L).coerceAtLeast(0L)
+            // On manual refresh, look back up to 24h so any channel bridge that briefly lagged
+            // behind another channel's watermark (e.g. Telegram catch-up after restart) backfills
+            // missed outgoing messages cleanly (RelayStore deduplicates existing rows).
+            val querySince = if (skipBackoffAndJitter && currentSince > 0L) {
+                (currentSince - 86_400L).coerceAtLeast(0L)
+            } else {
+                currentSince
+            }
 
-            val messages = fetchMessages(config, currentSince)
+            val messages = fetchMessages(config, querySince)
             if (messages == null) {
                 val failures = ++consecutiveFailures
                 nextRetryAfterMs = now() + backoffMs(failures)

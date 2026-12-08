@@ -58,8 +58,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                 hookHideLauncherFromFgsManager(lpparam)
             }
             "com.motorola.clockface" -> hookLockscreenClock(lpparam)
-            // Disabled per user request: no wallpaper blur behind Recents (long swipe-up app switcher)
-            // "com.motorola.launcher3" -> hookRecentsBlurredWallpaper(lpparam)
+            "com.motorola.launcher3" -> hookRecentsWallpaper(lpparam)
         }
     }
 
@@ -187,9 +186,8 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
         }
     }
 
-    private fun hookRecentsBlurredWallpaper(lpparam: XC_LoadPackage.LoadPackageParam) {
-        var lastRecentsBlur = -1
-        // 1. Enable live wallpaper + blur-behind flag on Motorola Quickstep RecentsActivity
+    private fun hookRecentsWallpaper(lpparam: XC_LoadPackage.LoadPackageParam) {
+        // 1. Show the live wallpaper directly behind Motorola Quickstep RecentsActivity with NO blur.
         try {
             val recentsCls = XposedHelpers.findClass(
                 "com.android.quickstep.RecentsActivity",
@@ -205,103 +203,8 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                         w.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
                         w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                            w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                             try {
-                                w.attributes = w.attributes.apply { blurBehindRadius = 0 }
-                                w.setBackgroundBlurRadius(0)
-                            } catch (_: Throwable) {
-                            }
-
-                            // Subtle iPhone NameDrop-inspired luminous bloom expanding from the bottom gesture origin
-                            val decor = w.decorView
-                            val isDark = isGlobalDarkMode(decor)
-                            val bloomProgress = floatArrayOf(0f)
-                            val bloomPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-                            val bloomDrawable = object : android.graphics.drawable.Drawable() {
-                                override fun draw(canvas: android.graphics.Canvas) {
-                                    val t = bloomProgress[0]
-                                    if (t <= 0.001f || t >= 0.999f) return
-                                    val bw = bounds.width().toFloat()
-                                    val bh = bounds.height().toFloat()
-                                    if (bw <= 0f || bh <= 0f) return
-                                    // Bell-curve alpha: rises softly then dissolves cleanly
-                                    val env = kotlin.math.sin(t * kotlin.math.PI).toFloat()
-                                    val peakAlpha = if (isDark) 0.16f else 0.22f
-                                    val aCore = (255f * peakAlpha * env).toInt().coerceIn(0, 255)
-                                    val aMid = (255f * peakAlpha * 0.55f * env).toInt().coerceIn(0, 255)
-                                    val radius = (bh * (0.22f + 1.15f * t)).coerceAtLeast(1f)
-                                    val cx = bw * 0.5f
-                                    val cy = bh * (1.02f - 0.18f * t)
-                                    val rCol = if (isDark) 244 else 255
-                                    val gCol = if (isDark) 240 else 252
-                                    val bCol = if (isDark) 232 else 245
-                                    bloomPaint.shader = android.graphics.RadialGradient(
-                                        cx, cy, radius,
-                                        intArrayOf(
-                                            android.graphics.Color.TRANSPARENT,
-                                            android.graphics.Color.argb(aMid, rCol, gCol, bCol),
-                                            android.graphics.Color.argb(aCore, rCol, gCol, bCol),
-                                            android.graphics.Color.TRANSPARENT,
-                                        ),
-                                        floatArrayOf(0f, 0.55f, 0.78f, 1f),
-                                        android.graphics.Shader.TileMode.CLAMP,
-                                    )
-                                    canvas.drawRect(0f, 0f, bw, bh, bloomPaint)
-                                }
-                                override fun setAlpha(alpha: Int) {}
-                                override fun setColorFilter(cf: android.graphics.ColorFilter?) {}
-                                @Deprecated("Deprecated in Java")
-                                override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
-                            }
-                            bloomDrawable.setBounds(0, 0, decor.width.coerceAtLeast(1224), decor.height.coerceAtLeast(2992))
-                            try {
-                                decor.overlay.add(bloomDrawable)
-                            } catch (_: Throwable) {
-                            }
-
-                            val easeOutQuint = android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f)
-                            android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-                                startDelay = 120L
-                                duration = 640L
-                                interpolator = easeOutQuint
-                                addUpdateListener { va ->
-                                    val t = va.animatedValue as Float
-                                    bloomProgress[0] = t
-                                    bloomDrawable.invalidateSelf()
-                                    val r = (64f * t).toInt()
-                                    if (r != lastRecentsBlur) {
-                                        lastRecentsBlur = r
-                                        try {
-                                            w.attributes = w.attributes.apply { blurBehindRadius = r }
-                                            w.setBackgroundBlurRadius(r)
-                                        } catch (_: Throwable) {
-                                        }
-                                    }
-                                }
-                                addListener(object : android.animation.AnimatorListenerAdapter() {
-                                    override fun onAnimationEnd(animation: android.animation.Animator) {
-                                        try {
-                                            decor.overlay.remove(bloomDrawable)
-                                        } catch (_: Throwable) {
-                                        }
-                                    }
-                                })
-                                start()
-                            }
-                        }
-                    }
-                },
-            )
-            XposedBridge.hookAllMethods(
-                recentsCls,
-                "onPause",
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val act = param.thisObject as? android.app.Activity ?: return
-                        val w = act.window ?: return
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                            try {
-                                lastRecentsBlur = 0
                                 w.attributes = w.attributes.apply { blurBehindRadius = 0 }
                                 w.setBackgroundBlurRadius(0)
                             } catch (_: Throwable) {
@@ -310,13 +213,12 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                     }
                 },
             )
-            XposedBridge.log("MonolithSecondaryHomeHook: hooked RecentsActivity for blurred wallpaper")
+            XposedBridge.log("MonolithSecondaryHomeHook: hooked RecentsActivity for unblurred wallpaper")
         } catch (t: Throwable) {
             XposedBridge.log("MonolithSecondaryHomeHook: RecentsActivity hook error: ${t.message}")
         }
 
-        // 2. Drive window blur radius 1:1 with the swipe-up gesture progress (ScrimView alpha 0..255)
-        //    and replace the opaque brown Material You scrim with a subtle translucent frosted veil.
+        // 2. Replace Motorola's opaque brown Material You scrim with a subtle neutral veil (zero blur).
         try {
             val scrimCls = XposedHelpers.findClass(
                 "com.android.launcher3.views.ScrimView",
@@ -330,31 +232,11 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         val color = param.args[0] as? Int ?: return
                         val alpha = android.graphics.Color.alpha(color)
-                        val progress = (alpha / 255f).coerceIn(0f, 1f)
-                        val view = param.thisObject as? View
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && view != null) {
-                            val targetBlur = (56f * progress).toInt()
-                            if (targetBlur != lastRecentsBlur) {
-                                lastRecentsBlur = targetBlur
-                                var ctx = view.context
-                                while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) {
-                                    ctx = ctx.baseContext
-                                }
-                                (ctx as? android.app.Activity)?.window?.let { w ->
-                                    try {
-                                        w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                                        w.attributes = w.attributes.apply {
-                                            blurBehindRadius = targetBlur
-                                        }
-                                        w.setBackgroundBlurRadius(targetBlur)
-                                    } catch (_: Throwable) {
-                                    }
-                                }
-                            }
-                        }
                         if (alpha > 8) {
+                            val progress = (alpha / 255f).coerceIn(0f, 1f)
+                            val view = param.thisObject as? View
                             val dark = isGlobalDarkMode(view)
-                            val veilAlpha = ((if (dark) 0x38 else 0x28) * progress).toInt().coerceIn(0, 255)
+                            val veilAlpha = ((if (dark) 0x24 else 0x18) * progress).toInt().coerceIn(0, 255)
                             param.args[0] = if (dark) {
                                 android.graphics.Color.argb(veilAlpha, 0, 0, 0)
                             } else {
@@ -364,7 +246,7 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                     }
                 },
             )
-            XposedBridge.log("MonolithSecondaryHomeHook: hooked ScrimView for gesture-driven blur")
+            XposedBridge.log("MonolithSecondaryHomeHook: hooked ScrimView for clear wallpaper veil")
         } catch (t: Throwable) {
             XposedBridge.log("MonolithSecondaryHomeHook: ScrimView hook error: ${t.message}")
         }
