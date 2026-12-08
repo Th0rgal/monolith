@@ -8,6 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -17,6 +20,7 @@ import androidx.core.content.LocusIdCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import de.mm20.launcher2.ui.R
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -92,6 +96,41 @@ object RelayNotificationPoster {
     fun notificationIdFor(contactId: Long): Int = NOTIF_ID_BASE + ((contactId and 0x7FFF).toInt())
 
     fun shortcutIdFor(contactId: Long): String = "relay_conv_$contactId"
+
+    private fun smallIconResFor(channel: RelayChannel): Int = when (channel) {
+        RelayChannel.TELEGRAM -> R.drawable.ic_relay_notif_telegram
+        RelayChannel.WHATSAPP -> R.drawable.ic_relay_notif_whatsapp
+        RelayChannel.SIGNAL -> R.drawable.ic_relay_notif_signal
+        RelayChannel.SMS -> R.drawable.ic_relay_notif_sms
+    }
+
+    private fun accentColorFor(channel: RelayChannel): Int = when (channel) {
+        RelayChannel.TELEGRAM -> 0xFF229ED9.toInt()
+        RelayChannel.WHATSAPP -> 0xFF25D366.toInt()
+        RelayChannel.SIGNAL -> 0xFF3A76F0.toInt()
+        RelayChannel.SMS -> 0xFFE5A93B.toInt()
+    }
+
+    private fun renderMonogramBitmap(displayName: String, sizePx: Int = 192): Bitmap {
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF26221E.toInt()
+            style = Paint.Style.FILL
+        }
+        canvas.drawRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), bgPaint)
+        val initial = displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFF4E9CF.toInt()
+            textSize = sizePx * 0.44f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = textPaint.fontMetrics
+        val baseline = (sizePx / 2f) - ((fm.ascent + fm.descent) / 2f)
+        canvas.drawText(initial, sizePx / 2f, baseline, textPaint)
+        return bmp
+    }
 
     private fun centerCropSquare(src: Bitmap, targetPx: Int = 192): Bitmap {
         val w = src.width
@@ -201,7 +240,8 @@ object RelayNotificationPoster {
             val contact = allContacts.firstOrNull { it.id == contactId }
             val displayName = contact?.displayName?.takeIf { it.isNotBlank() } ?: contactTitle.ifBlank { sender }
             val avatarBmp = decodeAvatarBitmap(appContext, contact, avatarBitmapOverride)
-            val avatarIcon = avatarBmp?.let { IconCompat.createWithBitmap(it) }
+                ?: renderMonogramBitmap(displayName)
+            val avatarIcon = IconCompat.createWithBitmap(avatarBmp)
 
             val shortcutId = shortcutIdFor(contactId)
             val isGroup = sender.isNotBlank() && !sender.equals(displayName, ignoreCase = true)
@@ -209,7 +249,7 @@ object RelayNotificationPoster {
             val conversationPerson = Person.Builder()
                 .setKey(shortcutId)
                 .setName(displayName)
-                .apply { if (avatarIcon != null) setIcon(avatarIcon) }
+                .setIcon(avatarIcon)
                 .build()
 
             val openIntent = Intent(appContext, RelayInboxActivity::class.java).apply {
@@ -219,7 +259,7 @@ object RelayNotificationPoster {
             }
 
             // Publish a long-lived dynamic Conversation Shortcut (just like Telegram) so Android 15
-            // renders the full circular profile picture + badge in Conversations / shade / heads-up.
+            // renders the full circular profile picture + colored channel logo badge in Conversations.
             runCatching {
                 val shortcut = ShortcutInfoCompat.Builder(appContext, shortcutId)
                     .setShortLabel(displayName)
@@ -227,17 +267,13 @@ object RelayNotificationPoster {
                     .setIntent(openIntent)
                     .setPerson(conversationPerson)
                     .setLocusId(LocusIdCompat(shortcutId))
-                    .apply { if (avatarIcon != null) setIcon(avatarIcon) }
+                    .setIcon(avatarIcon)
                     .build()
                 ShortcutManagerCompat.pushDynamicShortcut(appContext, shortcut)
             }
 
             val me = Person.Builder().setKey("relay_me").setName("Thomas").build()
-            val senderLabel = if (isGroup) {
-                "$sender · ${channel.code}"
-            } else {
-                "$displayName · ${channel.code}"
-            }
+            val senderLabel = if (isGroup) sender else displayName
             val primarySenderIcon = if (isGroup) {
                 decodeSenderAvatarIcon(appContext, sender, allContacts, avatarIcon)
             } else {
@@ -252,7 +288,7 @@ object RelayNotificationPoster {
             val style = NotificationCompat.MessagingStyle(me)
                 .setGroupConversation(isGroup)
             if (isGroup) {
-                style.setConversationTitle("$displayName (${channel.code})")
+                style.setConversationTitle(displayName)
             }
 
             // Include up to the last 4 unread messages in this thread for rich context
@@ -270,7 +306,7 @@ object RelayNotificationPoster {
                     }
                     val p = Person.Builder()
                         .setKey(if (isGroup) "relay_sender_${mSender.lowercase()}" else shortcutId)
-                        .setName("$mSender · ${m.channel.code}")
+                        .setName(mSender)
                         .apply { if (mIcon != null) setIcon(mIcon) }
                         .build()
                     style.addMessage(m.body, m.timestamp, p)
@@ -323,8 +359,10 @@ object RelayNotificationPoster {
             ).build()
 
             val notif = NotificationCompat.Builder(appContext, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.sym_action_chat)
-                .apply { if (avatarBmp != null) setLargeIcon(avatarBmp) }
+                .setSmallIcon(smallIconResFor(channel))
+                .setColor(accentColorFor(channel))
+                .setSubText(channel.label)
+                .setLargeIcon(avatarBmp)
                 .setShortcutId(shortcutId)
                 .setLocusId(LocusIdCompat(shortcutId))
                 .addPerson(conversationPerson)
