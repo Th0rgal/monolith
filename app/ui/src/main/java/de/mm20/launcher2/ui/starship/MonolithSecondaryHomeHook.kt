@@ -58,7 +58,8 @@ class MonolithSecondaryHomeHook : IXposedHookLoadPackage {
                 hookHideLauncherFromFgsManager(lpparam)
             }
             "com.motorola.clockface" -> hookLockscreenClock(lpparam)
-            "com.motorola.launcher3" -> hookRecentsBlurredWallpaper(lpparam)
+            // Disabled per user request: no wallpaper blur behind Recents (long swipe-up app switcher)
+            // "com.motorola.launcher3" -> hookRecentsBlurredWallpaper(lpparam)
         }
     }
 
