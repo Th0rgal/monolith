@@ -176,6 +176,7 @@ object RelayTextSync {
                     "WA", "WHATSAPP" -> RelayChannel.WHATSAPP
                     "TG", "TELEGRAM" -> RelayChannel.TELEGRAM
                     "SG", "SIGNAL" -> RelayChannel.SIGNAL
+                    "SMS", "MMS" -> RelayChannel.SMS
                     else -> RelayChannel.WHATSAPP
                 }
                 if (msg.reactionEmoji.isNotBlank() && msg.reactionTargetTs > 0L) {

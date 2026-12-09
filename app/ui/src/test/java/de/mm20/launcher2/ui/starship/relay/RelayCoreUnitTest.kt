@@ -178,4 +178,35 @@ class RelayCoreUnitTest {
         assertEquals(1_795_970_923_316L, parsed[0].timestamp)
         assertEquals(original, parsed[1].body)
     }
+
+    @Test
+    fun mobilePeerAuthAndIdempotentSmsOutboxRing() {
+        assertTrue(RelayMobilePeerServer.constantTimeBearerMatches("Bearer secret-tok-123", "secret-tok-123"))
+        assertTrue(RelayMobilePeerServer.constantTimeBearerMatches("bearer   secret-tok-123  ", "secret-tok-123"))
+        assertFalse(RelayMobilePeerServer.constantTimeBearerMatches("Bearer wrong-tok", "secret-tok-123"))
+        assertFalse(RelayMobilePeerServer.constantTimeBearerMatches(null, "secret-tok-123"))
+        assertFalse(RelayMobilePeerServer.constantTimeBearerMatches("Bearer secret-tok-123", ""))
+
+        val (dup1, csv1) = RelayMobilePeerServer.recordIdempotentKey("", "smsq_001", maxEntries = 3)
+        assertFalse(dup1)
+        assertEquals("smsq_001", csv1)
+
+        val (dup2, csv2) = RelayMobilePeerServer.recordIdempotentKey(csv1, "smsq_001", maxEntries = 3)
+        assertTrue(dup2)
+        assertEquals("smsq_001", csv2)
+
+        val (_, csv3) = RelayMobilePeerServer.recordIdempotentKey(csv2, "smsq_002", maxEntries = 3)
+        val (_, csv4) = RelayMobilePeerServer.recordIdempotentKey(csv3, "smsq_003", maxEntries = 3)
+        val (dup5, csv5) = RelayMobilePeerServer.recordIdempotentKey(csv4, "smsq_004", maxEntries = 3)
+        assertFalse(dup5)
+        assertEquals("smsq_002,smsq_003,smsq_004", csv5)
+
+        val parsedSms = RelayTextSync.parseMessagesJson(
+            """[{"msg_id":"sms:out:1","channel":"SMS","chat_jid":"33612345678","chat_phone":"33612345678","chat_name":"Claire","sender":"Thomas","text":"Sent from mobile","ts_unix":1796500120,"from_me":true}]""",
+        )
+        assertEquals(1, parsedSms.size)
+        assertEquals("SMS", parsedSms[0].channel)
+        assertTrue(parsedSms[0].fromMe)
+        assertEquals("Sent from mobile", parsedSms[0].text)
+    }
 }

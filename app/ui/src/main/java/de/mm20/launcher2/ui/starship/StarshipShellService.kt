@@ -188,6 +188,8 @@ class StarshipShellService : Service() {
         }
         startForegroundNotification()
         de.mm20.launcher2.ui.starship.paloma.PalomaAgentMcpServer.ensureStarted(this)
+        runCatching { de.mm20.launcher2.ui.starship.relay.RelayMobilePeerServer.ensureStarted(this) }
+            .onFailure { android.util.Log.e("StarshipShell", "RelayMobilePeerServer.ensureStarted failed", it) }
         runCatching { setupMediaObserver() }.onFailure { android.util.Log.e("StarshipShell", "setupMediaObserver failed", it) }
         runCatching { setupWifiSignalSync() }.onFailure { android.util.Log.e("StarshipShell", "setupWifiSignalSync failed", it) }
         runCatching { setupIslandApiReceiver() }.onFailure { android.util.Log.e("StarshipShell", "setupIslandApiReceiver failed", it) }
@@ -449,6 +451,7 @@ class StarshipShellService : Service() {
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     updateStatusBarIconBlacklist(cm)
+                    de.mm20.launcher2.ui.starship.relay.RelaySmsSync.onNetworkAvailable(this@StarshipShellService)
                 }
 
                 override fun onLost(network: Network) {

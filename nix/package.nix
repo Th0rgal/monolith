@@ -1,0 +1,200 @@
+{ lib
+, stdenv
+, fetchurl
+, autoPatchelfHook
+, pkg-config
+, makeWrapper
+, gnutar
+, zstd
+, clang
+, lld
+, binutils
+, python3
+, curl
+, wayland
+, libxkbcommon
+, freetype
+, harfbuzz
+, fontconfig
+, vulkan-loader
+, mesa
+, makeFontsConf
+, ibm-plex
+, lilex
+, dejavu_fonts
+, lean-ui-src
+}:
+
+let
+  leanVersion = "4.36.0";
+  leanArchiveSpec = {
+    x86_64-linux = {
+      artifact = "lean-${leanVersion}-linux.tar.zst";
+      sha256 = "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb";
+    };
+    aarch64-linux = {
+      artifact = "lean-${leanVersion}-linux_aarch64.tar.zst";
+      sha256 = "35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726";
+    };
+  }.${stdenv.hostPlatform.system}
+    or (throw "Unsupported system for Lean ${leanVersion}: ${stdenv.hostPlatform.system}");
+
+  leanToolchain = stdenv.mkDerivation {
+    pname = "lean4-bin";
+    version = leanVersion;
+    src = fetchurl {
+      url = "https://github.com/leanprover/lean4/releases/download/v${leanVersion}/${leanArchiveSpec.artifact}";
+      inherit (leanArchiveSpec) sha256;
+    };
+    nativeBuildInputs = [ gnutar zstd autoPatchelfHook ];
+    buildInputs = [ stdenv.cc.cc.lib ];
+    dontConfigure = true;
+    dontBuild = true;
+    unpackPhase = ''
+      runHook preUnpack
+      mkdir -p "$out"
+      tar --zstd -xf "$src" --strip-components=1 -C "$out"
+      runHook postUnpack
+    '';
+    installPhase = ''
+      runHook preInstall
+      test -x "$out/bin/lean"
+      test -x "$out/bin/lake"
+      runHook postInstall
+    '';
+  };
+
+  fontsConf = makeFontsConf {
+    fontDirectories = [ ibm-plex lilex dejavu_fonts ];
+  };
+
+  relayLocald = stdenv.mkDerivation {
+    pname = "relay-locald";
+    version = "0.2.0";
+    src = ../desktop/daemon;
+    nativeBuildInputs = [ makeWrapper ];
+    buildInputs = [ python3 curl ];
+    dontConfigure = true;
+    dontBuild = true;
+
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      PYTHONPATH=. ${python3}/bin/python3 -m relay_daemon.server --self-test
+      runHook postCheck
+    '';
+
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out/lib/relay-locald" "$out/bin"
+      cp -R relay_daemon "$out/lib/relay-locald/"
+      makeWrapper "${python3}/bin/python3" "$out/bin/relay-locald" \
+        --set PYTHONPATH "$out/lib/relay-locald" \
+        --prefix PATH : "${lib.makeBinPath [ curl ]}" \
+        --add-flags "-m relay_daemon.server"
+      runHook postInstall
+    '';
+
+    meta = {
+      description = "Multi-channel sync, stealth-read SQLite, and Mobile SMS outbox daemon for Relay Desktop";
+      platforms = lib.platforms.linux;
+      mainProgram = "relay-locald";
+    };
+  };
+in
+stdenv.mkDerivation {
+  pname = "relay-desktop";
+  version = "0.2.0";
+  src = ../desktop;
+
+  nativeBuildInputs = [ pkg-config makeWrapper clang lld binutils ];
+  buildInputs = [
+    wayland
+    libxkbcommon
+    freetype
+    harfbuzz
+    fontconfig
+    vulkan-loader
+  ];
+
+  dontConfigure = true;
+
+  buildPhase = ''
+    runHook preBuild
+    export HOME="$TMPDIR/home"
+    mkdir -p "$HOME" lean/.lake/packages
+    cp -R "${lean-ui-src}" lean/.lake/packages/lean-ui
+    chmod -R u+w lean/.lake/packages/lean-ui
+    export PATH="${clang}/bin:${lld}/bin:${binutils}/bin:${leanToolchain}/bin:$PATH"
+    export CC="${clang}/bin/clang"
+    export LEAN_CC="${clang}/bin/clang"
+    export LEANUI_TEXT_CFLAGS="$(pkg-config --cflags freetype2 harfbuzz)"
+    export CPATH="$(pkg-config --cflags-only-I wayland-client xkbcommon freetype2 harfbuzz fontconfig | sed 's/-I//g; s/ /:/g')''${CPATH:+:$CPATH}"
+    export LIBRARY_PATH="${leanToolchain}/lib:$(pkg-config --libs-only-L wayland-client xkbcommon freetype2 harfbuzz fontconfig | sed 's/-L//g; s/ /:/g')''${LIBRARY_PATH:+:$LIBRARY_PATH}"
+    export LEAN_NUM_THREADS=2
+    (cd lean && lake build RelayDesktop RelayDesktopSpec relay-shell)
+    runHook postBuild
+  '';
+
+  doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    export FONTCONFIG_FILE="${fontsConf}"
+    export LD_LIBRARY_PATH="${lib.makeLibraryPath [ vulkan-loader mesa ]}"
+    lvp="$(find ${mesa}/share/vulkan -name 'lvp_icd*.json' 2>/dev/null | head -n 1 || true)"
+    if [ -n "$lvp" ]; then
+      export VK_ICD_FILENAMES="$lvp"
+      export LIBGL_ALWAYS_SOFTWARE=1
+    fi
+    ${relayLocald}/bin/relay-locald --self-test
+    lean/.lake/build/bin/relay-shell --self-test
+    runHook postCheck
+  '';
+
+  installPhase = ''
+    runHook preInstall
+    mkdir -p "$out/bin" "$out/share/applications" "$out/share/icons/hicolor/scalable/apps"
+    ln -s "${relayLocald}/bin/relay-locald" "$out/bin/relay-locald"
+    install -Dm0755 lean/.lake/build/bin/relay-shell "$out/bin/.relay-shell-unwrapped"
+    makeWrapper "$out/bin/.relay-shell-unwrapped" "$out/bin/relay-shell" \
+      --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ vulkan-loader ]}" \
+      --set-default FONTCONFIG_FILE "${fontsConf}" \
+      --set-default RELAY_LOCALD_BIN "${relayLocald}/bin/relay-locald"
+    ln -s "$out/bin/relay-shell" "$out/bin/relay"
+
+    cat > "$out/share/icons/hicolor/scalable/apps/relay.svg" <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
+  <rect width="108" height="108" rx="24" fill="#0B0B0D"/>
+  <rect x="3" y="3" width="102" height="102" rx="22" fill="none" stroke="#2C2C2C" stroke-width="1.5"/>
+  <path d="M 28 34 H 66 A 12 12 0 0 1 78 46 V 58 A 12 12 0 0 1 66 70 H 44 L 30 80 V 70 H 28 A 10 10 0 0 1 18 60 V 44 A 10 10 0 0 1 28 34 Z"
+        fill="none" stroke="#E0E0E0" stroke-width="4.2" stroke-linejoin="round"/>
+  <circle cx="40" cy="52" r="3.4" fill="#60A5FA"/>
+  <circle cx="53" cy="52" r="3.4" fill="#34D399"/>
+  <circle cx="66" cy="52" r="3.4" fill="#FBBF24"/>
+</svg>
+SVG
+
+    cat > "$out/share/applications/relay.desktop" <<'DESKTOP'
+[Desktop Entry]
+Name=Relay
+Comment=Unified Stealth-Read Messaging Inbox (WhatsApp, Signal, Telegram & Mobile SMS)
+Exec=relay
+Icon=relay
+Terminal=false
+Type=Application
+Categories=Network;InstantMessaging;Chat;
+StartupWMClass=relay
+DESKTOP
+    runHook postInstall
+  '';
+
+  passthru = {
+    relay-locald = relayLocald;
+  };
+
+  meta = {
+    description = "Zero-GTK native Wayland + Vulkan 1.3 multi-channel messaging inbox for Relay (LeanUI.Kit)";
+    platforms = lib.platforms.linux;
+    mainProgram = "relay";
+  };
+}

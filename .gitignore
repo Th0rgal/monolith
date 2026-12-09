@@ -296,3 +296,10 @@ fabric.properties
 .idea/studiobot.xml
 
 .kotlin
+
+# Relay Desktop (Nix, Lean 4 / Lake, Python daemon)
+/result
+/result-*
+/desktop/lean/.lake/
+__pycache__/
+*.py[cod]

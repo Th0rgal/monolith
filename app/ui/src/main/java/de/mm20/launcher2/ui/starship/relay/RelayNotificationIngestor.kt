@@ -488,6 +488,7 @@ object RelayNotificationIngestor {
                 @Suppress("DEPRECATION")
                 SmsManager.getDefault().sendTextMessage(phone, null, clean, null, null)
                 RelayStore.recordOutgoingMessage(context, contactId, identity.channel, identity.conversationKey, clean)
+                RelaySmsSync.syncAsync(context)
                 true to null
             } catch (t: Throwable) {
                 Log.w(TAG, "SMS send failed: ${t.message}")

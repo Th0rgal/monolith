@@ -1,0 +1,912 @@
+import LeanUI
+import LeanUI.Runtime
+import LeanUI.Json
+import LeanUI.Kit
+import LeanUI.Kit.Shaper
+import RelayDesktop.State
+import RelayDesktop.Ui
+/-!
+# RelayDesktop.Main — Zero-GTK Native `LeanUI.Kit.AppShell` Entry Point for Relay Desktop
+
+Connects the pure `RelayDesktop.State` + `RelayDesktop.Ui` Operational 3-pane messaging shell to
+`relay-locald` over POSIX `AF_UNIX` (`relay_locald_request` in `desktop/c/relay_ipc.c`):
+- **4 Unified Channels**: WhatsApp (`WA`), Signal (`SG`), Telegram (`TG`), and Mobile SMS (`SMS`).
+- **Stealth Reading (Ghost Mode)**: opening/reading threads clears local unread badges without
+  leaking remote read receipts; explicit `VU ✓` (`Cmd+U`) or replying acknowledges remotely.
+- **Mobile SMS Connected & Standby Reconnect**: sends immediately via Razr 60 Ultra when connected,
+  or queues durably in `sms_outbox` (`Queued · Razr`) and auto-transmits + syncs mobile-sent SMS
+  (`Sent on Razr`) the instant the mobile connects.
+-/
+namespace RelayDesktop
+
+open LeanUI
+open LeanUI.Kit
+open LeanUI.Kit.Theme
+open LeanUI.Kit.SidebarTree
+open LeanUI.Kit.ContextMenu
+open LeanUI.Kit.CommandPalette
+open LeanUI.Kit.AppShell
+open LeanUI.Kit.Shaper
+
+@[extern "relay_locald_request"]
+opaque localdRequestRaw (sockPath : @& String) (reqLine : @& String) (timeoutMs : UInt32) : IO String
+
+/-- Resolve the `relay-locald` Unix domain socket path. -/
+def resolveRelaySocketPath : IO String := do
+  if let some p ← IO.getEnv "RELAY_SOCKET_PATH" then
+    if !p.trimAscii.isEmpty then return p.trimAscii.toString
+  if let some dataHome ← IO.getEnv "XDG_DATA_HOME" then
+    if !dataHome.trimAscii.isEmpty then
+      return s!"{dataHome.trimAscii.toString}/relay/relay.sock"
+  let home := (← IO.getEnv "HOME").getD "/tmp"
+  return s!"{home}/.local/share/relay/relay.sock"
+
+/-- Detect initial system Dark / Light preference via `RELAY_THEME` or XDG Portal. -/
+def detectInitialIsDark : IO Bool := do
+  if let some env ← IO.getEnv "RELAY_THEME" then
+    let v := env.trimAscii.toString.toLower
+    if v == "light" then return false
+    if v == "dark" then return true
+  try
+    let out ← IO.Process.output {
+      cmd := "gdbus"
+      args := #[
+        "call", "--session",
+        "--dest", "org.freedesktop.portal.Desktop",
+        "--object-path", "/org/freedesktop/portal/desktop",
+        "--method", "org.freedesktop.portal.Settings.Read",
+        "org.freedesktop.appearance", "color-scheme"
+      ]
+    }
+    if out.exitCode == 0 then
+      if (out.stdout.splitOn "uint32 2").length > 1 then
+        return false
+  catch _ =>
+    pure ()
+  return true
+
+-- =============================================================================
+-- 1. Pure Timestamp Formatter & `LeanUI.Json` Snapshot Decoder
+-- =============================================================================
+
+private def pad2 (n : Nat) : String :=
+  if n < 10 then s!"0{n}" else toString n
+
+/-- Civil Howard Hinnant UTC/local-approx `HH:MM` or `DD/MM` label from Unix epoch milliseconds. -/
+def formatTimestampLabel (tsMs : Nat) (nowMs : Nat := 0) : String :=
+  if tsMs == 0 then ""
+  else
+    let totalSec := tsMs / 1000
+    let daySec := totalSec % 86400
+    let hh := daySec / 3600
+    let mm := (daySec % 3600) / 60
+    if nowMs > tsMs && nowMs - tsMs >= 86400 * 1000 * 2 then
+      let z : Int := Int.ofNat (totalSec / 86400) + 719468
+      let era : Int := (if z >= 0 then z else z - 146096) / 146097
+      let doe : Nat := (z - era * 146097).toNat
+      let yoe : Nat := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+      let doy : Nat := doe - (365 * yoe + yoe / 4 - yoe / 100)
+      let mp : Nat := (5 * doy + 2) / 153
+      let d : Nat := doy - (153 * mp + 2) / 5 + 1
+      let m : Nat := if mp < 10 then mp + 3 else mp - 9
+      s!"{pad2 d}/{pad2 m}"
+    else if nowMs > tsMs && nowMs - tsMs >= 86400 * 1000 then
+      "Yest"
+    else
+      s!"{pad2 hh}:{pad2 mm}"
+
+private def jStr (j : Json) (k : String) (d : String := "") : String :=
+  (j.getObjValAs? String k).toOption.getD d
+
+private def jNat (j : Json) (k : String) (d : Nat := 0) : Nat :=
+  (j.getObjValAs? Nat k).toOption.getD d
+
+private def jBool (j : Json) (k : String) (d : Bool := false) : Bool :=
+  (j.getObjValAs? Bool k).toOption.getD d
+
+private def jArr (j : Json) (k : String) : Array Json :=
+  (j.getObjValAs? (Array Json) k).toOption.getD #[]
+
+private def parseReactionChip (j : Json) : Option ReactionChip :=
+  let emoji := jStr j "emoji"
+  if emoji.isEmpty then none
+  else some {
+    emoji := emoji
+    count := max 1 (jNat j "count" 1)
+    mine := jBool j "mine" false
+  }
+
+private def parseBridgeInfo (j : Json) : BridgeInfo :=
+  let ch := Channel.fromCode (jStr j "id" (jStr j "channel" "WA"))
+  let conn := jBool j "connected" false
+  let st := jStr j "status" (if conn then "connected" else "standby")
+  let det := jStr j "detail" (jStr j "label" ch.label)
+  { channel := ch, connected := conn, status := st, detail := det }
+
+private def parseContactSummary (nowMs : Nat) (j : Json) : Option ContactSummary :=
+  let cid := jNat j "id" 0
+  if cid == 0 then none
+  else
+    let chArr := (jArr j "channels").toList.map fun cj =>
+      Channel.fromCode ((cj.getStr?).toOption.getD "WA")
+    let lastCh := Channel.fromCode (jStr j "last_channel" "WA")
+    let channels := if chArr.isEmpty then [lastCh] else chArr
+    let ids := jArr j "identities"
+    let phone := Id.run do
+      for idObj in ids do
+        let p := jStr idObj "phone_or_handle"
+        if !p.isEmpty then return p
+      return ""
+    let tsMs := jNat j "last_timestamp_ms" 0
+    some {
+      id := cid
+      displayName := jStr j "display_name" s!"Contact #{cid}"
+      channels := channels
+      phoneOrHandle := phone
+      isPinned := jBool j "is_pinned" false
+      isArchived := jBool j "is_archived" false
+      isAlert := jBool j "is_alert" false
+      unreadLocal := jNat j "unread_local" 0
+      hasUnackedRemote := jBool j "has_unacked_remote" false
+      queuedCount := jNat j "queued_count" 0
+      lastTimeLabel := formatTimestampLabel tsMs nowMs
+      lastTimestampMs := tsMs
+      lastChannel := lastCh
+      lastSender := jStr j "last_sender" ""
+      lastBody := jStr j "last_body" ""
+      lastOutgoing := jBool j "last_outgoing" false
+    }
+
+private def parseChatMessage (nowMs : Nat) (j : Json) : Option ChatMessage :=
+  let mid := jNat j "id" 0
+  if mid == 0 then none
+  else
+    let tsMs := jNat j "timestamp_ms" 0
+    let chips := (jArr j "reactions").toList.filterMap parseReactionChip
+    some {
+      id := mid
+      contactId := jNat j "contact_id" 0
+      channel := Channel.fromCode (jStr j "channel" "WA")
+      sender := jStr j "sender" ""
+      body := jStr j "body" ""
+      timeLabel := formatTimestampLabel tsMs nowMs
+      timestampMs := tsMs
+      isOutgoing := jBool j "is_outgoing" false
+      isReadLocally := jBool j "is_read_locally" true
+      isReadReceiptSent := jBool j "is_read_receipt_sent" true
+      delivery := DeliveryState.fromString (jStr j "delivery_status" "sent")
+      replyToSender := jStr j "reply_to_sender" ""
+      replyToText := jStr j "reply_to_text" ""
+      edited := jNat j "edited_at_ms" 0 > 0
+      reactions := chips
+    }
+
+/-- Apply a JSON response line from `relay-locald` onto `RelayState`, preserving UI focus,
+    composer text, theme, and multi-selection where valid. -/
+def applySnapshotJson (st : RelayState) (raw : String) (nowMs : Nat := 0) : RelayState × Bool :=
+  if raw.trimAscii.isEmpty then (st, false)
+  else
+    match Json.parse raw with
+    | .error _ => (st, false)
+    | .ok j =>
+      if !(jBool j "ok" false) && (j.getObjVal? "contacts").isOk == false then
+        let errTxt := jStr j "error" "daemon RPC failed"
+        ({ st with syncing := false, statusBanner := errTxt }, false)
+      else
+        let contacts := (jArr j "contacts").toList.filterMap (parseContactSummary nowMs)
+        let activeCid := jNat j "active_contact_id" st.activeContactId
+        let msgs := (jArr j "messages").toList.filterMap (parseChatMessage nowMs)
+        let bridgesJson := jArr j "bridges"
+        let bridges :=
+          if bridgesJson.isEmpty then st.bridges
+          else bridgesJson.toList.map parseBridgeInfo
+        let smsConnected :=
+          (bridges.find? (·.channel == .sms)).map (·.connected) |>.getD st.mobileSmsConnected
+        let pendingSms := jNat j "pending_sms_count" 0
+        let activeChanged := activeCid != st.activeContactId
+        let nextChan :=
+          match contacts.find? (·.id == activeCid) with
+          | some c =>
+            if !activeChanged && c.channels.contains st.composerChannel then st.composerChannel
+            else c.lastChannel
+          | none => st.composerChannel
+        let nextSel :=
+          if st.selection.selected.length > 1 then st.selection
+          else if activeCid > 0 then st.selection.plainClick (toString activeCid)
+          else st.selection
+        ({ st with
+           contacts := contacts
+           activeContactId := activeCid
+           messages := msgs
+           bridges := bridges
+           mobileSmsConnected := smsConnected
+           pendingSmsCount := pendingSms
+           composerChannel := nextChan
+           selection := nextSel
+           syncing := false
+           statusBanner := jStr j "last_error" "" }, true)
+
+-- =============================================================================
+-- 2. JSON-RPC Request Builders & `relay-locald` Auto-Launcher
+-- =============================================================================
+
+private def jNum (n : Nat) : Json := .num { mantissa := Int.ofNat n }
+
+def mkRpcPing : Json := Json.mkObj [("op", .str "ping")]
+
+def mkRpcSnapshot (activeCid : Nat := 0) : Json :=
+  Json.mkObj [("op", .str "snapshot"), ("active_contact_id", jNum activeCid)]
+
+def mkRpcSync (activeCid : Nat := 0) (lookback24h : Bool := false) : Json :=
+  Json.mkObj [
+    ("op", .str "sync"),
+    ("active_contact_id", jNum activeCid),
+    ("lookback_24h", .bool lookback24h)
+  ]
+
+def mkRpcSelectContact (cid : Nat) : Json :=
+  Json.mkObj [
+    ("op", .str "select_contact"),
+    ("contact_id", jNum cid),
+    ("mark_read_locally", .bool true)
+  ]
+
+def mkRpcMarkReadLocally (cids : List Nat) : Json :=
+  Json.mkObj [
+    ("op", .str "mark_read_locally"),
+    ("contact_ids", .arr (cids.map jNum).toArray)
+  ]
+
+def mkRpcSendReadReceipt (cid : Nat) : Json :=
+  Json.mkObj [("op", .str "send_read_receipt"), ("contact_id", jNum cid)]
+
+def mkRpcSetPinned (cids : List Nat) (pinned : Bool) : Json :=
+  Json.mkObj [
+    ("op", .str "set_pinned"),
+    ("contact_ids", .arr (cids.map jNum).toArray),
+    ("pinned", .bool pinned)
+  ]
+
+def mkRpcSetArchived (cids : List Nat) (archived : Bool) : Json :=
+  Json.mkObj [
+    ("op", .str "set_archived"),
+    ("contact_ids", .arr (cids.map jNum).toArray),
+    ("archived", .bool archived)
+  ]
+
+def mkRpcMergeContacts (primaryId secondaryId : Nat) : Json :=
+  Json.mkObj [
+    ("op", .str "merge_contacts"),
+    ("primary_id", jNum primaryId),
+    ("secondary_id", jNum secondaryId)
+  ]
+
+def mkRpcSendMessage (cid : Nat) (ch : Channel) (text : String)
+    (replySender : String := "") (replyText : String := "") (toTarget : String := "") : Json :=
+  Json.mkObj [
+    ("op", .str "send"),
+    ("contact_id", jNum cid),
+    ("channel", .str ch.code),
+    ("to_target", .str toTarget),
+    ("text", .str text),
+    ("reply_to_sender", .str replySender),
+    ("reply_to_text", .str replyText)
+  ]
+
+def mkRpcReact (msgId : Nat) (emoji : String) (remove : Bool := false) : Json :=
+  Json.mkObj [
+    ("op", .str "react"),
+    ("message_id", jNum msgId),
+    ("emoji", .str emoji),
+    ("remove", .bool remove)
+  ]
+
+def callLocald (sockPath : String) (req : Json) (timeoutMs : UInt32 := 8000) : IO String := do
+  let line := Json.compress req ++ "\n"
+  localdRequestRaw sockPath line timeoutMs
+
+/-- Ensure `relay-locald` is listening on `sockPath`; auto-spawn if needed. -/
+def ensureLocaldRunning (sockPath : String) : IO Bool := do
+  let ping0 ← callLocald sockPath mkRpcPing 600
+  if (ping0.splitOn "relay-locald").length > 1 then
+    return true
+  let daemonBin ← do
+    if let some b ← IO.getEnv "RELAY_LOCALD_BIN" then
+      if !b.trimAscii.isEmpty then pure b.trimAscii.toString
+      else pure "relay-locald"
+    else
+      let appPath ← IO.appPath
+      let sibling := match appPath.parent with
+        | some dir => dir / "relay-locald"
+        | none => System.FilePath.mk "relay-locald"
+      if ← sibling.pathExists then pure sibling.toString else pure "relay-locald"
+  try
+    let _ ← IO.Process.spawn {
+      cmd := daemonBin
+      args := #["--socket", sockPath]
+      stdin := .null
+      stdout := .null
+      stderr := .null
+    }
+    for _ in [:25] do
+      IO.sleep 120
+      let p ← callLocald sockPath mkRpcPing 500
+      if (p.splitOn "relay-locald").length > 1 then
+        return true
+  catch _ =>
+    pure ()
+  return false
+
+-- =============================================================================
+-- 3. Interactive Window Wrapper State & Pure Event Reducer
+-- =============================================================================
+
+structure WindowApp where
+  ui : RelayState
+  mods : UInt32 := 0
+  eventNowMs : Nat := 0
+  lastDivClickMs : Nat := 0
+  lastSyncPollMs : Nat := 0
+  pendingRpcs : List Json := []
+  deriving Repr, Inhabited
+
+private def enqueueRpc (w : WindowApp) (req : Json) : WindowApp :=
+  { w with pendingRpcs := w.pendingRpcs ++ [req] }
+
+private def selectedContactNats (st : RelayState) : List Nat :=
+  let parsed := st.selection.selected.filterMap String.toNat?
+  if parsed.isEmpty && st.activeContactId > 0 then [st.activeContactId] else parsed
+
+private def applyPaletteChoice (w : WindowApp) (it : PaletteItem) : WindowApp :=
+  let st := { w.ui with kitPalette := w.ui.kitPalette.close }
+  if it.id == "cmd:sync" then
+    enqueueRpc { w with ui := { st with syncing := true } } (mkRpcSync st.activeContactId true)
+  else if it.id == "cmd:vu" then
+    let st' := reduce st (.sendReadReceipt st.activeContactId)
+    enqueueRpc { w with ui := st' } (mkRpcSendReadReceipt st.activeContactId)
+  else if it.id == "cmd:bridges" then
+    { w with ui := reduce st .toggleBridgeSheet }
+  else if it.id == "cmd:theme" then
+    { w with ui := reduce st .toggleTheme }
+  else if it.id == "ch:sms" then
+    { w with ui := reduce st (.selectChannelFilter (.only .sms)) }
+  else if it.id.startsWith "contact:" then
+    match ((it.id.drop 8).toString.toNat?) with
+    | some cid =>
+      let st' := reduce (reduce st (.selectFilter .all)) (.selectContact cid)
+      enqueueRpc { w with ui := st' } (mkRpcSelectContact cid)
+    | none => { w with ui := st }
+  else
+    { w with ui := st }
+
+private def applyContextMenuChoice (w : WindowApp) (it : MenuItem) : WindowApp :=
+  let st := { w.ui with kitContextMenu := none }
+  let cid := st.activeContactId
+  if it.id == "ctx:vu" then
+    enqueueRpc { w with ui := reduce st (.sendReadReceipt cid) } (mkRpcSendReadReceipt cid)
+  else if it.id == "ctx:stealth" then
+    enqueueRpc { w with ui := reduce st (.selectContact cid) } (mkRpcMarkReadLocally (selectedContactNats st))
+  else if it.id == "chan:wa" then
+    { w with ui := reduce st (.setComposerChannel .whatsapp) }
+  else if it.id == "chan:sg" then
+    { w with ui := reduce st (.setComposerChannel .signal) }
+  else if it.id == "chan:tg" then
+    { w with ui := reduce st (.setComposerChannel .telegram) }
+  else if it.id == "chan:sms" then
+    { w with ui := reduce st (.setComposerChannel .sms) }
+  else if it.id == "react:heart" || it.id == "react:up" || it.id == "react:fire" then
+    let emoji := if it.id == "react:heart" then "❤️" else if it.id == "react:up" then "👍" else "🔥"
+    match (st.messages.filter (·.contactId == cid)).getLast? with
+    | some m => enqueueRpc { w with ui := st } (mkRpcReact m.id emoji false)
+    | none => { w with ui := st }
+  else if it.id == "ctx:pin" then
+    let curPinned := (activeContact? st).map (·.isPinned) |>.getD false
+    enqueueRpc { w with ui := reduce st (.togglePin cid) } (mkRpcSetPinned [cid] (!curPinned))
+  else if it.id == "ctx:merge" then
+    match selectedContactNats st with
+    | p :: s :: _ => enqueueRpc { w with ui := st } (mkRpcMergeContacts p s)
+    | _ => { w with ui := st }
+  else if it.id == "ctx:sync" then
+    enqueueRpc { w with ui := { st with syncing := true } } (mkRpcSync cid true)
+  else if it.id == "ctx:archive" then
+    enqueueRpc { w with ui := reduce st (.toggleArchive cid) } (mkRpcSetArchived (selectedContactNats st) true)
+  else
+    { w with ui := st }
+
+private def triggerComposerSend (w : WindowApp) : WindowApp :=
+  let st := w.ui
+  let body := st.composerText.trimAscii.toString
+  if body.isEmpty || st.activeContactId == 0 then w
+  else
+    let repS := st.replyDraft.map (·.sender) |>.getD ""
+    let repT := st.replyDraft.map (·.snippet) |>.getD ""
+    let st' := reduce st (.submitComposer "Now")
+    enqueueRpc { w with ui := st' }
+      (mkRpcSendMessage st.activeContactId st.composerChannel body repS repT)
+
+private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
+  let st := w.ui
+  let shift := (w.mods &&& 1) != 0
+  let cmd := (w.mods &&& 2) != 0 || (w.mods &&& 8) != 0
+  if hid == topbarToggleHitId then
+    { w with ui := reduce st .toggleSidebar }
+  else if hid == Ui.widSidebarFilterAll then
+    { w with ui := reduce st (.selectFilter .all) }
+  else if hid == Ui.widSidebarFilterUnread then
+    { w with ui := reduce st (.selectFilter .unread) }
+  else if hid == Ui.widSidebarFilterFavs then
+    { w with ui := reduce st (.selectFilter .favorites) }
+  else if hid == Ui.widSidebarFilterAlerts then
+    { w with ui := reduce st (.selectFilter .alerts) }
+  else if hid == Ui.widSidebarFilterArchived then
+    { w with ui := reduce st (.selectFilter .archived) }
+  else if hid == Ui.widSidebarChanAny then
+    { w with ui := reduce st (.selectChannelFilter .any) }
+  else if hid == Ui.widSidebarChanWa then
+    { w with ui := reduce st (.selectChannelFilter (.only .whatsapp)) }
+  else if hid == Ui.widSidebarChanSg then
+    { w with ui := reduce st (.selectChannelFilter (.only .signal)) }
+  else if hid == Ui.widSidebarChanTg then
+    { w with ui := reduce st (.selectChannelFilter (.only .telegram)) }
+  else if hid == Ui.widSidebarChanSms then
+    { w with ui := reduce st (.selectChannelFilter (.only .sms)) }
+  else if hid == Ui.widSidebarBridges then
+    { w with ui := reduce st .toggleBridgeSheet }
+  else if hid == Ui.widSidebarSyncNow || hid == Ui.widSyncNow || hid == topbarNewHitId then
+    enqueueRpc { w with ui := { st with syncing := true } } (mkRpcSync st.activeContactId true)
+  else if hid == Ui.widOpenPalette || hid == topbarSearchHitId then
+    { w with ui := reduce st .openPalette }
+  else if hid == Ui.widSendVu then
+    enqueueRpc { w with ui := reduce st (.sendReadReceipt st.activeContactId) }
+      (mkRpcSendReadReceipt st.activeContactId)
+  else if hid == Ui.widTogglePin then
+    let curPinned := (activeContact? st).map (·.isPinned) |>.getD false
+    enqueueRpc { w with ui := reduce st (.togglePin st.activeContactId) }
+      (mkRpcSetPinned [st.activeContactId] (!curPinned))
+  else if hid == Ui.widThemeToggle then
+    { w with ui := reduce st .toggleTheme }
+  else if hid == Ui.widBatchRead then
+    let cids := selectedContactNats st
+    let st' := cids.foldl (fun acc cid => reduce acc (.selectContact cid)) st
+    enqueueRpc { w with ui := st' } (mkRpcMarkReadLocally cids)
+  else if hid == Ui.widBatchPin then
+    let cids := selectedContactNats st
+    enqueueRpc w (mkRpcSetPinned cids true)
+  else if hid == Ui.widBatchMerge then
+    match selectedContactNats st with
+    | p :: s :: _ => enqueueRpc w (mkRpcMergeContacts p s)
+    | _ => w
+  else if hid == Ui.widBatchArchive then
+    let cids := selectedContactNats st
+    enqueueRpc w (mkRpcSetArchived cids true)
+  else if hid == Ui.widCycleChannel then
+    { w with ui := reduce st .cycleComposerChannel }
+  else if hid == Ui.widSetChanWa then
+    { w with ui := reduce st (.setComposerChannel .whatsapp) }
+  else if hid == Ui.widSetChanSg then
+    { w with ui := reduce st (.setComposerChannel .signal) }
+  else if hid == Ui.widSetChanTg then
+    { w with ui := reduce st (.setComposerChannel .telegram) }
+  else if hid == Ui.widSetChanSms then
+    { w with ui := reduce st (.setComposerChannel .sms) }
+  else if hid == Ui.widComposerInput then
+    { w with ui := { st with composerFocused := true } }
+  else if hid == Ui.widSendBtn then
+    triggerComposerSend w
+  else if hid == Ui.widCancelReply then
+    { w with ui := reduce st .cancelReply }
+  else if hid >= Ui.widMsgHeartBase then
+    let mid := hid - Ui.widMsgHeartBase
+    enqueueRpc w (mkRpcReact mid "❤️" false)
+  else if hid >= Ui.widMsgReplyBase then
+    let mid := hid - Ui.widMsgReplyBase
+    match st.messages.find? (·.id == mid) with
+    | some m => { w with ui := reduce st (.startReply m.id m.sender m.body) }
+    | none => w
+  else if hid > Ui.widRosterBase && hid < Ui.widMsgReplyBase then
+    let cid := hid - Ui.widRosterBase
+    let st' := reduce st (.selectRosterRow (toString cid) shift cmd)
+    if shift || cmd then { w with ui := st' }
+    else enqueueRpc { w with ui := st' } (mkRpcSelectContact cid)
+  else
+    w
+
+private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
+    (w : WindowApp) (ev : Event) : WindowApp × Damage :=
+  let sc := max 1 rt.wayland.scale120
+  let logW : Int := Int.ofNat (max 320 ((rt.vulkan.width * 120) / sc))
+  let logH : Int := Int.ofNat (max 240 ((rt.vulkan.height * 120) / sc))
+  let full := some rt.viewportDeviceRect
+  let theme := resolveTheme .operational (if w.ui.isDark then .dark else .light) (frosted := true)
+  match ev with
+  | .time ms =>
+    ({ w with eventNowMs := ms.toNat }, none)
+  | .modifiers m =>
+    ({ w with mods := m }, none)
+  | .pointerLeave =>
+    if w.ui.hoveredHitId.isSome then
+      ({ w with ui := { w.ui with hoveredHitId := none } }, full)
+    else (w, none)
+  | .pointerMove px py =>
+    let lx : Int := (px * 120) / (sc : Int)
+    let ly : Int := (py * 120) / (sc : Int)
+    if let some cm := w.ui.kitContextMenu then
+      let cm' := LeanUI.Kit.ContextMenu.onPointerMove cm logW logH lx ly
+      ({ w with ui := { w.ui with kitContextMenu := some cm' } }, full)
+    else
+      let (lay', dragged) := w.ui.shellLayout.onDividerDrag lx
+      let hitSubX := px * (subPerPx * 120 / (sc : Int))
+      let hitSubY := py * (subPerPx * 120 / (sc : Int))
+      let hovered := (rt.hitRegions.find? (fun (_, r) => r.contains hitSubX hitSubY)).map (·.1)
+      let changed := dragged || hovered != w.ui.hoveredHitId
+      ({ w with ui := { w.ui with shellLayout := lay', hoveredHitId := hovered } },
+       if changed then full else none)
+  | .pointerButton px py btn down =>
+    let lx : Int := (px * 120) / (sc : Int)
+    let ly : Int := (py * 120) / (sc : Int)
+    if let some cm := w.ui.kitContextMenu then
+      if down then
+        let (nextCm, chosen?) := LeanUI.Kit.ContextMenu.onPointerClick cm logW logH lx ly
+        let w1 := { w with ui := { w.ui with kitContextMenu := nextCm } }
+        match chosen? with
+        | some it => (applyContextMenuChoice w1 it, full)
+        | none => (w1, full)
+      else (w, none)
+    else if btn == 0x111 && down then -- Right-click opens adaptive ContextMenu
+      let hitSubX := px * (subPerPx * 120 / (sc : Int))
+      let hitSubY := py * (subPerPx * 120 / (sc : Int))
+      let hovered := (rt.hitRegions.find? (fun (_, r) => r.contains hitSubX hitSubY)).map (·.1)
+      let st1 :=
+        match hovered with
+        | some hid =>
+          if hid > Ui.widRosterBase && hid < Ui.widMsgReplyBase then
+            let cid := hid - Ui.widRosterBase
+            let cidStr := toString cid
+            if w.ui.selection.isSelected cidStr then w.ui
+            else reduce w.ui (.selectContact cid)
+          else w.ui
+        | none => w.ui
+      let cm := { (Ui.buildThreadContextMenu st1 lx ly) with subOpen := none }
+      ({ w with ui := { st1 with kitContextMenu := some cm } }, full)
+    else if btn == 0x110 then
+      let (lay', usedDiv) := w.ui.shellLayout.onDividerButton lx down w.eventNowMs
+      if usedDiv then
+        ({ w with ui := { w.ui with shellLayout := lay' } }, full)
+      else if down && w.ui.kitPalette.isOpen then
+        let hitSubX := px * (subPerPx * 120 / (sc : Int))
+        let hitSubY := py * (subPerPx * 120 / (sc : Int))
+        let hitsAt := rt.hitRegions.filter (fun (_, r) => r.contains hitSubX hitSubY)
+        let inCard := hitsAt.any (fun (id, _) => id == paletteCardHitId || id >= paletteRowHitBase)
+        if !inCard then
+          ({ w with ui := { w.ui with kitPalette := w.ui.kitPalette.close } }, full)
+        else (w, none)
+      else
+        ({ w with ui := { w.ui with shellLayout := lay' } }, none)
+    else (w, none)
+  | .activate hid =>
+    if w.ui.kitPalette.isOpen && hid >= paletteRowHitBase then
+      let idx := hid - paletteRowHitBase
+      let catalog := Ui.buildPaletteCatalog w.ui theme
+      let filtered := w.ui.kitPalette.filterItems catalog
+      match filtered[idx]? with
+      | some it => (applyPaletteChoice w it, full)
+      | none => (w, none)
+    else
+      (stepHitActivate w hid, full)
+  | .key sym mods kst =>
+    let w := { w with mods := mods }
+    if kst == .released then (w, none)
+    else if let some cm := w.ui.kitContextMenu then
+      let (nextCm, chosen?) := LeanUI.Kit.ContextMenu.onKey cm sym
+      let w1 := { w with ui := { w.ui with kitContextMenu := nextCm } }
+      match chosen? with
+      | some it => (applyContextMenuChoice w1 it, full)
+      | none => (w1, full)
+    else
+      let catalog := Ui.buildPaletteCatalog w.ui theme
+      let filtered := w.ui.kitPalette.filterItems catalog
+      let (pal', chosen?, consumed) := w.ui.kitPalette.onKey filtered sym mods (kst == .repeated)
+      if consumed then
+        let w1 := { w with ui := { w.ui with kitPalette := pal' } }
+        match chosen? with
+        | some it => (applyPaletteChoice w1 it, full)
+        | none => (w1, full)
+      else
+        let primary := ((mods &&& 2) != 0 || (mods &&& 8) != 0) && (mods &&& 4) == 0
+        let shift := (mods &&& 1) != 0
+        let lower := if 0x41 ≤ sym && sym ≤ 0x5a then sym + 0x20 else sym
+        if primary && lower == 0x62 then -- Cmd+B toggle sidebar
+          ({ w with ui := reduce w.ui .toggleSidebar }, full)
+        else if primary && lower == 0x72 then -- Cmd+R sync now
+          (enqueueRpc { w with ui := { w.ui with syncing := true } } (mkRpcSync w.ui.activeContactId true), full)
+        else if primary && lower == 0x75 then -- Cmd+U send VU read receipt
+          (enqueueRpc { w with ui := reduce w.ui (.sendReadReceipt w.ui.activeContactId) }
+             (mkRpcSendReadReceipt w.ui.activeContactId), full)
+        else if primary && lower == 0x74 then -- Cmd+T toggle Dark/Light
+          ({ w with ui := reduce w.ui .toggleTheme }, full)
+        else if (mods &&& 2) != 0 && sym == 0xff09 then -- Ctrl+Tab cycle channel
+          ({ w with ui := reduce w.ui .cycleComposerChannel }, full)
+        else if sym == 0xff1b then -- Escape
+          ({ w with ui := reduce w.ui .escape }, full)
+        else if sym == 0xff0d || sym == 0xff8d then -- Return
+          if shift then
+            ({ w with ui := reduce w.ui (.appendComposerText "\n") }, full)
+          else
+            (triggerComposerSend w, full)
+        else if sym == 0xff08 then -- Backspace
+          ({ w with ui := reduce w.ui .backspaceComposer }, full)
+        else
+          (w, none)
+  | .composerReturn shift =>
+    if w.ui.kitPalette.isOpen then (w, none)
+    else if shift then ({ w with ui := reduce w.ui (.appendComposerText "\n") }, full)
+    else (triggerComposerSend w, full)
+  | .text utf8 =>
+    if w.ui.kitPalette.isOpen then
+      ({ w with ui := { w.ui with kitPalette := w.ui.kitPalette.insertText utf8 } }, full)
+    else if w.ui.composerFocused then
+      ({ w with ui := reduce w.ui (.appendComposerText utf8) }, full)
+    else (w, none)
+  | .preedit utf8 _ _ =>
+    if w.ui.kitPalette.isOpen then
+      ({ w with ui := { w.ui with kitPalette := w.ui.kitPalette.setPreedit utf8 } }, full)
+    else if w.ui.composerFocused then
+      ({ w with ui := reduce w.ui (.setPreedit utf8) }, full)
+    else (w, none)
+  | .imeBatch delBefore _ commit pre _ _ =>
+    if w.ui.kitPalette.isOpen then
+      let pal1 := if commit.isEmpty then w.ui.kitPalette else w.ui.kitPalette.insertText commit
+      ({ w with ui := { w.ui with kitPalette := pal1.setPreedit pre } }, full)
+    else
+      let st0 := (List.range delBefore).foldl (fun acc _ => reduce acc .backspaceComposer) w.ui
+      let st1 := if commit.isEmpty then st0 else reduce st0 (.appendComposerText commit)
+      let st2 := reduce st1 (.setPreedit pre)
+      ({ w with ui := st2 }, full)
+  | _ => (w, none)
+
+-- =============================================================================
+-- 4. Headless Self-Test, Golden Suite (8 Dark/Light PNGs), & Live Verifier
+-- =============================================================================
+
+/-- Render any `RelayState` deterministically to a PNG via `renderShellGoldenToPng`. -/
+def renderStatePng (fonts : KitFontBank) (st : RelayState) (outPath : System.FilePath)
+    (wPx : Nat := 1280) (hPx : Nat := 800) : IO Unit := do
+  let spec := Ui.buildAppShellSpec st wPx hPx
+  renderShellGoldenToPng fonts wPx hPx 120 spec outPath
+
+/-- Render the complete 8-image Dark & Light golden suite covering connected multi-channel
+    inbox, offline Razr SMS standby outbox, Shift-click multi-selection + cascading ContextMenu,
+    and `560px` CommandPalette. -/
+def renderGoldenSuite (outDir : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll outDir
+  let fonts ← KitFontBank.openDefault
+  try
+    for (isDark, suffix) in [(true, "dark"), (false, "light")] do
+      -- 1. Connected 4-channel inbox (TG + SMS + WA merged, Sent on Razr + VU ✓)
+      let stConnected := demoRelayState isDark (mobileConnected := true)
+      renderStatePng fonts stConnected (outDir / s!"relay_inbox_connected_{suffix}.png")
+
+      -- 2. Razr Standby mode with queued outgoing SMS (`Queued · Razr` + `Queue SMS` CTA)
+      let stQueued := { (demoRelayState isDark (mobileConnected := false)) with
+        composerText := "Code portail hangar Nord: 4821#" }
+      renderStatePng fonts stQueued (outDir / s!"relay_sms_queued_{suffix}.png")
+
+      -- 3. Shift-click multi-selection (`2 sel` + `LIER` merge bar) + cascading `Compose via Channel ▸` ContextMenu
+      let base3 := demoRelayState isDark (mobileConnected := true)
+      let stSel := reduce (reduce base3 (.selectRosterRow "1" false false)) (.selectRosterRow "2" true false)
+      let cm : ContextMenuState := {
+        (Ui.buildThreadContextMenu stSel 460 180) with
+        hovered := some 2
+        subOpen := some 2
+        subHovered := some 3
+        inSub := true
+      }
+      renderStatePng fonts { stSel with kitContextMenu := some cm }
+        (outDir / s!"relay_context_menu_{suffix}.png")
+
+      -- 4. `560px` `Cmd+K` CommandPalette filtering across merged channels
+      let base4 := demoRelayState isDark (mobileConnected := true)
+      let palOpen := (base4.kitPalette.openFresh).insertText "SMS"
+      renderStatePng fonts { base4 with kitPalette := palOpen }
+        (outDir / s!"relay_palette_{suffix}.png")
+  finally
+    fonts.close
+  IO.println s!"Rendered 8 Relay Desktop Dark & Light goldens to {outDir}"
+
+/-- Deterministic headless `--self-test` run during `nix build` `checkPhase`. -/
+def runSelfTest : IO Unit := do
+  -- 1. Operational Dark & Light `ui-style` token parity
+  let dark := resolveTheme .operational .dark (frosted := true)
+  let light := resolveTheme .operational .light (frosted := true)
+  unless dark.palette.canvas == 0x141414FF && dark.palette.sidebar == 0x121313C7 &&
+         light.palette.canvas == 0xFFFFFFFF && light.palette.sidebar == 0xF6F6F4DB do
+    throw <| IO.userError "relay-shell self-test: operational theme token mismatch"
+
+  -- 2. Stealth reading & offline-to-online SMS queue invariants
+  let st0 := demoRelayState true (mobileConnected := false)
+  let st1 := reduce st0 (.selectContact 2) -- Benjamin Flores had unreadLocal := 2, hasUnackedRemote := true
+  let ben? := st1.contacts.find? (·.id == 2)
+  unless (ben?.map (·.unreadLocal) == some 0) && (ben?.map (·.hasUnackedRemote) == some true) do
+    throw <| IO.userError "relay-shell self-test: stealth read leaked or failed to clear local unread"
+
+  let st2 := reduce (reduce { st1 with activeContactId := 1, composerChannel := .sms }
+    (.setComposerText "Ping Razr")) (.submitComposer "10:01")
+  unless st2.pendingSmsCount == st1.pendingSmsCount + 1 do
+    throw <| IO.userError "relay-shell self-test: offline SMS did not increment pendingSmsCount"
+
+  let st3 := reduce st2 .onMobileReconnected
+  unless st3.mobileSmsConnected && st3.pendingSmsCount == 0 &&
+         st3.messages.all (fun m => m.delivery != .queued) do
+    throw <| IO.userError "relay-shell self-test: mobile reconnect did not drain queued SMS"
+
+  -- 3. `LeanUI.Json` snapshot decoder round-trip
+  let sampleSnap :=
+    "{\"ok\":true,\"active_contact_id\":7,\"pending_sms_count\":1," ++
+    "\"bridges\":[{\"id\":\"WA\",\"connected\":true,\"status\":\"connected\",\"detail\":\"WA ok\"}," ++
+    "{\"id\":\"SMS\",\"connected\":false,\"status\":\"standby\",\"detail\":\"Razr standby\"}]," ++
+    "\"contacts\":[{\"id\":7,\"display_name\":\"Claire\",\"channels\":[\"TG\",\"SMS\"]," ++
+    "\"is_pinned\":true,\"unread_local\":1,\"has_unacked_remote\":true,\"queued_count\":1," ++
+    "\"last_timestamp_ms\":1765242000000,\"last_channel\":\"SMS\",\"last_body\":\"Queued SMS\"}]," ++
+    "\"messages\":[{\"id\":42,\"contact_id\":7,\"channel\":\"SMS\",\"sender\":\"Thomas\"," ++
+    "\"body\":\"Queued SMS\",\"timestamp_ms\":1765242000000,\"is_outgoing\":true," ++
+    "\"delivery_status\":\"queued\",\"reactions\":[{\"emoji\":\"❤️\",\"count\":1,\"mine\":true}]}]}"
+  let (parsed, ok) := applySnapshotJson st0 sampleSnap 1765242100000
+  unless ok && parsed.activeContactId == 7 && parsed.contacts.length == 1 &&
+         parsed.messages.length == 1 && parsed.pendingSmsCount == 1 && !parsed.mobileSmsConnected do
+    throw <| IO.userError "relay-shell self-test: JSON snapshot parser mismatch"
+
+  -- 4. Full HarfBuzz triad shaping + scene assembly across Dark & Light modes
+  let fonts ← KitFontBank.openDefault
+  try
+    for isDark in [true, false] do
+      let spec := Ui.buildAppShellSpec (demoRelayState isDark true) 1280 800
+      let atlas0 : Text.GlyphAtlasCache := { pageWidth := 1024, pageHeight := 1024, pad := 1 }
+      let (_, _, scene, hits, _) ← composeAppShellScene (toTreeShaper fonts) atlas0 1280 800 120 spec
+      unless scene.size > 80 && hits.length >= 16 do
+        throw <| IO.userError s!"relay-shell self-test: scene under-populated (dark={isDark}, prims={scene.size}, hits={hits.length})"
+  finally
+    fonts.close
+  IO.println "relay-shell self-test: ok (operational tokens + stealth read + SMS reconnect outbox + JSON + Dark/Light scene)"
+
+/-- Connect to a live `relay-locald` socket, run `sync`, decode real synced threads, and render
+    offscreen Dark & Light PNG snapshots without opening any desktop window. -/
+def runLiveVerify (sockPath : String) (outDark outLight : System.FilePath) : IO UInt32 := do
+  let up ← ensureLocaldRunning sockPath
+  unless up do
+    IO.eprintln s!"relay-shell --live-verify: relay-locald unreachable at {sockPath}"
+    return 1
+  let raw ← callLocald sockPath (mkRpcSync 0 false) 18000
+  let (stDark, ok) := applySnapshotJson { isDark := true } raw 0
+  unless ok && !stDark.contacts.isEmpty do
+    IO.eprintln s!"relay-shell --live-verify: sync returned 0 contacts (raw={String.ofList (raw.toList.take 200)})"
+    return 1
+  let fonts ← KitFontBank.openDefault
+  try
+    renderStatePng fonts stDark outDark
+    renderStatePng fonts { stDark with isDark := false } outLight
+  finally
+    fonts.close
+  IO.println s!"relay-shell live-verify: ok (contacts={stDark.contacts.length}, active={stDark.activeContactId}, messages={stDark.messages.length}, mobileSmsConnected={stDark.mobileSmsConnected}, pendingSms={stDark.pendingSmsCount})"
+  return 0
+
+/-- Send a message through `relay-locald` over `AF_UNIX` from the compiled Lean binary (headless CLI mode). -/
+def runHeadlessSend (sockPath : String) (cid : Nat) (chCode toTarget text : String) : IO UInt32 := do
+  let up ← ensureLocaldRunning sockPath
+  unless up do
+    IO.eprintln s!"relay-shell --rpc-send: relay-locald unreachable at {sockPath}"
+    return 1
+  let ch := Channel.fromCode chCode
+  let raw ← callLocald sockPath (mkRpcSendMessage cid ch text "" "" toTarget) 15000
+  let (st, ok) := applySnapshotJson {} raw 0
+  unless ok do
+    IO.eprintln s!"relay-shell --rpc-send failed: {raw}"
+    return 1
+  let lastDeliv := st.messages.getLast?.map (fun m => m.delivery.badgeLabel) |>.getD "unknown"
+  IO.println s!"relay-shell rpc-send: ok (active={st.activeContactId}, messages={st.messages.length}, lastDelivery={lastDeliv}, pendingSms={st.pendingSmsCount}, mobileSmsConnected={st.mobileSmsConnected})"
+  return 0
+
+-- =============================================================================
+-- 5. Interactive Wayland + Vulkan 1.3 Window Loop (`Runtime.runWindow`)
+-- =============================================================================
+
+def runInteractive : IO Unit := do
+  let sockPath ← resolveRelaySocketPath
+  let isDark0 ← detectInitialIsDark
+  let up ← ensureLocaldRunning sockPath
+  let mut initUi : RelayState :=
+    if up then { isDark := isDark0 }
+    else demoRelayState isDark0 (mobileConnected := false)
+  if up then
+    let snap0 ← callLocald sockPath (mkRpcSync 0 false) 12000
+    let (loaded, ok) := applySnapshotJson initUi snap0 0
+    if ok then initUi := loaded
+
+  let now0 ← IO.monoMsNow
+  let initApp : WindowApp := { ui := initUi, lastSyncPollMs := now0 }
+  let fonts ← KitFontBank.openDefault
+  try
+    let rcfg : Runtime.RuntimeConfig := { width := 1280, height := 800, title := "Relay" }
+    let rt0 ← Runtime.openWindowRuntime rcfg "relay" initApp
+    let shaper := toTreeShaper fonts
+    let pollFrame (rt : Runtime.RuntimeState WindowApp) : IO (WindowApp × Damage) := do
+      let mut w := rt.app
+      let mut dirty := false
+      if !w.pendingRpcs.isEmpty then
+        let queue := w.pendingRpcs
+        w := { w with pendingRpcs := [] }
+        for req in queue do
+          let resp ← callLocald sockPath req 12000
+          let (ui', ok) := applySnapshotJson w.ui resp 0
+          if ok || ui'.statusBanner != w.ui.statusBanner then
+            w := { w with ui := ui' }
+            dirty := true
+      let nowMs ← IO.monoMsNow
+      if up && nowMs - w.lastSyncPollMs >= 3000 then
+        let resp ← callLocald sockPath (mkRpcSnapshot w.ui.activeContactId) 2500
+        let (ui', ok) := applySnapshotJson w.ui resp 0
+        w := { w with lastSyncPollMs := nowMs }
+        if ok && (ui'.contacts.length != w.ui.contacts.length ||
+                  ui'.messages.length != w.ui.messages.length ||
+                  ui'.mobileSmsConnected != w.ui.mobileSmsConnected ||
+                  ui'.pendingSmsCount != w.ui.pendingSmsCount) then
+          w := { w with ui := ui' }
+          dirty := true
+      if w.ui.syncing then
+        w := { w with ui := { w.ui with spinnerPhase := (w.ui.spinnerPhase + 1) % 12 } }
+        dirty := true
+      return (w, if dirty then some rt.viewportDeviceRect else none)
+
+    let viewFrame (rt : Runtime.RuntimeState WindowApp) :
+        IO (Runtime.FrameView × List Runtime.ScrollRegion) := do
+      let sc := max 1 rt.wayland.scale120
+      let devW := rt.vulkan.width
+      let devH := rt.vulkan.height
+      let logW := max 320 ((devW * 120) / sc)
+      let logH := max 240 ((devH * 120) / sc)
+      let spec := Ui.buildAppShellSpec rt.app.ui logW logH
+      let fv ← composeAppShellScene shaper rt.atlas devW devH sc spec
+      return (fv, [])
+
+    let rtFinal ← Runtime.runWindow rt0 stepWindowEvent viewFrame (pollFrame := pollFrame)
+    Runtime.shutdownRuntime rtFinal
+  finally
+    fonts.close
+
+end RelayDesktop
+
+def main (args : List String) : IO UInt32 := do
+  match args with
+  | ["--self-test"] =>
+    RelayDesktop.runSelfTest
+    return 0
+  | ["--headless-golden", outPath] =>
+    let fonts ← LeanUI.Kit.Shaper.KitFontBank.openDefault
+    try
+      RelayDesktop.renderStatePng fonts (RelayDesktop.demoRelayState true true) (System.FilePath.mk outPath)
+    finally
+      fonts.close
+    return 0
+  | ["--headless-golden", outPath, "--light"] =>
+    let fonts ← LeanUI.Kit.Shaper.KitFontBank.openDefault
+    try
+      RelayDesktop.renderStatePng fonts (RelayDesktop.demoRelayState false true) (System.FilePath.mk outPath)
+    finally
+      fonts.close
+    return 0
+  | ["--headless-golden", outPath, "--dark"] =>
+    let fonts ← LeanUI.Kit.Shaper.KitFontBank.openDefault
+    try
+      RelayDesktop.renderStatePng fonts (RelayDesktop.demoRelayState true true) (System.FilePath.mk outPath)
+    finally
+      fonts.close
+    return 0
+  | ["--headless-golden-suite", outDir] =>
+    RelayDesktop.renderGoldenSuite (System.FilePath.mk outDir)
+    return 0
+  | ["--live-verify", sockPath, outDark, outLight] =>
+    RelayDesktop.runLiveVerify sockPath (System.FilePath.mk outDark) (System.FilePath.mk outLight)
+  | ["--rpc-send", sockPath, cidStr, chCode, toTarget, text] =>
+    RelayDesktop.runHeadlessSend sockPath (cidStr.toNat?.getD 0) chCode toTarget text
+  | _ =>
+    RelayDesktop.runInteractive
+    return 0

@@ -1876,4 +1876,87 @@ object RelayStore {
             notify = false,
         )
     }
+
+    /**
+     * Exports messages since [sinceMs] (e.g. incoming & mobile-sent SMS) as gateway-compatible JSON
+     * objects so Relay Desktop receives every message whenever the phone is connected or reconnects.
+     */
+    fun exportMessagesForSync(
+        context: Context,
+        sinceMs: Long,
+        channelFilter: String = "",
+        limit: Int = 300,
+    ): List<org.json.JSONObject> {
+        val database = db(context)
+        val cap = limit.coerceIn(1, 500)
+        val cleanChannel = channelFilter.trim().uppercase()
+        val args = if (cleanChannel.isNotEmpty()) {
+            arrayOf(sinceMs.toString(), cleanChannel)
+        } else {
+            arrayOf(sinceMs.toString())
+        }
+        val chClause = if (cleanChannel.isNotEmpty()) "AND m.channel = ?" else ""
+        val out = ArrayList<org.json.JSONObject>()
+        database.rawQuery(
+            """
+            SELECT m.id, m.channel, m.conversation_key, m.sender, m.body, m.timestamp,
+                   m.is_outgoing, m.reply_to_sender, m.reply_to_text,
+                   c.display_name, c.is_pinned, c.is_archived,
+                   COALESCE((SELECT i.phone_or_handle FROM identities i
+                             WHERE i.contact_id = m.contact_id AND i.channel = m.channel
+                             ORDER BY LENGTH(i.phone_or_handle) DESC LIMIT 1), '') AS phone_handle,
+                   COALESCE((SELECT i.external_key FROM identities i
+                             WHERE i.contact_id = m.contact_id AND i.channel = m.channel
+                             ORDER BY LENGTH(i.external_key) DESC LIMIT 1), '') AS ext_key
+            FROM messages m
+            JOIN contacts c ON c.id = m.contact_id
+            WHERE m.timestamp > ? $chClause
+            ORDER BY m.timestamp ASC, m.id ASC
+            LIMIT $cap
+            """.trimIndent(),
+            args,
+        ).use { cur ->
+            while (cur.moveToNext()) {
+                val body = cur.getString(4).orEmpty().trim()
+                if (body.isEmpty()) continue
+                val ch = cur.getString(1).orEmpty().ifBlank { "SMS" }
+                val convKey = cur.getString(2).orEmpty()
+                val sender = cur.getString(3).orEmpty()
+                val tsMs = cur.getLong(5)
+                val fromMe = cur.getInt(6) != 0
+                val replySender = if (cur.isNull(7)) "" else cur.getString(7).orEmpty()
+                val replyText = if (cur.isNull(8)) "" else cur.getString(8).orEmpty()
+                val dispName = cur.getString(9).orEmpty()
+                val isPinned = cur.getInt(10) != 0
+                val isArchived = cur.getInt(11) != 0
+                val phoneHandle = cur.getString(12).orEmpty()
+                val extKey = cur.getString(13).orEmpty()
+                val digits = normalizePhoneDigits(phoneHandle).ifBlank { normalizePhoneDigits(convKey) }
+                val chatJid = extKey.ifBlank { digits.ifBlank { convKey } }
+                val dirTag = if (fromMe) "out" else "in"
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest("$ch|$dirTag|$chatJid|${tsMs / 1000L}|$body".toByteArray(Charsets.UTF_8))
+                    .take(10)
+                    .joinToString("") { "%02x".format(it) }
+                out.add(
+                    org.json.JSONObject()
+                        .put("msg_id", "${ch.lowercase()}:$dirTag:${tsMs / 1000L}:$digest")
+                        .put("channel", ch)
+                        .put("chat_jid", chatJid)
+                        .put("chat_phone", digits)
+                        .put("chat_name", dispName)
+                        .put("sender", if (fromMe) OUTGOING_SENDER else sender.ifBlank { dispName })
+                        .put("text", body)
+                        .put("ts_unix", tsMs / 1000L)
+                        .put("ts_ms", tsMs)
+                        .put("from_me", fromMe)
+                        .put("reply_to_sender", replySender)
+                        .put("reply_to_text", replyText)
+                        .put("is_pinned", isPinned)
+                        .put("is_archived", isArchived),
+                )
+            }
+        }
+        return out
+    }
 }
