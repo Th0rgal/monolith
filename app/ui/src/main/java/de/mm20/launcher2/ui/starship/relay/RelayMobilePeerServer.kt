@@ -44,12 +44,19 @@ object RelayMobilePeerServer {
 
     @Volatile private var appContext: Context? = null
     @Volatile private var loopbackSocket: ServerSocket? = null
-    @Volatile private var meshSocket: ServerSocket? = null
-    @Volatile private var meshBindAddress: String = ""
+    private val meshSockets = LinkedHashMap<String, ServerSocket>()
     @Volatile private var started = false
 
-    fun currentMeshUrl(): String =
-        if (meshBindAddress.isNotBlank()) "http://$meshBindAddress:$PORT" else ""
+    fun currentMeshUrl(): String {
+        synchronized(this) {
+            val hosts = meshSockets.keys.toList()
+            val preferred = hosts.firstOrNull { it.startsWith("10.88.50.") }
+                ?: hosts.firstOrNull { it.startsWith("10.88.") }
+                ?: hosts.firstOrNull { it.startsWith("192.168.") }
+                ?: hosts.firstOrNull()
+            return if (!preferred.isNullOrBlank()) "http://$preferred:$PORT" else ""
+        }
+    }
 
     fun ensureStarted(context: Context) {
         val ctx = context.applicationContext
@@ -72,46 +79,59 @@ object RelayMobilePeerServer {
 
     fun refreshMeshListener() {
         synchronized(this) {
-            val addr = discoverWireGuardIpv4()
-            if (addr == null) {
-                closeMeshListenerLocked()
-                return
+            val discovered = discoverPrivatePeerAddresses()
+            val wantedHosts = discovered.mapNotNull { it.hostAddress?.takeIf(String::isNotBlank) }.toSet()
+
+            // Close sockets whose interface disappeared
+            val stale = meshSockets.keys.filter { it !in wantedHosts }
+            for (h in stale) {
+                runCatching { meshSockets.remove(h)?.close() }
             }
-            val host = addr.hostAddress.orEmpty()
-            if (host == meshBindAddress && meshSocket?.isClosed == false) return
-            closeMeshListenerLocked()
-            try {
-                val ss = ServerSocket(PORT, 16, addr)
-                meshSocket = ss
-                meshBindAddress = host
-                pool.execute { acceptLoop(ss) }
-            } catch (t: Throwable) {
-                Log.d(TAG, "mesh bind ($host:$PORT) skipped: ${t.message}")
+
+            // Bind newly active WireGuard / LAN / USB-tether IPv4 interfaces (excluding cellular)
+            for (addr in discovered) {
+                val host = addr.hostAddress.orEmpty()
+                if (host.isBlank() || host == "127.0.0.1") continue
+                val existing = meshSockets[host]
+                if (existing != null && !existing.isClosed) continue
+                runCatching { existing?.close() }
+                try {
+                    val ss = ServerSocket(PORT, 16, addr)
+                    meshSockets[host] = ss
+                    pool.execute { acceptLoop(ss) }
+                } catch (t: Throwable) {
+                    Log.d(TAG, "peer bind ($host:$PORT) skipped: ${t.message}")
+                }
             }
         }
     }
 
-    private fun closeMeshListenerLocked() {
-        runCatching { meshSocket?.close() }
-        meshSocket = null
-        meshBindAddress = ""
-    }
-
-    private fun discoverWireGuardIpv4(): InetAddress? {
+    private fun discoverPrivatePeerAddresses(): List<InetAddress> {
         return try {
+            val out = ArrayList<InetAddress>()
             val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-            val wgIfaces = ifaces.filter { ni ->
+            for (ni in ifaces) {
                 val n = ni.name.lowercase()
-                ni.isUp && !ni.isLoopback && (n.contains("mesh") || n.startsWith("wg") || n.startsWith("tun"))
-            }
-            for (ni in wgIfaces) {
+                if (!ni.isUp || ni.isLoopback) continue
+                // Never bind cellular WAN interfaces (rmnet*, ccmni*, pdp*)
+                if (n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("pdp")) continue
+                val isMeshOrLan = n.contains("mesh") ||
+                    n.startsWith("wg") ||
+                    n.startsWith("tun") ||
+                    n.startsWith("wlan") ||
+                    n.startsWith("rndis") ||
+                    n.startsWith("ncm") ||
+                    n.startsWith("usb")
+                if (!isMeshOrLan) continue
                 for (ia in ni.inetAddresses.toList()) {
-                    if (ia is Inet4Address && !ia.isLoopbackAddress) return ia
+                    if (ia is Inet4Address && !ia.isLoopbackAddress && ia.isSiteLocalAddress) {
+                        out.add(ia)
+                    }
                 }
             }
-            null
+            out
         } catch (_: Throwable) {
-            null
+            emptyList()
         }
     }
 

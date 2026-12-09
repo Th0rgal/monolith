@@ -11,6 +11,7 @@
 , binutils
 , python3
 , curl
+, android-tools
 , wayland
 , libxkbcommon
 , freetype
@@ -90,7 +91,7 @@ let
       cp -R relay_daemon "$out/lib/relay-locald/"
       makeWrapper "${python3}/bin/python3" "$out/bin/relay-locald" \
         --set PYTHONPATH "$out/lib/relay-locald" \
-        --prefix PATH : "${lib.makeBinPath [ curl ]}" \
+        --prefix PATH : "${lib.makeBinPath [ curl android-tools ]}" \
         --add-flags "-m relay_daemon.server"
       runHook postInstall
     '';

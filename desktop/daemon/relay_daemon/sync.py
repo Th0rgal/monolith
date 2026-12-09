@@ -211,6 +211,40 @@ class RelaySyncEngine:
             return self._explicit_token
         return resolve_gateway_token()
 
+    @staticmethod
+    def _ensure_adb_usb_forward() -> bool:
+        """If an Android device is plugged in over USB, ensure `adb forward tcp:8766 tcp:8766` is active."""
+        if os.environ.get("RELAY_DISABLE_ADB_FORWARD", "").strip() == "1":
+            return False
+        adb_bin = shutil.which("adb")
+        if not adb_bin:
+            return False
+        try:
+            devs = subprocess.run(
+                [adb_bin, "devices"],
+                text=True,
+                capture_output=True,
+                timeout=1.5,
+            )
+            if devs.returncode != 0:
+                return False
+            has_device = any(
+                "\tdevice" in ln
+                for ln in (devs.stdout or "").splitlines()[1:]
+                if ln.strip()
+            )
+            if not has_device:
+                return False
+            fwd = subprocess.run(
+                [adb_bin, "forward", "tcp:8766", "tcp:8766"],
+                text=True,
+                capture_output=True,
+                timeout=1.5,
+            )
+            return fwd.returncode == 0
+        except Exception:
+            return False
+
     def _probe_mobile_peer(self, token: str, extra_url: str = "") -> Optional[dict[str, Any]]:
         candidates: list[str] = []
         if self.mobile_peer_active_url:
@@ -220,7 +254,11 @@ class RelaySyncEngine:
         for u in self.peer_urls:
             if u not in candidates:
                 candidates.append(u)
+        tried_adb_forward = False
         for base in candidates:
+            if "127.0.0.1:8766" in base and not tried_adb_forward:
+                tried_adb_forward = True
+                self._ensure_adb_usb_forward()
             code, data, _ = self._http(
                 f"{base}/relay/peer/status",
                 token=token,
