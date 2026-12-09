@@ -305,9 +305,11 @@ abstract class SharedLauncherActivity(
                                         reverse = reverseSearchResults,
                                         openKeyboard = searchBarAutofocus,
                                     )
+                                    // Swipe-up drawer: always focus the search bar and open the
+                                    // IME, even if "Open keyboard" is off for the other gestures.
                                     val swipeUpSpotlightComponent = SearchComponent(
                                         reverse = reverseSearchResults,
-                                        openKeyboard = false,
+                                        openKeyboard = true,
                                     )
 
                                     fun getScaffoldGesture(

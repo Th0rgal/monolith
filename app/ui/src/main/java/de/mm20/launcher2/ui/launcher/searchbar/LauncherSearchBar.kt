@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
@@ -53,6 +54,7 @@ fun LauncherSearchBar(
 ) {
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     val searchVM: SearchVM = viewModel()
     val hiddenItemsButtonEnabled by searchVM.hiddenResultsButton.collectAsState(false)
@@ -61,8 +63,14 @@ fun LauncherSearchBar(
     val sheetManager = LocalBottomSheetManager.current
 
     LaunchedEffect(focused) {
-        if (focused) focusRequester.requestFocus()
-        else focusManager.clearFocus()
+        if (focused) {
+            focusRequester.requestFocus()
+            // requestFocus() alone does not reliably bring up the IME when the focus is
+            // requested programmatically while the drawer is still animating in.
+            keyboardController?.show()
+        } else {
+            focusManager.clearFocus()
+        }
     }
 
     val value by searchVM.searchQuery
