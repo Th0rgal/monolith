@@ -348,6 +348,9 @@ structure WindowApp where
   lastDivClickMs : Nat := 0
   lastSyncPollMs : Nat := 0
   pendingRpcs : List Json := []
+  /-- Last logical pointer position, used to anchor the `•••` thread menu. -/
+  pointerX : Int := 0
+  pointerY : Int := 0
   deriving Repr, Inhabited
 
 private def enqueueRpc (w : WindowApp) (req : Json) : WindowApp :=
@@ -408,6 +411,8 @@ private def applyContextMenuChoice (w : WindowApp) (it : MenuItem) : WindowApp :
     | _ => { w with ui := st }
   else if it.id == "ctx:sync" then
     enqueueRpc { w with ui := { st with syncing := true } } (mkRpcSync cid true)
+  else if it.id == "ctx:theme" then
+    { w with ui := reduce st .toggleTheme }
   else if it.id == "ctx:archive" then
     enqueueRpc { w with ui := reduce st (.toggleArchive cid) } (mkRpcSetArchived (selectedContactNats st) true)
   else
@@ -443,14 +448,18 @@ private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
   else if hid == Ui.widSidebarChanAny then
     { w with ui := reduce st (.selectChannelFilter .any) }
   else if hid == Ui.widSidebarChanWa then
-    { w with ui := reduce st (.selectChannelFilter (.only .whatsapp)) }
+    { w with ui := reduce st (.selectChannelFilter
+        (if st.channelFilter == .only .whatsapp then .any else .only .whatsapp)) }
   else if hid == Ui.widSidebarChanSg then
-    { w with ui := reduce st (.selectChannelFilter (.only .signal)) }
+    { w with ui := reduce st (.selectChannelFilter
+        (if st.channelFilter == .only .signal then .any else .only .signal)) }
   else if hid == Ui.widSidebarChanTg then
-    { w with ui := reduce st (.selectChannelFilter (.only .telegram)) }
+    { w with ui := reduce st (.selectChannelFilter
+        (if st.channelFilter == .only .telegram then .any else .only .telegram)) }
   else if hid == Ui.widSidebarChanSms then
-    { w with ui := reduce st (.selectChannelFilter (.only .sms)) }
-  else if hid == Ui.widSidebarBridges then
+    { w with ui := reduce st (.selectChannelFilter
+        (if st.channelFilter == .only .sms then .any else .only .sms)) }
+  else if hid == Ui.widSidebarBridges || hid == Ui.widSidebarFooter then
     { w with ui := reduce st .toggleBridgeSheet }
   else if hid == Ui.widSidebarSyncNow || hid == Ui.widSyncNow || hid == topbarNewHitId then
     enqueueRpc { w with ui := { st with syncing := true } } (mkRpcSync st.activeContactId true)
@@ -465,6 +474,9 @@ private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
       (mkRpcSetPinned [st.activeContactId] (!curPinned))
   else if hid == Ui.widThemeToggle then
     { w with ui := reduce st .toggleTheme }
+  else if hid == Ui.widThreadMenu then
+    let cm := { (Ui.buildThreadContextMenu st w.pointerX w.pointerY) with subOpen := none }
+    { w with ui := { st with kitContextMenu := some cm } }
   else if hid == Ui.widBatchRead then
     let cids := selectedContactNats st
     let st' := cids.foldl (fun acc cid => reduce acc (.selectContact cid)) st
@@ -503,7 +515,10 @@ private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
     match st.messages.find? (·.id == mid) with
     | some m => { w with ui := reduce st (.startReply m.id m.sender m.body) }
     | none => w
-  else if hid > Ui.widRosterBase && hid < Ui.widMsgReplyBase then
+  else if hid >= Ui.widMsgRowBase then
+    -- Hover-only bubble row: no click action, it exists so Reply / Heart can appear on hover.
+    w
+  else if hid > Ui.widRosterBase then
     let cid := hid - Ui.widRosterBase
     let st' := reduce st (.selectRosterRow (toString cid) shift cmd)
     if shift || cmd then { w with ui := st' }
@@ -530,6 +545,7 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
   | .pointerMove px py =>
     let lx : Int := (px * 120) / (sc : Int)
     let ly : Int := (py * 120) / (sc : Int)
+    let w := { w with pointerX := lx, pointerY := ly }
     if let some cm := w.ui.kitContextMenu then
       let cm' := LeanUI.Kit.ContextMenu.onPointerMove cm logW logH lx ly
       ({ w with ui := { w.ui with kitContextMenu := some cm' } }, full)
@@ -537,13 +553,15 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       let (lay', dragged) := w.ui.shellLayout.onDividerDrag lx
       let hitSubX := px * (subPerPx * 120 / (sc : Int))
       let hitSubY := py * (subPerPx * 120 / (sc : Int))
-      let hovered := (rt.hitRegions.find? (fun (_, r) => r.contains hitSubX hitSubY)).map (·.1)
+      -- Innermost region wins (nested Reply / Heart buttons must beat their bubble row).
+      let hovered := LeanUI.hitTest rt.hitRegions hitSubX hitSubY
       let changed := dragged || hovered != w.ui.hoveredHitId
       ({ w with ui := { w.ui with shellLayout := lay', hoveredHitId := hovered } },
        if changed then full else none)
   | .pointerButton px py btn down =>
     let lx : Int := (px * 120) / (sc : Int)
     let ly : Int := (py * 120) / (sc : Int)
+    let w := { w with pointerX := lx, pointerY := ly }
     if let some cm := w.ui.kitContextMenu then
       if down then
         let (nextCm, chosen?) := LeanUI.Kit.ContextMenu.onPointerClick cm logW logH lx ly
@@ -555,11 +573,11 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
     else if btn == 0x111 && down then -- Right-click opens adaptive ContextMenu
       let hitSubX := px * (subPerPx * 120 / (sc : Int))
       let hitSubY := py * (subPerPx * 120 / (sc : Int))
-      let hovered := (rt.hitRegions.find? (fun (_, r) => r.contains hitSubX hitSubY)).map (·.1)
+      let hovered := LeanUI.hitTest rt.hitRegions hitSubX hitSubY
       let st1 :=
         match hovered with
         | some hid =>
-          if hid > Ui.widRosterBase && hid < Ui.widMsgReplyBase then
+          if hid > Ui.widRosterBase && hid < Ui.widMsgRowBase then
             let cid := hid - Ui.widRosterBase
             let cidStr := toString cid
             if w.ui.selection.isSelected cidStr then w.ui
@@ -683,12 +701,15 @@ def renderGoldenSuite (outDir : System.FilePath) : IO Unit := do
   try
     for (isDark, suffix) in [(true, "dark"), (false, "light")] do
       -- 1. Connected 4-channel inbox (TG + SMS + WA merged, Sent on Razr + VU ✓)
-      let stConnected := demoRelayState isDark (mobileConnected := true)
+      --    Hovering bubble `102` proves the progressive Reply / Heart actions.
+      let stConnected := { (demoRelayState isDark (mobileConnected := true)) with
+        hoveredHitId := some (Ui.widMsgRowBase + 102) }
       renderStatePng fonts stConnected (outDir / s!"relay_inbox_connected_{suffix}.png")
 
       -- 2. Razr Standby mode with queued outgoing SMS (`Queued · Razr` + `Queue SMS` CTA)
       let stQueued := { (demoRelayState isDark (mobileConnected := false)) with
-        composerText := "Code portail hangar Nord: 4821#" }
+        composerText := "Code portail hangar Nord: 4821#"
+        hoveredHitId := some (Ui.widMsgRowBase + 104) }
       renderStatePng fonts stQueued (outDir / s!"relay_sms_queued_{suffix}.png")
 
       -- 3. Shift-click multi-selection (`2 sel` + `LIER` merge bar) + cascading `Compose via Channel ▸` ContextMenu
