@@ -101,6 +101,7 @@ class MonolithLiveWallpaperService : WallpaperService() {
         }
 
         fun forceReloadWallpaper() {
+            lastDrawnKey = null
             ensureWallpaperLoaded(applicationContext.resources.configuration, force = true)
             renderFrame()
         }
@@ -140,6 +141,7 @@ class MonolithLiveWallpaperService : WallpaperService() {
         override fun onVisibilityChanged(visible: Boolean) {
             isEngineVisible = visible
             if (visible) {
+                simulatedFold = readSimulatedFold()
                 ensureWallpaperLoaded(resources.configuration)
                 hingeSensor?.let { s ->
                     sensorManager?.registerListener(this, s, SensorManager.SENSOR_DELAY_GAME)
@@ -203,20 +205,26 @@ class MonolithLiveWallpaperService : WallpaperService() {
             } else {
                 CoverWallpaperPrefs.loadMain(applicationContext, dark)
             }
-            val baseScale = maxOf(w / bmp.width.toFloat(), h / bmp.height.toFloat())
-            val scale = baseScale * cfg.zoom
-            val scaledW = bmp.width * scale
-            val scaledH = bmp.height * scale
-            val maxPanX = (scaledW - w).coerceAtLeast(0f)
-            val maxPanY = (scaledH - h).coerceAtLeast(0f)
-            val dx = -((cfg.offsetX + 1f) * 0.5f) * maxPanX
-            val dy = -((cfg.offsetY + 1f) * 0.5f) * maxPanY
-            drawMatrix.reset()
-            drawMatrix.postScale(scale, scale)
-            drawMatrix.postTranslate(dx, dy)
-            if (cfg.rotationDeg != 0f) {
-                drawMatrix.postRotate(cfg.rotationDeg, w * 0.5f, h * 0.5f)
-            }
+            CoverWallpaperPrefs.framingMatrix(bmp.width, bmp.height, w, h, cfg, drawMatrix)
+        }
+
+        // Debug-only hinge override, read once per visibility change instead of forking a
+        // `getprop` process on every frame.
+        private var simulatedFold: Float? = null
+
+        // Signature of the last frame actually posted; lets us skip redundant full redraws
+        // (e.g. every time Home becomes visible again) when nothing changed.
+        private var lastDrawnKey: Any? = null
+
+        override fun onSurfaceRedrawNeeded(holder: SurfaceHolder) {
+            super.onSurfaceRedrawNeeded(holder)
+            lastDrawnKey = null
+            renderFrame()
+        }
+
+        override fun onSurfaceDestroyed(holder: SurfaceHolder) {
+            lastDrawnKey = null
+            super.onSurfaceDestroyed(holder)
         }
 
         private fun readSimulatedFold(): Float? {
@@ -234,18 +242,27 @@ class MonolithLiveWallpaperService : WallpaperService() {
         private fun renderFrame() {
             if (!isEngineVisible || surfaceW <= 0 || surfaceH <= 0) return
             val bmp = bitmap ?: return
+            val isCoverSurface = surfaceH < 1600
+            val key = listOf(
+                System.identityHashCode(bmp), surfaceW, surfaceH,
+                if (isCoverSurface) 0f else (simulatedFold ?: foldProgress),
+                if (isCoverSurface) CoverWallpaperPrefs.load(applicationContext, loadedDark ?: true)
+                else CoverWallpaperPrefs.loadMain(applicationContext, loadedDark ?: true),
+            )
+            if (key == lastDrawnKey) return
             val holder = surfaceHolder
             val canvas: Canvas = try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) holder.lockHardwareCanvas() else holder.lockCanvas()
             } catch (_: Throwable) {
                 return
             } ?: return
+            lastDrawnKey = key
 
             try {
                 val w = surfaceW.toFloat()
                 val h = surfaceH.toFloat()
                 val isCover = h < 1600f
-                val p = if (isCover) 0f else (readSimulatedFold() ?: foldProgress)
+                val p = if (isCover) 0f else (simulatedFold ?: foldProgress)
                 val hingeY = h * 0.5f
 
                 // Pure OLED black backdrop so 3D trapezoid foreshortening reveals deep black edges

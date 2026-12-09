@@ -123,6 +123,100 @@ object CoverWallpaperPrefs {
             .apply()
     }
 
+    /**
+     * Single source of truth for wallpaper framing: cover-scale × zoom, pan by offset, rotate
+     * about the centre. Used by the live engine, the launcher's in-app copy (haze/blur source)
+     * and the pre-framed static system bitmap, so all three show the exact same crop.
+     */
+    fun framingMatrix(
+        bmpW: Int,
+        bmpH: Int,
+        w: Float,
+        h: Float,
+        cfg: CropConfig,
+        out: android.graphics.Matrix = android.graphics.Matrix(),
+    ): android.graphics.Matrix {
+        val scale = maxOf(w / bmpW.toFloat(), h / bmpH.toFloat()) * cfg.zoom
+        val maxPanX = (bmpW * scale - w).coerceAtLeast(0f)
+        val maxPanY = (bmpH * scale - h).coerceAtLeast(0f)
+        out.reset()
+        out.postScale(scale, scale)
+        out.postTranslate(-((cfg.offsetX + 1f) * 0.5f) * maxPanX, -((cfg.offsetY + 1f) * 0.5f) * maxPanY)
+        if (cfg.rotationDeg != 0f) out.postRotate(cfg.rotationDeg, w * 0.5f, h * 0.5f)
+        return out
+    }
+
+    private const val SYSTEM_WALLPAPER_ID = "main_system_wallpaper_id"
+
+    /** Portrait pixel size of the main (inner) display, falling back to the Razr 60 Ultra panel. */
+    @Suppress("DEPRECATION")
+    fun mainDisplaySize(context: Context): Pair<Int, Int> {
+        return try {
+            val dm = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+            val p = android.graphics.Point()
+            dm.getDisplay(android.view.Display.DEFAULT_DISPLAY).getRealSize(p)
+            val w = minOf(p.x, p.y)
+            val h = maxOf(p.x, p.y)
+            if (w > 0 && h >= 1600) w to h else MAIN_W to MAIN_H
+        } catch (_: Throwable) {
+            MAIN_W to MAIN_H
+        }
+    }
+
+    /**
+     * Static (non-live) mode: hand the system a bitmap that is already framed at exactly the
+     * main display size. With zero horizontal slack, the WindowManager wallpaper offset (which
+     * Recents / Quickstep drives independently of Monolith) can no longer pan it, so Recents
+     * shows the same crop as Home, and Home can let the system wallpaper show through instead
+     * of painting its own full-screen copy on top.
+     */
+    fun applyMainStatic(context: Context, isDark: Boolean): Boolean {
+        val src = sourceFile(isDark)
+        if (!src.exists()) return false
+        val bmp = BitmapFactory.decodeFile(src.absolutePath) ?: return false
+        val (w, h) = mainDisplaySize(context)
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        return try {
+            val canvas = android.graphics.Canvas(out)
+            canvas.drawColor(android.graphics.Color.BLACK)
+            val m = framingMatrix(bmp.width, bmp.height, w.toFloat(), h.toFloat(), loadMain(context, isDark))
+            canvas.drawBitmap(
+                bmp, m,
+                android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG),
+            )
+            val wm = WallpaperManager.getInstance(context)
+            val id = wm.setBitmap(out, null, true, WallpaperManager.FLAG_SYSTEM)
+            wm.setBitmap(out, null, true, WallpaperManager.FLAG_LOCK)
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putInt(SYSTEM_WALLPAPER_ID, id).apply()
+            true
+        } catch (t: Throwable) {
+            android.util.Log.w("MonolithWallpaper", "applyMainStatic failed: ${t.message}")
+            false
+        } finally {
+            bmp.recycle()
+            out.recycle()
+        }
+    }
+
+    fun isMonolithLiveActive(context: Context): Boolean = try {
+        WallpaperManager.getInstance(context).wallpaperInfo?.serviceName
+            ?.contains("MonolithLiveWallpaperService") == true
+    } catch (_: Throwable) {
+        false
+    }
+
+    /** True when the system wallpaper already shows the Monolith wallpaper (live, or our framed static). */
+    fun systemShowsMonolithWallpaper(context: Context): Boolean {
+        if (isMonolithLiveActive(context)) return true
+        return try {
+            val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(SYSTEM_WALLPAPER_ID, -1)
+            saved > 0 && WallpaperManager.getInstance(context).getWallpaperId(WallpaperManager.FLAG_SYSTEM) == saved
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun sourceFile(isDark: Boolean): File {
         val name = if (isDark) "omarchnix-dark.jpg" else "omarchnix-light.jpg"
         return File("/sdcard/Pictures/OmarchnixWallpapers/$name")
@@ -529,7 +623,14 @@ private fun CoverWallpaperConfigScreen(
                             } else {
                                 CoverWallpaperPrefs.saveMain(context, editingDark, cfg)
                                 MonolithLiveWallpaperService.requestReload()
-                                true
+                                val currentDark = (context.resources.configuration.uiMode and
+                                    android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                                    android.content.res.Configuration.UI_MODE_NIGHT_YES
+                                if (!CoverWallpaperPrefs.isMonolithLiveActive(context) && editingDark == currentDark) {
+                                    CoverWallpaperPrefs.applyMainStatic(context, editingDark)
+                                } else {
+                                    true
+                                }
                             }
                         }
                         applying = false

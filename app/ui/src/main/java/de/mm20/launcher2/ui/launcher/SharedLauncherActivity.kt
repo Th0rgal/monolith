@@ -42,6 +42,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -301,12 +304,12 @@ abstract class SharedLauncherActivity(
                                         backgroundColor = backgroundColor,
                                     )
                                 } else {
+                                    // Spotlight / search gestures always focus the search bar and
+                                    // open the IME so typing can start immediately.
                                     val searchComponent = SearchComponent(
                                         reverse = reverseSearchResults,
-                                        openKeyboard = searchBarAutofocus,
+                                        openKeyboard = true,
                                     )
-                                    // Swipe-up drawer: always focus the search bar and open the
-                                    // IME, even if "Open keyboard" is off for the other gestures.
                                     val swipeUpSpotlightComponent = SearchComponent(
                                         reverse = reverseSearchResults,
                                         openKeyboard = true,
@@ -503,15 +506,12 @@ abstract class SharedLauncherActivity(
                                     val wallpaperHazeState = rememberHazeState()
                                     val homeBlurProgress by de.mm20.launcher2.ui.starship.MonolithDesign.homeBlurProgress.collectAsState()
                                     val homeBlurRadius = (28f * homeBlurProgress.coerceIn(0f, 1f)).dp
-                                    val isLiveHingeActive = remember {
-                                        try {
-                                            android.app.WallpaperManager.getInstance(this@SharedLauncherActivity)
-                                                .wallpaperInfo?.serviceName?.contains("MonolithLiveWallpaperService") == true
-                                        } catch (_: Throwable) {
-                                            false
-                                        }
-                                    }
-                                    val composeWallAlpha = if (isLiveHingeActive) {
+                                    // When the system wallpaper already is the Monolith wallpaper (live engine
+                                    // or our pre-framed static bitmap), Home lets it show through and only
+                                    // records this copy as the Haze/blur source: no second full-screen
+                                    // wallpaper draw, and Recents shows the very same pixels.
+                                    val systemIsMonolith by systemShowsMonolithWallpaper
+                                    val composeWallAlpha = if (systemIsMonolith) {
                                         (homeBlurProgress * 1.4f).coerceIn(0f, 1f)
                                     } else {
                                         1f
@@ -535,14 +535,30 @@ abstract class SharedLauncherActivity(
                                                 de.mm20.launcher2.ui.starship.MonolithDesign.loadWallpaperBitmap(dark)
                                             }
                                             if (bmp != null) {
-                                                androidx.compose.foundation.Image(
-                                                    bitmap = bmp,
-                                                    contentDescription = null,
-                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                                val framing = remember(dark, wallpaperResumeTick.intValue) {
+                                                    de.mm20.launcher2.ui.starship.CoverWallpaperPrefs.loadMain(this@SharedLauncherActivity, dark)
+                                                }
+                                                val nativeBmp = remember(bmp) { bmp.asAndroidBitmap() }
+                                                val matrix = remember { android.graphics.Matrix() }
+                                                val paint = remember {
+                                                    android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                                                }
+                                                androidx.compose.foundation.Canvas(
                                                     modifier = Modifier
                                                         .fillMaxSize()
                                                         .then(if (homeBlurRadius > 0.5.dp) Modifier.blur(homeBlurRadius) else Modifier),
-                                                )
+                                                ) {
+                                                    // Same framing as the system wallpaper, so the frosted
+                                                    // glass samples exactly the pixels behind it.
+                                                    de.mm20.launcher2.ui.starship.CoverWallpaperPrefs.framingMatrix(
+                                                        nativeBmp.width, nativeBmp.height,
+                                                        size.width, size.height, framing, matrix,
+                                                    )
+                                                    drawIntoCanvas {
+                                                        it.nativeCanvas.drawColor(android.graphics.Color.BLACK)
+                                                        it.nativeCanvas.drawBitmap(nativeBmp, matrix, paint)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -638,6 +654,16 @@ abstract class SharedLauncherActivity(
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         isNewIntent = true
+    }
+
+    private val systemShowsMonolithWallpaper = mutableStateOf(false)
+    private val wallpaperResumeTick = androidx.compose.runtime.mutableIntStateOf(0)
+
+    override fun onResume() {
+        super.onResume()
+        wallpaperResumeTick.intValue++
+        systemShowsMonolithWallpaper.value =
+            de.mm20.launcher2.ui.starship.CoverWallpaperPrefs.systemShowsMonolithWallpaper(this)
     }
 
     override fun onPause() {
