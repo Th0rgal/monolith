@@ -34,8 +34,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -82,6 +85,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -407,8 +411,9 @@ private fun RelayInboxRoot(
             .fillMaxSize()
             .background(palette.bg)
             .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
+            // One inset pass: the IME inset already spans the navigation-bar area, so padding
+            // both left the composer floating a nav-bar height above the keyboard.
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
         if (selectedContact == null) {
             RelayConversationList(
@@ -1691,6 +1696,15 @@ private fun RelayThreadView(
                 return@LaunchedEffect
             }
         }
+        listState.scrollToItem(displayMessages.size)
+    }
+
+    // The root inset padding shrinks this column's viewport when the keyboard opens, and a
+    // top-anchored LazyColumn keeps its scroll anchor — which left the message being replied
+    // to below the fold. Follow the IME inset so the newest messages rise with the keyboard.
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(imeBottomPx) {
+        if (imeBottomPx <= 0 || displayMessages.isEmpty()) return@LaunchedEffect
         listState.scrollToItem(displayMessages.size)
     }
 

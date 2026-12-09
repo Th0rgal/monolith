@@ -100,6 +100,7 @@
             android:label="Relay"
             android:launchMode="singleTask"
             android:taskAffinity="de.mm20.launcher2.relay"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/LauncherTheme">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
