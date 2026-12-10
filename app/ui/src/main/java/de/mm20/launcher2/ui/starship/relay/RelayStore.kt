@@ -949,11 +949,56 @@ object RelayStore {
         notifyMessagesChanged()
     }
 
-    fun setContactPinned(context: Context, contactId: Long, pinned: Boolean) {
+    fun setContactPinned(context: Context, contactId: Long, pinned: Boolean, syncRemote: Boolean = true) {
         val database = db(context)
         val cv = ContentValues().apply { put("is_pinned", if (pinned) 1 else 0) }
         database.update("contacts", cv, "id=?", arrayOf(contactId.toString()))
         notifyMessagesChanged()
+        if (syncRemote) {
+            val contact = contacts.value.firstOrNull { it.id == contactId }
+            if (contact != null) {
+                val canonical = canonicalIdentitiesByChannel(contact.identities, contact.lastMessage)
+                val id = canonical.firstOrNull()
+                val ext = id?.externalKey?.ifBlank { id.conversationKey }.orEmpty().trim()
+                val ch = id?.channel?.code.orEmpty()
+                val favKey = if (ext.isNotEmpty() && ch.isNotEmpty()) "${ch.lowercase()}:${ext.lowercase()}" else "name:${contact.displayName.trim().lowercase()}"
+                val phoneDigits = canonical.firstNotNullOfOrNull { it.phoneOrHandle.filter(Char::isDigit).takeIf { d -> d.length >= 9 } }.orEmpty()
+                RelayTextSync.pushFavoriteAsync(
+                    context = context,
+                    favKey = favKey,
+                    pinned = pinned,
+                    channel = ch,
+                    displayName = contact.displayName,
+                    phoneDigits = phoneDigits,
+                )
+            }
+        }
+    }
+
+    fun applyRemoteFavorite(
+        context: Context,
+        favKey: String,
+        displayName: String,
+        phoneDigits: String,
+        pinned: Boolean,
+    ): Boolean {
+        val fk = favKey.trim().lowercase()
+        val dn = displayName.trim().lowercase()
+        val p9 = phoneDigits.filter(Char::isDigit).let { if (it.length >= 9) it.takeLast(9) else "" }
+        val match = contacts.value.firstOrNull { c ->
+            c.identities.any { id ->
+                val ch = id.channel.code.lowercase()
+                val ext = id.externalKey.trim().lowercase()
+                val conv = id.conversationKey.trim().lowercase()
+                fk.isNotEmpty() && (fk == "$ch:$ext" || fk == "$ch:$conv" || fk == ext || fk == conv)
+            } || (p9.isNotEmpty() && c.identities.any { id ->
+                val d = id.phoneOrHandle.filter(Char::isDigit)
+                d.length >= 9 && d.takeLast(9) == p9
+            }) || (dn.isNotEmpty() && c.displayName.trim().lowercase() == dn)
+        } ?: return false
+        if (match.isPinned == pinned) return false
+        setContactPinned(context, match.id, pinned, syncRemote = false)
+        return true
     }
 
     fun setContactArchived(context: Context, contactId: Long, archived: Boolean) {

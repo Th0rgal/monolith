@@ -8,17 +8,17 @@
         "nixpkgs-wpe": "nixpkgs-wpe"
       },
       "locked": {
-        "lastModified": 1796776247,
-        "narHash": "sha256-GaluAiO2DCtBji7TxUS9SYCRHNeW6HOutuKk74qQEvk=",
+        "lastModified": 1796906037,
+        "narHash": "sha256-p9U+a6bRT85EB7JNc4d8foeyWgYHi93vBNJe/99hC/8=",
         "owner": "Th0rgal",
         "repo": "lean-ui",
-        "rev": "a51a8b7bc635ab4f5a3a163dbc6cf30b7d50c7fa",
+        "rev": "968b8ee7057597b8c81ac91121801a3e99f241b7",
         "type": "github"
       },
       "original": {
         "owner": "Th0rgal",
         "repo": "lean-ui",
-        "rev": "a51a8b7bc635ab4f5a3a163dbc6cf30b7d50c7fa",
+        "rev": "968b8ee7057597b8c81ac91121801a3e99f241b7",
         "type": "github"
       }
     },

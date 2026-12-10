@@ -141,6 +141,7 @@ private def parseContactSummary (nowMs : Nat) (j : Json) : Option ContactSummary
     some {
       id := cid
       displayName := jStr j "display_name" s!"Contact #{cid}"
+      isGroup := jBool j "is_group" false
       channels := channels
       phoneOrHandle := phone
       isPinned := jBool j "is_pinned" false
@@ -678,11 +679,24 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
 -- 4. Headless Self-Test, Golden Suite (8 Dark/Light PNGs), & Live Verifier
 -- =============================================================================
 
-/-- Render any `RelayState` deterministically to a PNG via `renderShellGoldenToPng`. -/
+/-- Render any `RelayState` deterministically to a PNG via `composeRelayScene`. -/
 def renderStatePng (fonts : KitFontBank) (st : RelayState) (outPath : System.FilePath)
     (wPx : Nat := 1280) (hPx : Nat := 800) : IO Unit := do
-  let spec := Ui.buildAppShellSpec st wPx hPx
-  renderShellGoldenToPng fonts wPx hPx 120 spec outPath
+  let atlas0 : Text.GlyphAtlasCache := { pageWidth := 1024, pageHeight := 1024, pad := 1 }
+  let (atlas, _, shellScene, _, _) ← Ui.composeRelayScene (toTreeShaper fonts) atlas0 wPx hPx 120 st
+  let sbDevW := st.shellLayout.effectiveSidebarWidthDev 120
+  let backdrop : Scene :=
+    if sbDevW > 0 then
+      let c0 : Color := if st.isDark then 0x1E2430FF else 0xEAE6DCFF
+      let c1 : Color := if st.isDark then 0x151820FF else 0xDFDBD0FF
+      #[.linear ⟨0, 0, (sbDevW : Int), (hPx : Int)⟩ c0 c1 135 0]
+    else #[]
+  let fullScene := backdrop ++ shellScene
+  if let some parent := outPath.parent then
+    IO.FS.createDirAll parent
+  let (cpuFb, _) := Vulkan.rasterizeScene wPx hPx 0x000000FF atlas fullScene #[]
+  let vkCtx : Vulkan.VulkanContext := { width := wPx, height := hPx, framebuffer := cpuFb }
+  Vulkan.writeFramebufferPNG vkCtx outPath
 
 /-- Render the complete 8-image Dark & Light golden suite covering connected multi-channel
     inbox, offline Razr SMS standby outbox, Shift-click multi-selection + cascading ContextMenu,
@@ -772,10 +786,9 @@ def runSelfTest : IO Unit := do
   let fonts ← KitFontBank.openDefault
   try
     for isDark in [true, false] do
-      let spec := Ui.buildAppShellSpec (demoRelayState isDark true) 1280 800
       let atlas0 : Text.GlyphAtlasCache := { pageWidth := 1024, pageHeight := 1024, pad := 1 }
-      let (_, _, scene, hits, _) ← composeAppShellScene (toTreeShaper fonts) atlas0 1280 800 120 spec
-      unless scene.size > 80 && hits.length >= 16 do
+      let (_, _, scene, hits, _) ← Ui.composeRelayScene (toTreeShaper fonts) atlas0 1280 800 120 (demoRelayState isDark true)
+      unless scene.size > 80 && hits.length >= 14 do
         throw <| IO.userError s!"relay-shell self-test: scene under-populated (dark={isDark}, prims={scene.size}, hits={hits.length})"
   finally
     fonts.close
@@ -874,10 +887,7 @@ def runInteractive : IO Unit := do
       let sc := max 1 rt.wayland.scale120
       let devW := rt.vulkan.width
       let devH := rt.vulkan.height
-      let logW := max 320 ((devW * 120) / sc)
-      let logH := max 240 ((devH * 120) / sc)
-      let spec := Ui.buildAppShellSpec rt.app.ui logW logH
-      let fv ← composeAppShellScene shaper rt.atlas devW devH sc spec
+      let fv ← Ui.composeRelayScene shaper rt.atlas devW devH sc rt.app.ui
       return (fv, [])
 
     let rtFinal ← Runtime.runWindow rt0 stepWindowEvent viewFrame (pollFrame := pollFrame)

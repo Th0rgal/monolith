@@ -152,6 +152,7 @@ structure ChatMessage where
 structure ContactSummary where
   id : Nat
   displayName : String
+  isGroup : Bool := false
   channels : List Channel := [.whatsapp]
   phoneOrHandle : String := ""
   isPinned : Bool := false
@@ -188,7 +189,7 @@ structure ReplyDraft where
 /-- Complete pure state of Relay Desktop. -/
 structure RelayState where
   isDark : Bool := true
-  shellLayout : ShellLayoutState := {}
+  shellLayout : ShellLayoutState := { sidebarWidthPx := 304 }
   filter : InboxFilter := .all
   channelFilter : ChannelFilter := .any
   showBridgeSheet : Bool := false
@@ -525,6 +526,7 @@ def demoRelayState (isDark : Bool) (mobileConnected : Bool := true) : RelayState
       lastOutgoing := false },
     { id := 3
       displayName := "AeCP PPL 01/2026"
+      isGroup := true
       channels := [.whatsapp]
       unreadLocal := 1
       hasUnackedRemote := true
@@ -545,6 +547,7 @@ def demoRelayState (isDark : Bool) (mobileConnected : Bool := true) : RelayState
       lastOutgoing := false },
     { id := 5
       displayName := "Famille des 3 rivières"
+      isGroup := true
       channels := [.whatsapp, .sms]
       unreadLocal := 0
       hasUnackedRemote := false

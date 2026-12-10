@@ -387,6 +387,16 @@ class RelaySyncEngine:
 
                 if max_seen_ts > raw_since:
                     self.store.set_meta("gateway_since_unix", str(max_seen_ts))
+
+                # Sync shared Mobile <-> Desktop favorites
+                f_code, f_data, _ = self._http(
+                    f"{self.gateway_url}/api/relay/favorites",
+                    token=tok,
+                    method="GET",
+                    timeout_sec=5.0,
+                )
+                if f_code == 200 and isinstance(f_data, dict) and isinstance(f_data.get("favorites"), list):
+                    self.store.apply_remote_favorites(f_data["favorites"])
             else:
                 core_bridges = [b for b in self.bridges if b.get("channel") != "SMS"]
 
@@ -702,6 +712,26 @@ class RelaySyncEngine:
             "message_row_id": rec["message_row_id"],
             "client_msg_id": client_msg_id,
         }
+
+    def push_favorites(self, contact_ids: list[int], pinned: bool) -> None:
+        tok = self.token
+        if not tok or not contact_ids:
+            return
+        descs = self.store.favorite_descriptors(contact_ids)
+        for d in descs:
+            self._http(
+                f"{self.gateway_url}/api/relay/favorites",
+                token=tok,
+                method="POST",
+                payload={
+                    "fav_key": d["fav_key"],
+                    "channel": d["channel"],
+                    "display_name": d["display_name"],
+                    "phone_digits": d["phone_digits"],
+                    "pinned": bool(pinned),
+                },
+                timeout_sec=4.0,
+            )
 
     def send_reaction(self, *, message_id: int, emoji: str, remove: bool = False) -> dict[str, Any]:
         msg_row = self.store.record_local_reaction(message_id=message_id, emoji=emoji, remove=remove)

@@ -462,6 +462,42 @@ class RelayDesktopStore:
             if not text:
                 return False
 
+            # 1b. Text-formatted reaction fallback (e.g. "Reacted ❤️ to \"...\"" / "A réagi par ❤️ à « … »")
+            if not react_emoji:
+                m_react = re.match(
+                    r"^(?:Reacted|A réagi(?: par)?)\s+(\S{1,8})\s+(?:to|à)\s+[\"\u201c\u00ab](.+)[\"\u201d\u00bb]\s*$",
+                    text,
+                    re.IGNORECASE,
+                )
+                if m_react:
+                    em = m_react.group(1).strip()
+                    snippet = m_react.group(2).strip().lower()[:60]
+                    cand_rows = conn.execute(
+                        """
+                        SELECT id, body FROM messages
+                        WHERE contact_id = ? AND channel = ?
+                        ORDER BY timestamp_ms DESC LIMIT 40
+                        """,
+                        (contact_id, ch),
+                    ).fetchall()
+                    target_mid = None
+                    for cr in cand_rows:
+                        b = str(cr["body"] or "").strip().lower()
+                        if snippet and (snippet in b or b in snippet):
+                            target_mid = int(cr["id"])
+                            break
+                    if target_mid is not None:
+                        actor = OUTGOING_SENDER if from_me else (sender or title_hint)
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO reactions(message_id, sender, emoji, is_outgoing, timestamp_ms)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (target_mid, actor, em, 1 if from_me else 0, ts_ms),
+                        )
+                        conn.commit()
+                        return True
+
             # 2. Edit event
             if edited_target_raw > 0:
                 target_ms = edited_target_raw if edited_target_raw >= 100_000_000_000 else edited_target_raw * 1000
@@ -836,6 +872,93 @@ class RelayDesktopStore:
             conn.commit()
             return dict(m_row)
 
+    def favorite_descriptors(self, contact_ids: list[int]) -> list[dict[str, str]]:
+        """Build stable cross-device favorite keys for Mobile <-> Desktop sync."""
+        out: list[dict[str, str]] = []
+        with self._lock, self._connect() as conn:
+            for cid in contact_ids:
+                c = conn.execute("SELECT id, display_name FROM contacts WHERE id = ?", (cid,)).fetchone()
+                if not c:
+                    continue
+                disp = str(c["display_name"] or "").strip()
+                ids = conn.execute(
+                    "SELECT channel, external_key, conversation_key, phone_or_handle FROM identities WHERE contact_id = ? ORDER BY id ASC",
+                    (cid,),
+                ).fetchall()
+                ch = str(ids[0]["channel"]) if ids else ""
+                phone_digits = ""
+                fav_key = ""
+                for row in ids:
+                    p = normalize_phone_digits(str(row["phone_or_handle"] or ""))
+                    if len(p) >= 9 and not phone_digits:
+                        phone_digits = p
+                    ext = str(row["external_key"] or row["conversation_key"] or "").strip()
+                    if ext and not fav_key:
+                        fav_key = f"{str(row['channel']).lower()}:{ext.lower()}"
+                if not fav_key:
+                    fav_key = f"name:{disp.lower()}"
+                out.append(
+                    {
+                        "fav_key": fav_key,
+                        "channel": ch,
+                        "display_name": disp,
+                        "phone_digits": phone_digits,
+                    }
+                )
+        return out
+
+    def apply_remote_favorites(self, favorites: list[dict[str, Any]]) -> int:
+        """Apply synced favorite states from Spark Gateway onto matching local contacts."""
+        if not favorites:
+            return 0
+        updated = 0
+        with self._lock, self._connect() as conn:
+            c_rows = conn.execute("SELECT id, display_name, is_pinned FROM contacts").fetchall()
+            id_rows = conn.execute(
+                "SELECT contact_id, channel, external_key, conversation_key, phone_or_handle FROM identities"
+            ).fetchall()
+            by_key: dict[str, int] = {}
+            by_phone9: dict[str, int] = {}
+            by_name: dict[str, int] = {}
+            pinned_state: dict[int, bool] = {}
+            for c in c_rows:
+                cid = int(c["id"])
+                pinned_state[cid] = bool(c["is_pinned"])
+                nm = str(c["display_name"] or "").strip().lower()
+                if nm:
+                    by_name[nm] = cid
+            for r in id_rows:
+                cid = int(r["contact_id"])
+                ch = str(r["channel"] or "").strip().lower()
+                for k in (r["external_key"], r["conversation_key"]):
+                    ks = str(k or "").strip().lower()
+                    if ks:
+                        by_key[f"{ch}:{ks}"] = cid
+                        by_key[ks] = cid
+                p = normalize_phone_digits(str(r["phone_or_handle"] or ""))
+                if len(p) >= 9:
+                    by_phone9[p[-9:]] = cid
+
+            for fav in favorites:
+                if not isinstance(fav, dict):
+                    continue
+                fk = str(fav.get("fav_key") or "").strip().lower()
+                pd = normalize_phone_digits(str(fav.get("phone_digits") or ""))
+                dn = str(fav.get("display_name") or "").strip().lower()
+                want = bool(fav.get("pinned", False))
+                cid = by_key.get(fk)
+                if cid is None and len(pd) >= 9:
+                    cid = by_phone9.get(pd[-9:])
+                if cid is None and dn:
+                    cid = by_name.get(dn)
+                if cid is not None and pinned_state.get(cid) != want:
+                    conn.execute("UPDATE contacts SET is_pinned = ? WHERE id = ?", (1 if want else 0, cid))
+                    pinned_state[cid] = want
+                    updated += 1
+            if updated:
+                conn.commit()
+        return updated
+
     def get_snapshot(self, *, active_contact_id: int = 0, thread_limit: int = 120) -> dict[str, Any]:
         """Return compact full UI snapshot (contacts + active thread + counts) in a single SQLite read."""
         with self._lock, self._connect() as conn:
@@ -905,10 +1028,24 @@ class RelayDesktopStore:
                     channels.append(last_ch)
                 disp = str(c["display_name"])
                 is_alert = is_transactional_sms_sender(disp, ids, last_body)
+                last_sender_s = str(last_m["sender"]) if last_m is not None else ""
+                last_out_b = bool(last_m["is_outgoing"]) if last_m is not None else False
+                is_group = any(
+                    str(i.get("external_key") or "").lower().endswith("@g.us")
+                    or str(i.get("external_key") or "").lower().startswith(("group:", "tg:100"))
+                    or str(i.get("conversation_key") or "").lower().startswith(("group:", "tg:100"))
+                    for i in ids
+                ) or (
+                    not last_out_b
+                    and bool(last_sender_s.strip())
+                    and last_sender_s.strip().lower() != disp.strip().lower()
+                    and not is_alert
+                )
                 contacts.append(
                     {
                         "id": cid,
                         "display_name": disp,
+                        "is_group": is_group,
                         "is_pinned": bool(c["is_pinned"]),
                         "is_archived": bool(c["is_archived"]),
                         "is_alert": is_alert,
@@ -919,9 +1056,9 @@ class RelayDesktopStore:
                         "queued_count": int(st["queued_count"] or 0) if st is not None else 0,
                         "last_timestamp_ms": last_ts,
                         "last_channel": last_ch,
-                        "last_sender": str(last_m["sender"]) if last_m is not None else "",
+                        "last_sender": last_sender_s,
                         "last_body": last_body,
-                        "last_outgoing": bool(last_m["is_outgoing"]) if last_m is not None else False,
+                        "last_outgoing": last_out_b,
                     }
                 )
 

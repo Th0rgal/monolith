@@ -225,25 +225,109 @@ private def channelDots (theme : Theme) (chs : List Channel) : WidgetNode :=
   WidgetNode.box (BoxStyle.row (pxToSub 3) |>.withAlign .center)
     ((chs.take 4).map fun ch => dotNode 5 (channelTint theme ch))
 
-/-- Circular monogram avatar (`Signal`-style) tinted by the contact's last channel. -/
-private def monogramAvatar (theme : Theme) (name : String) (ch : Channel) (size : Nat) : WidgetNode :=
+-- =============================================================================
+-- Proper Brand Vector Icons (`[0..160]` optical grid) & Group Illustration
+-- =============================================================================
+
+/-- WhatsApp: speech bubble with bottom-left tail + inner telephone handset curve. -/
+private def whatsappIconPaths : List (List (Int × Int)) :=
+  [ [(80, 22), (110, 28), (132, 50), (138, 80), (132, 110), (110, 132), (80, 138),
+     (56, 134), (24, 140), (32, 108), (22, 80), (28, 50), (50, 28), (80, 22)]
+  , [(56, 56), (62, 74), (76, 92), (96, 104), (108, 100), (104, 90), (94, 88),
+     (84, 82), (74, 70), (70, 58), (62, 52), (56, 56)] ]
+
+/-- Signal: speech bubble with bottom-left tail + outer dashed halo arcs. -/
+private def signalIconPaths : List (List (Int × Int)) :=
+  [ [(80, 34), (104, 40), (122, 58), (126, 80), (120, 104), (102, 120), (80, 124),
+     (60, 120), (36, 126), (44, 102), (34, 80), (40, 56), (58, 40), (80, 34)]
+  , [(62, 18), (80, 14), (98, 18)]
+  , [(134, 46), (144, 68), (142, 92)]
+  , [(106, 138), (84, 146), (64, 142)]
+  , [(18, 88), (18, 64), (28, 44)] ]
+
+/-- Telegram: crisp paper plane pointing upper-right with inner wing crease. -/
+private def telegramIconPaths : List (List (Int × Int)) :=
+  [ [(20, 78), (140, 26), (116, 134), (78, 104), (56, 120), (58, 92), (20, 78)]
+  , [(58, 92), (140, 26)] ]
+
+/-- Mobile SMS: clean rounded message bubble with two horizontal text lines. -/
+private def smsIconPaths : List (List (Int × Int)) :=
+  [ [(34, 30), (126, 30), (138, 42), (138, 102), (126, 114), (66, 114), (36, 136),
+     (42, 114), (34, 114), (22, 102), (22, 42), (34, 30)]
+  , [(48, 62), (112, 62)]
+  , [(48, 84), (92, 84)] ]
+
+/-- Group illustration: two overlapping person silhouettes (front + back member). -/
+private def groupUsersIconPaths : List (List (Int × Int)) :=
+  [ [(60, 42), (72, 46), (76, 58), (72, 70), (60, 74), (48, 70), (44, 58), (48, 46), (60, 42)]
+  , [(26, 122), (30, 102), (44, 92), (60, 90), (76, 92), (90, 102), (94, 122)]
+  , [(106, 48), (116, 52), (120, 62), (116, 72), (106, 76), (96, 72), (92, 62), (96, 52), (106, 48)]
+  , [(98, 94), (114, 94), (128, 104), (134, 120)] ]
+
+/-- Curved Signal-style reply arrow pointing left-up. -/
+private def replyArrowPaths : List (List (Int × Int)) :=
+  [ [(62, 42), (28, 74), (62, 106)]
+  , [(28, 74), (96, 74), (118, 82), (130, 100), (132, 122)] ]
+
+/-- Clean smiley-face reaction icon (circle + two eyes + smile arc). -/
+private def reactSmilePaths : List (List (Int × Int)) :=
+  [ circleOutlinePath
+  , [(58, 66), (62, 66)]
+  , [(98, 66), (102, 66)]
+  , [(54, 96), (66, 108), (80, 112), (94, 108), (106, 96)] ]
+
+def channelIconPaths : Channel → List (List (Int × Int))
+  | .whatsapp => whatsappIconPaths
+  | .signal => signalIconPaths
+  | .telegram => telegramIconPaths
+  | .sms => smsIconPaths
+
+private def vectorGlyph (paths : List (List (Int × Int))) (col : Color) (px : Nat) : WidgetNode :=
+  WidgetNode.mk none false false (BoxStyle.row 0 |>.withFixedSize (pxToSub px) (pxToSub px))
+    (.vectorIcon paths col) []
+
+private def channelIcon (ch : Channel) (col : Color) (px : Nat) : WidgetNode :=
+  vectorGlyph (channelIconPaths ch) col px
+
+private def channelIconsRow (theme : Theme) (chs : List Channel) (px : Nat := 13) : WidgetNode :=
+  WidgetNode.box (BoxStyle.row (pxToSub 5) |>.withAlign .center)
+    ((chs.take 4).map fun ch => channelIcon ch (channelTint theme ch) px)
+
+private def vectorIconButton (wid : Nat) (paths : List (List (Int × Int))) (wPx hPx icPx : Nat)
+    (fg hovFg : Color) (hovered : Bool) : WidgetNode :=
+  WidgetNode.rrect
+    (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center
+      |>.withFixedSize (pxToSub wPx) (pxToSub hPx))
+    (if hovered then withAlpha fg 0x1E else 0x00000000)
+    (CornerRadii.uniform (pxToSub 6))
+    BorderStyle.none
+    [vectorGlyph paths (if hovered then hovFg else fg) icPx]
+    (if wid == 0 then none else some wid)
+
+/-- Circular avatar: renders a crisp group illustration when `isGroup = true`, or monogram otherwise. -/
+private def contactAvatar (theme : Theme) (name : String) (isGroup : Bool) (ch : Channel) (size : Nat) : WidgetNode :=
   let tint := channelTint theme ch
   let bg := withAlpha tint (if theme.isDark then 0x26 else 0x18)
   let bd := withAlpha tint (if theme.isDark then 0x58 else 0x42)
   let big := size >= 32
-  let st : TextStyle :=
-    { Theme.bodyText theme with
-      sizeSub := pxToSub (if big then 12 else 10)
-      lineHeightSub := pxToSub (if big then 16 else 14)
-      weight := 600
-      color := tint }
+  let content : WidgetNode :=
+    if isGroup then
+      vectorGlyph groupUsersIconPaths tint (if big then 18 else 13)
+    else
+      let st : TextStyle :=
+        { Theme.bodyText theme with
+          sizeSub := pxToSub (if big then 12 else 10)
+          lineHeightSub := pxToSub (if big then 16 else 14)
+          weight := 600
+          color := tint }
+      WidgetNode.text (BoxStyle.row 0) (pxToSub 16) [unshapedRun st (initialsOf name)]
   WidgetNode.rrect
     (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center
       |>.withFixedSize (pxToSub size) (pxToSub size))
     bg
     (CornerRadii.uniform (pxToSub (size / 2)))
     (BorderStyle.uniform (pxToSub 1) bd)
-    [WidgetNode.text (BoxStyle.row 0) (pxToSub 16) [unshapedRun st (initialsOf name)]]
+    [content]
 
 /-- Borderless icon button that only tints on hover (`wid = 0` renders it inert). -/
 private def iconButton (wid : Nat) (ic : String) (wPx hPx icPx : Nat)
@@ -412,33 +496,48 @@ def buildThreadContextMenu (st : RelayState) (x y : Int) : ContextMenuState :=
 -- 3. Middle Conversation Roster Column (`284px`)
 -- =============================================================================
 
-/-- Round contact avatar (`size` px) with a small channel badge on its bottom-right edge. -/
-private def rosterAvatar (theme : Theme) (name : String) (ch : Channel) (size : Nat) (ringCol : Color) : WidgetNode :=
+/-- Round contact avatar (`size` px): group illustration for groups, monogram for 1-on-1,
+with a small channel badge on its bottom-right edge. -/
+private def rosterAvatar (theme : Theme) (name : String) (isGroup : Bool) (ch : Channel) (size : Nat) (ringCol : Color) : WidgetNode :=
   let pal := theme.palette
   let tint := channelTint theme ch
-  let st : TextStyle :=
-    { Theme.bodyText theme with
-      sizeSub := pxToSub 13, lineHeightSub := pxToSub 16, weight := 600, color := pal.textSecondary }
-  let badge : Nat := 12
-  let textTop : Nat := (size - 16) / 2
-  WidgetNode.rrect
-    (BoxStyle.col 0 |>.withFixedSize (pxToSub size) (pxToSub size))
-    (if theme.isDark then 0x2A2A2EFF else 0xE9E8E4FF)
-    (CornerRadii.uniform (pxToSub (size / 2)))
-    BorderStyle.none
-    [ WidgetNode.box
+  let badge : Nat := 14
+  let inner : WidgetNode :=
+    if isGroup then
+      WidgetNode.box
+        (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center
+          |>.withPadding (Edges.trbl (pxToSub 6) 0 0 0)
+          |>.withFixedSize (pxToSub size) (pxToSub (size - badge + 2)))
+        [vectorGlyph groupUsersIconPaths tint 18]
+    else
+      let st : TextStyle :=
+        { Theme.bodyText theme with
+          sizeSub := pxToSub 13, lineHeightSub := pxToSub 16, weight := 600, color := pal.textSecondary }
+      let textTop : Nat := (size - 16) / 2
+      WidgetNode.box
         (BoxStyle.row 0 |>.withJustify .center
           |>.withPadding (Edges.trbl (pxToSub textTop) 0 0 0)
-          |>.withFixedSize (pxToSub size) (pxToSub (size - badge + 1)))
+          |>.withFixedSize (pxToSub size) (pxToSub (size - badge + 2)))
         [measuredLabel (pxToSub 16) [unshapedRun st (initialsOf name)]]
+  WidgetNode.rrect
+    (BoxStyle.col 0 |>.withFixedSize (pxToSub size) (pxToSub size))
+    (if isGroup then withAlpha tint (if theme.isDark then 0x24 else 0x16)
+     else if theme.isDark then 0x2A2A2EFF else 0xE9E8E4FF)
+    (CornerRadii.uniform (pxToSub (size / 2)))
+    (if isGroup then BorderStyle.uniform (pxToSub 1) (withAlpha tint (if theme.isDark then 0x48 else 0x36)) else BorderStyle.none)
+    [ inner
     , WidgetNode.box
         (BoxStyle.row 0 |>.withJustify .end_ |>.withFixedSize (pxToSub (size + 1)) (pxToSub badge))
-        [ WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub badge) (pxToSub badge))
-            tint (CornerRadii.uniform (pxToSub (badge / 2)))
-            (BorderStyle.uniform (pxToSub 2) ringCol) ] ]
+        [ WidgetNode.rrect
+            (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center
+              |>.withFixedSize (pxToSub badge) (pxToSub badge))
+            (if theme.isDark then 0x18181BFF else 0xFFFFFFFF)
+            (CornerRadii.uniform (pxToSub (badge / 2)))
+            (BorderStyle.uniform (pxToSub 1) ringCol)
+            [channelIcon ch tint 9] ] ]
 
-/-- Quiet roster row (v2): round avatar with a channel badge, name and time on one line, a
-one-line preview, and an accent count pill only when something is unread. -/
+/-- Frosted sidebar conversation row: transparent default bg so Wayland blur shines through,
+group illustration or monogram avatar with proper channel icon badge, name + time, preview, and unread pill. -/
 private def buildRosterRow (st : RelayState) (theme : Theme) (rosterW : Nat) (c : ContactSummary) : WidgetNode :=
   let pal := theme.palette
   let cidStr := toString c.id
@@ -447,20 +546,23 @@ private def buildRosterRow (st : RelayState) (theme : Theme) (rosterW : Nat) (c 
   let isHovered := st.hoveredHitId == some (widRosterBase + c.id)
   let rowBg : Color :=
     if isActive || isSelected then
-      (if theme.isDark then 0x26262AFF else 0xE8E8E5FF)
+      (if theme.isDark then 0xFFFFFF18 else 0x00000012)
     else if isHovered then
-      (if theme.isDark then 0x1D1D20FF else 0xF0F0EEFF)
-    else pal.surface
+      (if theme.isDark then 0xFFFFFF0D else 0x0000000A)
+    else 0x00000000
+  let badgeRing : Color :=
+    if isActive || isSelected then (if theme.isDark then 0x28282CFF else 0xE4E4E2FF)
+    else (if theme.isDark then 0x1A1A1DFF else 0xF0F0EEFF)
   let unread := c.unreadLocal > 0
-  let avatar := rosterAvatar theme c.displayName c.lastChannel 40 rowBg
+  let avatar := rosterAvatar theme c.displayName c.isGroup c.lastChannel 38 badgeRing
 
-  let innerW : Nat := rosterW - 12 - 20 - 40 - 12
+  let innerW : Nat := rosterW - 12 - 18 - 38 - 10
   let timeW : Nat := 40
   let nameSt : TextStyle :=
     { Theme.bodyText theme with
       sizeSub := pxToSub 13, lineHeightSub := pxToSub 18
       weight := if unread then 600 else 500, color := pal.textStrong }
-  let starSt : TextStyle := { nameSt with weight := 400, color := pal.textFaint }
+  let starSt : TextStyle := { nameSt with weight := 400, color := pal.warning }
   let timeSt : TextStyle :=
     { Theme.mutedText theme with
       sizeSub := pxToSub 11, lineHeightSub := pxToSub 16, weight := 400
@@ -510,12 +612,12 @@ private def buildRosterRow (st : RelayState) (theme : Theme) (rosterW : Nat) (c 
   WidgetNode.box
     (BoxStyle.col 0
       |>.withPadding (Edges.trbl (pxToSub 1) (pxToSub 6) (pxToSub 1) (pxToSub 6))
-      |>.withFixedSize (pxToSub rosterW) (pxToSub 62))
+      |>.withFixedSize (pxToSub rosterW) (pxToSub 58))
     [ WidgetNode.rrect
-        (BoxStyle.row (pxToSub 12)
-          |>.withPadding (symPad (pxToSub 10) (pxToSub 10))
+        (BoxStyle.row (pxToSub 10)
+          |>.withPadding (symPad (pxToSub 9) (pxToSub 9))
           |>.withAlign .center
-          |>.withFixedSize (pxToSub (rosterW - 12)) (pxToSub 60))
+          |>.withFixedSize (pxToSub (rosterW - 12)) (pxToSub 56))
         rowBg
         (CornerRadii.uniform (pxToSub 10))
         BorderStyle.none
@@ -525,33 +627,114 @@ private def buildRosterRow (st : RelayState) (theme : Theme) (rosterW : Nat) (c 
             [topLine, botLine] ]
         (some (widRosterBase + c.id)) ]
 
-private def buildRosterPane (st : RelayState) (theme : Theme) (rosterW stageH : Nat) : WidgetNode :=
+private def filterTabPill (wid : Nat) (label : String) (active hovered : Bool) (theme : Theme) : WidgetNode :=
   let pal := theme.palette
-  let hdrTitle :=
-    match st.channelFilter with
-    | .only ch => ch.label
-    | .any => st.filter.title
-  let hdrSt : TextStyle :=
+  let bg : Color :=
+    if active then (if theme.isDark then 0xFFFFFF1C else 0x00000014)
+    else if hovered then (if theme.isDark then 0xFFFFFF0E else 0x0000000A)
+    else 0x00000000
+  let fg : Color := if active then pal.textStrong else if hovered then pal.textSecondary else pal.textMuted
+  let st : TextStyle :=
+    { Theme.bodyText theme with
+      sizeSub := pxToSub 11, lineHeightSub := pxToSub 15, weight := if active then 600 else 500, color := fg }
+  WidgetNode.rrect
+    (BoxStyle.row 0 |>.withPadding (symPad (pxToSub 7) (pxToSub 3)) |>.withAlign .center |>.withJustify .center)
+    bg
+    (CornerRadii.uniform (pxToSub 7))
+    BorderStyle.none
+    [measuredLabel (pxToSub 15) [unshapedRun st label]]
+    (some wid)
+
+private def channelFilterPill (wid : Nat) (ch : Channel) (connected active hovered : Bool) (theme : Theme) : WidgetNode :=
+  let pal := theme.palette
+  let tint := channelTint theme ch
+  let bg : Color :=
+    if active then withAlpha tint (if theme.isDark then 0x2A else 0x1A)
+    else if hovered then (if theme.isDark then 0xFFFFFF10 else 0x0000000A)
+    else 0x00000000
+  let bd : BorderStyle :=
+    if active then BorderStyle.uniform (pxToSub 1) (withAlpha tint 0x66) else BorderStyle.none
+  let icCol : Color := if active || hovered then tint else pal.textMuted
+  let dotCol : Color := if connected then pal.success else if ch == .sms then pal.warning else pal.danger
+  WidgetNode.rrect
+    (BoxStyle.row (pxToSub 4) |>.withPadding (symPad (pxToSub 7) (pxToSub 3)) |>.withAlign .center |>.withJustify .center)
+    bg
+    (CornerRadii.uniform (pxToSub 7))
+    bd
+    [ channelIcon ch icCol 13
+    , dotNode 4 dotCol ]
+    (some wid)
+
+/-- Unified frosted left pane: top bar (`Relay` + search + sync), compact Inbox & Channel
+filter strips (with proper brand icons), frosted Messages list, and `Razr` status footer. -/
+private def buildFrostedInboxSidebar (st : RelayState) (theme : Theme) (sbW logH : Nat) : WidgetNode :=
+  let pal := theme.palette
+  let titleSt : TextStyle :=
     { Theme.bodyText theme with
       sizeSub := pxToSub 13, lineHeightSub := pxToSub 18, weight := 600, color := pal.textStrong }
 
+  -- 1. Top bar (`35px`): Relay title + Search + Sync
   let topbar :=
     WidgetNode.box
-      (BoxStyle.col 0 |>.withFixedSize (pxToSub rosterW) (pxToSub 35))
+      (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub 35))
       [ WidgetNode.box
-          (BoxStyle.row (pxToSub 8)
+          (BoxStyle.row (pxToSub 6)
             |>.withPadding (symPad (pxToSub 12) 0)
             |>.withAlign .center
             |>.withJustify .spaceBetween
-            |>.withFixedSize (pxToSub rosterW) (pxToSub 34)
-            |>.withBg pal.header)
-          [ labelNode 164 18 hdrSt hdrTitle
-          , pillButton widOpenPalette 84 23 pal.elevatedSurface pal.border pal.textSecondary "Cmd+K" true theme ]
-      , WidgetNode.rrect
-          (BoxStyle.row 0 |>.withFixedSize (pxToSub rosterW) (pxToSub 1))
-          pal.borderSubtle
-          CornerRadii.zero ]
+            |>.withFixedSize (pxToSub sbW) (pxToSub 34))
+          [ measuredLabel (pxToSub 18) [unshapedRun titleSt "Relay"]
+          , WidgetNode.box (BoxStyle.row (pxToSub 2) |>.withAlign .center)
+              [ iconButton widOpenPalette "search" 24 24 13 pal.textMuted pal.textStrong
+                  (st.hoveredHitId == some widOpenPalette)
+              , iconButton widSyncNow "refresh" 24 24 13 pal.textMuted pal.textStrong
+                  (st.hoveredHitId == some widSyncNow) ] ]
+      , WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub sbW) (pxToSub 1))
+          pal.borderSubtle CornerRadii.zero ]
 
+  -- 2. Compact Inbox filter bar (`30px`)
+  let unreadAll := totalUnreadCount st
+  let favCount := totalFavoritesCount st
+  let inboxBar :=
+    WidgetNode.box
+      (BoxStyle.row (pxToSub 2)
+        |>.withPadding (Edges.trbl (pxToSub 5) (pxToSub 8) (pxToSub 3) (pxToSub 8))
+        |>.withAlign .center
+        |>.withFixedSize (pxToSub sbW) (pxToSub 30))
+      [ filterTabPill widSidebarFilterAll "All"
+          (st.filter == .all && st.channelFilter == .any) (st.hoveredHitId == some widSidebarFilterAll) theme
+      , filterTabPill widSidebarFilterUnread (if unreadAll > 0 then s!"Unread" else "Unread")
+          (st.filter == .unread) (st.hoveredHitId == some widSidebarFilterUnread) theme
+      , filterTabPill widSidebarFilterFavs (if favCount > 0 then s!"★ {favCount}" else "★")
+          (st.filter == .favorites) (st.hoveredHitId == some widSidebarFilterFavs) theme
+      , filterTabPill widSidebarFilterAlerts "OTP"
+          (st.filter == .alerts) (st.hoveredHitId == some widSidebarFilterAlerts) theme
+      , filterTabPill widSidebarFilterArchived "Arch"
+          (st.filter == .archived) (st.hoveredHitId == some widSidebarFilterArchived) theme ]
+
+  -- 3. Compact Channel icon strip (`30px`) with proper brand icons & live bridge status dots
+  let chanBar :=
+    WidgetNode.box
+      (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub 31))
+      [ WidgetNode.box
+          (BoxStyle.row (pxToSub 4)
+            |>.withPadding (Edges.trbl (pxToSub 2) (pxToSub 8) (pxToSub 5) (pxToSub 8))
+            |>.withAlign .center
+            |>.withFixedSize (pxToSub sbW) (pxToSub 30))
+          [ filterTabPill widSidebarChanAny "All"
+              (st.channelFilter == .any) (st.hoveredHitId == some widSidebarChanAny) theme
+          , channelFilterPill widSidebarChanWa .whatsapp (isChannelConnected st .whatsapp)
+              (st.channelFilter == .only .whatsapp) (st.hoveredHitId == some widSidebarChanWa) theme
+          , channelFilterPill widSidebarChanSg .signal (isChannelConnected st .signal)
+              (st.channelFilter == .only .signal) (st.hoveredHitId == some widSidebarChanSg) theme
+          , channelFilterPill widSidebarChanTg .telegram (isChannelConnected st .telegram)
+              (st.channelFilter == .only .telegram) (st.hoveredHitId == some widSidebarChanTg) theme
+          , channelFilterPill widSidebarChanSms .sms st.mobileSmsConnected
+              (st.channelFilter == .only .sms) (st.hoveredHitId == some widSidebarChanSms) theme ]
+      , WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub sbW) (pxToSub 1))
+          pal.borderSubtle CornerRadii.zero ]
+
+  -- 4. Multi-select batch strip (only when 2+ conversations are selected)
   let selCount := st.selection.selected.length
   let batchH : Nat := if selCount > 1 then 34 else 0
   let batchStrip : List WidgetNode :=
@@ -560,33 +743,62 @@ private def buildRosterPane (st : RelayState) (theme : Theme) (rosterW stageH : 
         { Theme.telemetryNumberText theme with
           sizeSub := pxToSub 11, lineHeightSub := pxToSub 15, weight := 600, color := pal.accent }
       [ WidgetNode.box
-          (BoxStyle.col 0 |>.withFixedSize (pxToSub rosterW) (pxToSub 34))
+          (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub 34))
           [ WidgetNode.box
-              (BoxStyle.row (pxToSub 5)
-                |>.withPadding (symPad (pxToSub 10) (pxToSub 4))
+              (BoxStyle.row (pxToSub 4)
+                |>.withPadding (symPad (pxToSub 8) (pxToSub 4))
                 |>.withAlign .center
                 |>.withJustify .spaceBetween
-                |>.withFixedSize (pxToSub rosterW) (pxToSub 33)
+                |>.withFixedSize (pxToSub sbW) (pxToSub 33)
                 |>.withBg (withAlpha pal.accent (if theme.isDark then 0x1A else 0x10)))
-              [ labelNode 62 15 bSt s!"{selCount} sel"
+              [ labelNode 50 15 bSt s!"{selCount} sel"
               , WidgetNode.box
-                  (BoxStyle.row (pxToSub 4) |>.withAlign .center)
-                  [ pillButton widBatchRead 46 22 pal.elevatedSurface pal.border pal.textStrong "Read" false theme
-                  , pillButton widBatchPin 40 22 pal.elevatedSurface pal.border pal.textStrong "Pin" false theme
-                  , pillButton widBatchMerge 48 22
+                  (BoxStyle.row (pxToSub 3) |>.withAlign .center)
+                  [ pillButton widBatchRead 44 22 pal.elevatedSurface pal.border pal.textStrong "Read" false theme
+                  , pillButton widBatchPin 38 22 pal.elevatedSurface pal.border pal.textStrong "Pin" false theme
+                  , pillButton widBatchMerge 46 22
                       (if selCount == 2 then withAlpha pal.accent 0x26 else pal.elevatedSurface)
                       (if selCount == 2 then pal.accent else pal.border)
                       (if selCount == 2 then pal.accent else pal.textMuted)
                       "LIER" true theme
-                  , pillButton widBatchArchive 46 22 pal.elevatedSurface pal.border pal.danger "Arch" false theme ] ]
-          , WidgetNode.rrect
-              (BoxStyle.row 0 |>.withFixedSize (pxToSub rosterW) (pxToSub 1))
-              pal.borderSubtle
-              CornerRadii.zero ] ]
+                  , pillButton widBatchArchive 44 22 pal.elevatedSurface pal.border pal.danger "Arch" false theme ] ]
+          , WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub sbW) (pxToSub 1))
+              pal.borderSubtle CornerRadii.zero ] ]
     else []
 
-  let listH : Nat := stageH - min stageH (35 + batchH)
-  let maxRows : Nat := max 1 (listH / 62)
+  -- 5. Bottom footer (`34px`): Razr Mobile SMS bridge status
+  let footerH : Nat := 34
+  let footHovered := st.hoveredHitId == some widSidebarFooter
+  let footSt : TextStyle :=
+    { Theme.mutedText theme with
+      sizeSub := pxToSub 11, lineHeightSub := pxToSub 16, weight := 500
+      color := if footHovered || st.showBridgeSheet then pal.textStrong else pal.textSecondary }
+  let smsDot := if st.mobileSmsConnected then pal.success else pal.warning
+  let footLabel :=
+    if st.mobileSmsConnected then "Razr · Connected"
+    else if st.pendingSmsCount > 0 then s!"Razr · Standby ({st.pendingSmsCount} queued)"
+    else "Razr · Standby"
+  let footer :=
+    WidgetNode.box
+      (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub footerH))
+      [ WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub sbW) (pxToSub 1))
+          pal.borderSubtle CornerRadii.zero
+      , WidgetNode.rrect
+          (BoxStyle.row (pxToSub 8)
+            |>.withPadding (symPad (pxToSub 12) 0)
+            |>.withAlign .center
+            |>.withFixedSize (pxToSub sbW) (pxToSub 33))
+          (if footHovered || st.showBridgeSheet then (if theme.isDark then 0xFFFFFF12 else 0x0000000C) else 0x00000000)
+          CornerRadii.zero
+          BorderStyle.none
+          [ dotNode 6 smsDot
+          , channelIcon .sms (channelTint theme .sms) 12
+          , measuredLabel (pxToSub 16) [unshapedRun footSt footLabel] ]
+          (some widSidebarFooter) ]
+
+  -- 6. Frosted Messages list
+  let listH : Nat := logH - min logH (35 + 30 + 31 + batchH + footerH)
+  let maxRows : Nat := max 1 (listH / 58)
   let vis := (visibleContacts st).take maxRows
   let rowsNodes : List WidgetNode :=
     if vis.isEmpty then
@@ -595,17 +807,18 @@ private def buildRosterPane (st : RelayState) (theme : Theme) (rosterW stageH : 
           sizeSub := pxToSub 12, lineHeightSub := pxToSub 16, color := pal.textMuted }
       [ WidgetNode.box
           (BoxStyle.col (pxToSub 6) |>.withPadding (symPad (pxToSub 16) (pxToSub 24))
-            |>.withFixedSize (pxToSub rosterW) (pxToSub 80))
-          [labelNode (rosterW - 32) 18 emptySt "No conversations in this filter"] ]
+            |>.withFixedSize (pxToSub sbW) (pxToSub 80))
+          [labelNode (sbW - 32) 18 emptySt "No conversations in this filter"] ]
     else
-      vis.map (buildRosterRow st theme rosterW)
+      vis.map (buildRosterRow st theme sbW)
 
   WidgetNode.box
-    (BoxStyle.col 0 |>.withFixedSize (pxToSub rosterW) (pxToSub stageH) |>.withBg pal.surface)
-    ([topbar] ++ batchStrip ++ [
+    (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub logH) |>.withBg pal.sidebar)
+    ([topbar, inboxBar, chanBar] ++ batchStrip ++ [
       WidgetNode.box
-        ({ (BoxStyle.col 0 |>.withFixedSize (pxToSub rosterW) (pxToSub listH)) with clip := true })
-        rowsNodes
+        ({ (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub listH)) with clip := true })
+        rowsNodes,
+      footer
     ])
 
 -- =============================================================================
@@ -673,8 +886,13 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (chatW : Nat)
     WidgetNode.box (BoxStyle.col 0)
       (lines.map fun ln => measuredLabel (pxToSub lineH) [unshapedRun bodySt (if ln.isEmpty then " " else ln)])
 
-  -- Compact quote: a 2px channel-tinted bar and one muted line.
+  -- Compact quote: a 2px channel-tinted bar and one muted line (hide raw Signal UUIDs).
   let hasQuote := !m.replyToText.isEmpty
+  let cleanQuoteSender :=
+    let s := m.replyToSender.trimAscii.toString
+    if s.isEmpty || (s.length >= 28 && (s.splitOn "-").length >= 4) then ""
+    else s
+  let quoteLabel := if cleanQuoteSender.isEmpty then m.replyToText else s!"{cleanQuoteSender}: {m.replyToText}"
   let quoteNode : List WidgetNode :=
     if hasQuote then
       let qSt : TextStyle :=
@@ -684,7 +902,7 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (chatW : Nat)
           [ WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub 2) (pxToSub 14))
               (withAlpha (channelTint theme m.channel) 0xB0) (CornerRadii.uniform (pxToSub 1))
           , measuredLabel (pxToSub 16)
-              [unshapedRun qSt (truncateChars s!"{m.replyToSender}: {m.replyToText}" ((maxTextW - 30) / 6))] ] ]
+              [unshapedRun qSt (truncateChars quoteLabel ((maxTextW - 30) / 6))] ] ]
     else []
   let quoteH : Nat := if hasQuote then 20 else 0
 
@@ -697,7 +915,7 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (chatW : Nat)
       [ WidgetNode.box (BoxStyle.row (pxToSub 4) |>.withPadding (Edges.trbl (pxToSub 4) 0 0 0))
           (m.reactions.take 4 |>.map fun rc =>
             WidgetNode.rrect
-              (BoxStyle.row 0 |>.withPadding (symPad (pxToSub 7) (pxToSub 2)) |>.withAlign .center)
+              (BoxStyle.row 0 |>.withPadding (symPad (pxToSub 6) (pxToSub 2)) |>.withAlign .center)
               (if rc.mine then withAlpha pal.accent (if theme.isDark then 0x22 else 0x14) else pal.elevatedSurface)
               (CornerRadii.uniform (pxToSub 9))
               (BorderStyle.uniform (pxToSub 1) (if rc.mine then withAlpha pal.accent 0x66 else pal.borderSubtle))
@@ -705,15 +923,22 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (chatW : Nat)
     else []
   let reactH : Nat := if hasReactions then 22 else 0
 
+  -- Signal-style floating hover action pill (React + Reply) hugging the bubble
   let actions : WidgetNode :=
-    WidgetNode.box (BoxStyle.row (pxToSub 2) |>.withAlign .center |>.withJustify .center
-        |>.withFixedSize (pxToSub actW) (pxToSub 22))
-      (if rowHovered then
-        [ iconButton (widMsgReplyBase + m.id) "arrow-left" 22 22 12 pal.textMuted pal.textStrong
-            (st.hoveredHitId == some (widMsgReplyBase + m.id))
-        , iconButton (widMsgHeartBase + m.id) "heart" 22 22 12 pal.textMuted pal.textStrong
-            (st.hoveredHitId == some (widMsgHeartBase + m.id)) ]
-      else [])
+    if rowHovered then
+      WidgetNode.rrect
+        (BoxStyle.row (pxToSub 2) |>.withPadding (symPad (pxToSub 3) (pxToSub 2))
+          |>.withAlign .center |>.withJustify .center
+          |>.withFixedSize (pxToSub actW) (pxToSub 26))
+        pal.elevatedSurface
+        (CornerRadii.uniform (pxToSub 8))
+        (BorderStyle.uniform (pxToSub 1) pal.borderSubtle)
+        [ vectorIconButton (widMsgHeartBase + m.id) reactSmilePaths 21 21 13 pal.textMuted pal.textStrong
+            (st.hoveredHitId == some (widMsgHeartBase + m.id))
+        , vectorIconButton (widMsgReplyBase + m.id) replyArrowPaths 21 21 13 pal.textMuted pal.textStrong
+            (st.hoveredHitId == some (widMsgReplyBase + m.id)) ]
+    else
+      WidgetNode.box (BoxStyle.row 0 |>.withFixedSize (pxToSub actW) (pxToSub 26)) []
 
   let statusTag : Option (String × Color) :=
     if m.isOutgoing then
@@ -773,12 +998,13 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (chatW : Nat)
         WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub 3) (pxToSub (lines.length * lineH)))
           (if unread then pal.accent else 0x00000000) (CornerRadii.uniform (pxToSub 1))
       let h := (if runStart then 19 else 0) + quoteH + lines.length * lineH + reactH
-      (WidgetNode.box (BoxStyle.row 0 |>.withAlign .start |>.withFixedSize (pxToSub colW) (pxToSub h))
+      (WidgetNode.box (BoxStyle.row (pxToSub 8) |>.withAlign .start |>.withFixedSize (pxToSub colW) (pxToSub h))
         [ WidgetNode.box (BoxStyle.col 0 |>.withPadding (Edges.trbl (pxToSub (if runStart then 19 else 0)) 0 0 0)
-            |>.withFixedSize (pxToSub 14) (pxToSub h)) [rail]
-        , WidgetNode.box (BoxStyle.col 0 |>.withFixedSize (pxToSub (colW - 14 - actW)) (pxToSub h))
+            |>.withFixedSize (pxToSub 10) (pxToSub h)) [rail]
+        , WidgetNode.box ({ (BoxStyle.col 0) with maxWidth := pxToSub (colW - 18 - actW) })
             (headNode ++ quoteNode ++ [textCol] ++ reactNode)
-        , actions ], h)
+        , WidgetNode.box (BoxStyle.col 0 |>.withPadding (Edges.trbl (pxToSub (if runStart then 16 else 0)) 0 0 0))
+            [actions] ], h)
 
   let gapTop : Nat := if runStart then 14 else 4
   let sepH : Nat := if newDay.isSome then 34 else 0
@@ -855,6 +1081,7 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (chatW stage
   let pal := theme.palette
   let activeC := activeContact? st
   let titleTxt := activeC.map (·.displayName) |>.getD "Relay Unified Inbox"
+  let isGroup := activeC.map (·.isGroup) |>.getD false
   let hasUnacked := activeC.map (·.hasUnackedRemote) |>.getD false
   let isPinned := activeC.map (·.isPinned) |>.getD false
   let contactChs := activeC.map (·.channels) |>.getD []
@@ -890,10 +1117,10 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (chatW stage
             |>.withBg pal.header)
           [ WidgetNode.box
               (BoxStyle.row (pxToSub 8) |>.withAlign .center)
-              ([ monogramAvatar theme titleTxt (activeC.map (·.lastChannel) |>.getD .telegram) 22
-               , measuredLabel (pxToSub 18) [unshapedRun titleSt (truncateChars titleTxt 24)] ]
+              ([ contactAvatar theme titleTxt isGroup (activeC.map (·.lastChannel) |>.getD .telegram) 24
+               , measuredLabel (pxToSub 18) [unshapedRun titleSt (truncateChars titleTxt 32)] ]
                ++ (if isPinned then [icon "star" pal.warning 11] else [])
-               ++ [channelDots theme contactChs])
+               ++ [channelIconsRow theme contactChs 13])
           , WidgetNode.box
               (BoxStyle.row (pxToSub 6) |>.withAlign .center)
               ((if hasUnacked then
@@ -1005,13 +1232,12 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (chatW stage
     let chHovered := st.hoveredHitId == some widCycleChannel
     let chSelector :=
       WidgetNode.rrect
-        (BoxStyle.row (pxToSub 5) |>.withAlign .center |>.withPadding (symPad (pxToSub 6) (pxToSub 1)))
+        (BoxStyle.row (pxToSub 6) |>.withAlign .center |>.withPadding (symPad (pxToSub 7) (pxToSub 2)))
         (if chHovered then withAlpha pal.textPrimary 0x12 else 0x00000000)
         (CornerRadii.uniform (pxToSub 6))
         BorderStyle.none
-        [ dotNode 6 chTint
-        , measuredLabel (pxToSub 18) [unshapedRun (metaSt pal.textMuted 400) "via"]
-        , measuredLabel (pxToSub 18) [unshapedRun (metaSt (if chHovered then pal.textStrong else pal.textSecondary)) st.composerChannel.label]
+        [ channelIcon st.composerChannel chTint 12
+        , measuredLabel (pxToSub 18) [unshapedRun (metaSt (if chHovered then pal.textStrong else pal.textSecondary)) s!"via {st.composerChannel.label}"]
         , WidgetNode.mk none false false (BoxStyle.row 0 |>.withFixedSize (pxToSub 10) (pxToSub 10))
             (.vectorIcon WidgetNode.downChevronPaths pal.textMuted) [] ]
         (some widCycleChannel)
@@ -1051,21 +1277,11 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (chatW stage
       ([topbar] ++ smsStripNodes ++ [timelineBody, composerBar])
 
 -- =============================================================================
--- 5. Full `AppShellFrameSpec` Composer
+-- 5. Unified 2-Pane Frosted Scene Composer & `AppShellFrameSpec` Compat
 -- =============================================================================
 
 def buildStageWidget (st : RelayState) (theme : Theme) (stageW stageH : Nat) : WidgetNode :=
-  let pal := theme.palette
-  let rosterW : Nat := min 292 (max 236 ((stageW * 30) / 100))
-  let chatW : Nat := max 320 (stageW - min stageW (rosterW + 1))
-  WidgetNode.box
-    (BoxStyle.row 0 |>.withFixedSize (pxToSub stageW) (pxToSub stageH))
-    [ buildRosterPane st theme rosterW stageH
-    , WidgetNode.rrect
-        (BoxStyle.col 0 |>.withFixedSize (pxToSub 1) (pxToSub stageH))
-        pal.borderSubtle
-        CornerRadii.zero
-    , buildConversationPane st theme chatW stageH ]
+  buildConversationPane st theme stageW stageH
 
 def buildAppShellSpec (st : RelayState) (winW winH : Nat) : AppShellFrameSpec :=
   let theme := resolveTheme .operational (if st.isDark then .dark else .light) (frosted := true)
@@ -1089,5 +1305,76 @@ def buildAppShellSpec (st : RelayState) (winW winH : Nat) : AppShellFrameSpec :=
     contextMenu := st.kitContextMenu
     palette := st.kitPalette
     paletteItems := st.kitPalette.filterItems (buildPaletteCatalog st theme) }
+
+/-- Compose Relay Desktop's 2-pane frosted layout:
+- Left pane (`st.shellLayout.effectiveSidebarWidthPx`, default `304px`): frosted Wayland glass
+  Messages list with top Inbox & Channel icon filter strips and Razr footer.
+- Right pane: 100% opaque `pal.canvas` spacious conversation thread, plus floating
+  `ContextMenu` and `Cmd+K` `CommandPalette` overlays. -/
+def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
+    (devW devH scale120 : Nat) (st : RelayState) :
+    IO (α × Color × Scene × List (EntityId × Rect) × List EntityId) := do
+  let theme := resolveTheme .operational (if st.isDark then .dark else .light) (frosted := true)
+  let sc := max 1 scale120
+  let logW : Nat := max 1 ((devW * 120) / sc)
+  let logH : Nat := max 1 ((devH * 120) / sc)
+  let sbLogW : Nat := st.shellLayout.effectiveSidebarWidthPx
+  let sbDevW : Nat := st.shellLayout.effectiveSidebarWidthDev sc
+  let stageLogW : Nat := max 1 (logW - min logW sbLogW)
+  let stageDevW : Nat := devW - min devW sbDevW
+  let pal := theme.palette
+  let focus : FocusState := {}
+
+  let mut atlas := atlas0
+  -- 1. Opaque main-stage canvas behind right conversation pane (left pane stays frosted transparent)
+  let mut scene : Scene :=
+    if stageDevW > 0 then
+      #[.quad ⟨(sbDevW : Int), 0, (stageDevW : Int), (devH : Int)⟩ (withAlpha pal.canvas 0xFF) 0 0 0]
+    else #[]
+  let mut hits : List (EntityId × Rect) := []
+  let mut focusOrder : List EntityId := []
+
+  -- 2. Frosted left Messages sidebar + `1px` vertical divider
+  if st.shellLayout.sidebarVisible && sbLogW > 0 then
+    let sbNode := buildFrostedInboxSidebar st theme sbLogW logH
+    let (ac1, sbOut) ← renderPlacedWidget shape atlas sc theme focus 0 0 sbLogW logH sbNode
+    atlas := ac1
+    let divW : Int := max 1 ((sc : Int) / 120)
+    let divPrim : Prim := .quad ⟨max 0 ((sbDevW : Int) - divW), 0, divW, (devH : Int)⟩ pal.borderSubtle 0 0 0
+    scene := scene ++ #[.clipPush ⟨0, 0, (sbDevW : Int), (devH : Int)⟩] ++ sbOut.prims ++ #[divPrim, .clipPop]
+    hits := hits ++ sbOut.hitRegionsSub
+    focusOrder := focusOrder ++ sbOut.focusableOrder
+
+  -- 3. Right spacious Conversation Thread pane
+  if stageDevW > 0 then
+    let chatNode := buildConversationPane st theme stageLogW logH
+    let (ac2, stgOut) ← renderPlacedWidget shape atlas sc theme focus (sbLogW : Int) 0 stageLogW logH chatNode
+    atlas := ac2
+    scene := scene ++ #[.clipPush ⟨(sbDevW : Int), 0, (stageDevW : Int), (devH : Int)⟩] ++
+      stgOut.prims ++ #[.clipPop]
+    hits := hits ++ stgOut.hitRegionsSub
+    focusOrder := focusOrder ++ stgOut.focusableOrder
+
+  -- 4. Floating adaptive Dark/Light `ContextMenu` panels
+  if let some cm := st.kitContextMenu then
+    let panels := buildContextMenuPanels theme cm (logW : Int) (logH : Int)
+    for (r, pNode) in panels do
+      let (acM, mOut) ← renderPlacedWidget shape atlas sc theme focus
+        r.x r.y r.w.toNat r.h.toNat pNode
+      atlas := acM
+      scene := scene ++ mOut.prims
+      hits := hits ++ mOut.hitRegionsSub
+
+  -- 5. Full-window `560px` `CommandPalette` modal overlay (`Cmd+K`)
+  if st.kitPalette.isOpen then
+    let items := st.kitPalette.filterItems (buildPaletteCatalog st theme)
+    let palNode := buildCommandPaletteWidget theme logW logH st.kitPalette items
+    let (acP, pOut) ← renderPlacedWidget shape atlas sc theme focus 0 0 logW logH palNode
+    atlas := acP
+    scene := scene ++ pOut.prims
+    hits := pOut.hitRegionsSub
+    focusOrder := pOut.focusableOrder
+
+  return (atlas, 0x00000000, scene, hits, focusOrder)
 
 end RelayDesktop.Ui

@@ -129,9 +129,17 @@ class RelayDaemonApp:
 
             if op == "set_pinned":
                 pinned = bool(req.get("pinned", True))
+                valid_cids: list[int] = []
                 for cid in (req.get("contact_ids") or [req.get("contact_id")]):
                     if cid and int(cid) > 0:
                         self.store.set_pinned(int(cid), pinned)
+                        valid_cids.append(int(cid))
+                if valid_cids:
+                    threading.Thread(
+                        target=self.engine.push_favorites,
+                        args=(valid_cids, pinned),
+                        daemon=True,
+                    ).start()
                 snap = self.store.get_snapshot(active_contact_id=self._active_contact_id)
                 return {"ok": True, **snap, "bridges": self.engine.bridges}
 

@@ -247,8 +247,76 @@ object RelayTextSync {
             if (nextSince > currentSince) {
                 prefs.edit().putLong(KEY_SINCE, nextSince).apply()
             }
+            syncRemoteFavorites(context, config)
         } finally {
             inFlight.set(false)
+        }
+    }
+
+    fun pushFavoriteAsync(
+        context: Context,
+        favKey: String,
+        pinned: Boolean,
+        channel: String = "",
+        displayName: String = "",
+        phoneDigits: String = "",
+    ) {
+        val appContext = context.applicationContext
+        scope.launch {
+            val config = RelayGateway.loadConfig(appContext) ?: return@launch
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (java.net.URI("${config.baseUrl}/api/relay/favorites").toURL().openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = RELAY_HTTP_CONNECT_TIMEOUT_MS
+                    readTimeout = RELAY_HTTP_READ_TIMEOUT_MS
+                    setRequestProperty("Authorization", "Bearer ${config.token}")
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                    doOutput = true
+                }
+                val payload = JSONObject().apply {
+                    put("fav_key", favKey)
+                    put("pinned", pinned)
+                    put("channel", channel)
+                    put("display_name", displayName)
+                    put("phone_digits", phoneDigits)
+                }
+                java.io.OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+                conn.responseCode
+            } catch (t: Throwable) {
+                Log.d(TAG, "push favorite error: ${t.javaClass.simpleName}")
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
+
+    private fun syncRemoteFavorites(context: Context, config: RelayGatewayConfig) {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = RelayGateway.openGet(
+                url = "${config.baseUrl}/api/relay/favorites",
+                token = config.token,
+                acceptJson = true,
+            )
+            if (conn.responseCode !in 200..299) return
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val arr = JSONObject(body).optJSONArray("favorites") ?: return
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                RelayStore.applyRemoteFavorite(
+                    context = context,
+                    favKey = obj.optNonNullString("fav_key"),
+                    displayName = obj.optNonNullString("display_name"),
+                    phoneDigits = obj.optNonNullString("phone_digits"),
+                    pinned = obj.optFlexibleBoolean("pinned"),
+                )
+            }
+        } catch (t: Throwable) {
+            Log.d(TAG, "sync favorites error: ${t.javaClass.simpleName}")
+        } finally {
+            conn?.disconnect()
         }
     }
 
