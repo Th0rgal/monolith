@@ -281,14 +281,12 @@ private def whatsappIconPaths : List (List (Int × Int)) :=
   , [(56, 56), (62, 74), (76, 92), (96, 104), (108, 100), (104, 90), (94, 88),
      (84, 82), (74, 70), (70, 58), (62, 52), (56, 56)] ]
 
-/-- Signal: speech bubble with bottom-left tail + outer dashed halo arcs. -/
+/-- Signal: clean full-weight speech bubble with bottom-left tail (no noisy outer dashes). -/
 private def signalIconPaths : List (List (Int × Int)) :=
-  [ [(80, 34), (104, 40), (122, 58), (126, 80), (120, 104), (102, 120), (80, 124),
-     (60, 120), (36, 126), (44, 102), (34, 80), (40, 56), (58, 40), (80, 34)]
-  , [(62, 18), (80, 14), (98, 18)]
-  , [(134, 46), (144, 68), (142, 92)]
-  , [(106, 138), (84, 146), (64, 142)]
-  , [(18, 88), (18, 64), (28, 44)] ]
+  [ [(80, 22), (110, 28), (132, 50), (138, 80), (132, 110), (110, 132), (80, 138),
+     (56, 134), (24, 140), (32, 108), (22, 80), (28, 50), (50, 28), (80, 22)]
+  , [(80, 44), (98, 48), (112, 62), (116, 80), (112, 98), (98, 112), (80, 116),
+     (62, 112), (48, 98), (44, 80), (48, 62), (62, 48), (80, 44)] ]
 
 /-- Telegram: crisp paper plane pointing upper-right with inner wing crease. -/
 private def telegramIconPaths : List (List (Int × Int)) :=
@@ -349,6 +347,11 @@ private def vectorIconButton (wid : Nat) (paths : List (List (Int × Int))) (wPx
     [vectorGlyph paths (if hovered then hovFg else fg) icPx]
     (if wid == 0 then none else some wid)
 
+/-- Inset circular avatar UVs by 3 texels so square-corner white backgrounds on circular logos
+never bleed into the anti-aliased SDF edge. -/
+private def insetAvatarSrc (r : Rect) : Rect :=
+  if r.w >= 24 && r.h >= 24 then ⟨r.x + 3, r.y + 3, r.w - 6, r.h - 6⟩ else r
+
 /-- Circular avatar: renders real profile/group photo via `WidgetPayload.image` (GPU slot `0` atlas)
 when cached, else a crisp group illustration when `isGroup = true`, or monogram otherwise. -/
 private def contactAvatar (theme : Theme) (name : String) (isGroup : Bool) (avatarPath : String)
@@ -357,7 +360,7 @@ private def contactAvatar (theme : Theme) (name : String) (isGroup : Bool) (avat
   | some srcRect =>
     WidgetNode.mk none false false
       (BoxStyle.row 0 |>.withFixedSize (pxToSub size) (pxToSub size))
-      (.image 0 srcRect (pxToSub (size / 2)) atlasGen)
+      (.image 0 (insetAvatarSrc srcRect) (pxToSub (size / 2)) atlasGen)
       []
   | none =>
     let tint := channelTint theme ch
@@ -563,7 +566,7 @@ private def rosterAvatar (theme : Theme) (name : String) (isGroup : Bool) (avata
       (BoxStyle.col 0 |>.withFixedSize (pxToSub size) (pxToSub size))
       [ WidgetNode.mk none false false
           (BoxStyle.row 0 |>.withFixedSize (pxToSub size) (pxToSub size))
-          (.image 0 srcRect (pxToSub (size / 2)) atlasGen)
+          (.image 0 (insetAvatarSrc srcRect) (pxToSub (size / 2)) atlasGen)
           [] ]
   | none =>
     let inner : WidgetNode :=
@@ -1079,16 +1082,19 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
 
   let (content, contentH) : WidgetNode × Nat :=
     if m.isOutgoing then
-      let (bd, bw) : Color × Nat :=
+      let (cardBg, bd, bw) : Color × Color × Nat :=
         match m.delivery with
-        | .queued => (withAlpha pal.warning 0xA0, 1)
-        | .failed => (withAlpha pal.danger 0xB0, 1)
-        | _ => (pal.border, 1)
+        | .queued => (pal.elevatedSurface, withAlpha pal.warning 0xA0, 1)
+        | .failed => (pal.elevatedSurface, withAlpha pal.danger 0xB0, 1)
+        | _ =>
+          ( withAlpha pal.accent (if theme.isDark then 0x22 else 0x16)
+          , withAlpha pal.accent (if theme.isDark then 0x4A else 0x38)
+          , 1 )
       let card :=
         WidgetNode.rrect
-          (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 11) (pxToSub 7)))
-          pal.elevatedSurface
-          (CornerRadii.uniform (pxToSub 10))
+          (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 12) (pxToSub 8)))
+          cardBg
+          (CornerRadii.uniform (pxToSub 12))
           (BorderStyle.uniform (pxToSub bw) bd)
           (quoteNode ++ mediaNode ++ [textCol])
       let showMeta := runEnd || statusTag.isSome || m.edited
@@ -1098,42 +1104,75 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
       let metaCol := (statusTag.map (·.2)).getD pal.textFaint
       let metaNode : List WidgetNode :=
         if showMeta then
-          [ WidgetNode.box (BoxStyle.row 0 |>.withPadding (Edges.trbl (pxToSub 3) (pxToSub 2) 0 0))
+          [ WidgetNode.box (BoxStyle.row 0 |>.withPadding (Edges.trbl (pxToSub 3) (pxToSub 4) 0 0))
               [measuredLabel (pxToSub 16) [unshapedRun (metaSt metaCol) metaTxt]] ]
         else []
-      let h := 14 + quoteH + mediaH + lines.length * lineH + reactH + (if showMeta then 19 else 0)
-      (WidgetNode.box (BoxStyle.row (pxToSub 4) |>.withAlign .start |>.withJustify .end_
+      let h := 16 + quoteH + mediaH + lines.length * lineH + reactH + (if showMeta then 19 else 0)
+      (WidgetNode.box (BoxStyle.row (pxToSub 6) |>.withAlign .start |>.withJustify .end_
           |>.withFixedSize (pxToSub colW) (pxToSub h))
         [ actions
         , WidgetNode.box (BoxStyle.col 0 |>.withAlign .«end») ([card] ++ reactNode ++ metaNode) ], h)
     else
       let isGroupSender := !m.sender.isEmpty && m.sender != contactName
+      -- Deterministic calm per-sender accent in group chats so consecutive speakers stand out cleanly
+      let senderTint : Color :=
+        let h := m.sender.toList.foldl (fun acc c => acc * 31 + c.toNat) 0
+        if theme.isDark then
+          match h % 6 with
+          | 0 => 0x86AEE4FF
+          | 1 => 0x6EC8A0FF
+          | 2 => 0xE2B06BFF
+          | 3 => 0xC49CE8FF
+          | 4 => 0x68C3D4FF
+          | _ => 0xE0929BFF
+        else
+          match h % 6 with
+          | 0 => 0x245EC0FF
+          | 1 => 0x127A54FF
+          | 2 => 0xA4620AFF
+          | 3 => 0x6E42B8FF
+          | 4 => 0x0C6E85FF
+          | _ => 0xB33E4BFF
       let headParts := (if isGroupSender then [truncateChars m.sender 28] else []) ++ [m.timeLabel, chTag]
       let headNode : List WidgetNode :=
         if runStart then
           let nameSt : TextStyle :=
             { Theme.bodyText theme with
-              sizeSub := pxToSub 12, lineHeightSub := pxToSub 16, weight := 600, color := pal.textSecondary }
-          [ WidgetNode.box (BoxStyle.row (pxToSub 6) |>.withAlign .center |>.withPadding (Edges.trbl 0 0 (pxToSub 3) 0))
+              sizeSub := pxToSub 12, lineHeightSub := pxToSub 16, weight := 600
+              color := if isGroupSender then senderTint else pal.textSecondary }
+          [ WidgetNode.box (BoxStyle.row (pxToSub 6) |>.withAlign .center |>.withPadding (Edges.trbl 0 0 (pxToSub 4) 0))
               ((if isGroupSender then [measuredLabel (pxToSub 16) [unshapedRun nameSt (truncateChars m.sender 28)]] else [])
                 ++ [measuredLabel (pxToSub 16)
                      [unshapedRun (metaSt pal.textFaint)
                        (String.intercalate " · " ((headParts.drop (if isGroupSender then 1 else 0)).filter (!·.isEmpty)))]]) ]
         else []
       let unread := !m.isReadLocally
+      let inCardBg : Color := if theme.isDark then 0x1D1F22FF else 0xF3F3F0FF
+      let inCardBd : Color :=
+        if unread then withAlpha pal.accent (if theme.isDark then 0x60 else 0x48)
+        else pal.borderSubtle
+      let inCard :=
+        WidgetNode.rrect
+          ({ (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 12) (pxToSub 8))) with
+               maxWidth := pxToSub (colW - 14 - actW) })
+          inCardBg
+          (CornerRadii.uniform (pxToSub 12))
+          (BorderStyle.uniform (pxToSub 1) inCardBd)
+          (headNode ++ quoteNode ++ mediaNode ++ [textCol])
+      let bubbleH := 16 + (if runStart then 20 else 0) + quoteH + mediaH + lines.length * lineH
       let rail :=
-        WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub 3) (pxToSub (mediaH + lines.length * lineH)))
+        WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub 3) (pxToSub (max 16 (bubbleH - 12))))
           (if unread then pal.accent else 0x00000000) (CornerRadii.uniform (pxToSub 1))
-      let h := (if runStart then 19 else 0) + quoteH + mediaH + lines.length * lineH + reactH
-      (WidgetNode.box (BoxStyle.row (pxToSub 8) |>.withAlign .start |>.withFixedSize (pxToSub colW) (pxToSub h))
-        [ WidgetNode.box (BoxStyle.col 0 |>.withPadding (Edges.trbl (pxToSub (if runStart then 19 else 0)) 0 0 0)
-            |>.withFixedSize (pxToSub 10) (pxToSub h)) [rail]
-        , WidgetNode.box ({ (BoxStyle.col 0) with maxWidth := pxToSub (colW - 18 - actW) })
-            (headNode ++ quoteNode ++ mediaNode ++ [textCol] ++ reactNode)
-        , WidgetNode.box (BoxStyle.col 0 |>.withPadding (Edges.trbl (pxToSub (if runStart then 16 else 0)) 0 0 0))
+      let h := bubbleH + reactH
+      (WidgetNode.box (BoxStyle.row (pxToSub 6) |>.withAlign .start |>.withFixedSize (pxToSub colW) (pxToSub h))
+        [ WidgetNode.box (BoxStyle.col 0 |>.withPadding (Edges.trbl (pxToSub 6) 0 0 0)
+            |>.withFixedSize (pxToSub 6) (pxToSub h)) [rail]
+        , WidgetNode.box ({ (BoxStyle.col 0) with maxWidth := pxToSub (colW - 14 - actW) })
+            ([inCard] ++ reactNode)
+        , WidgetNode.box (BoxStyle.col 0 |>.withPadding (Edges.trbl (pxToSub 4) 0 0 0))
             [actions] ], h)
 
-  let gapTop : Nat := if runStart then 14 else 4
+  let gapTop : Nat := if runStart then 12 else 4
   let sepH : Nat := if newDay.isSome then 34 else 0
   let sepNode : List WidgetNode :=
     match newDay with
