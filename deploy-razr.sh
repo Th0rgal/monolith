@@ -51,6 +51,8 @@ adb -s "$DEVICE" shell "
   sleep 1
   settings put secure enabled_accessibility_services 'de.mm20.launcher2.debug/de.mm20.launcher2.ui.starship.MonolithCoverRedirectService:io.github.sds100.keymapper/io.github.sds100.keymapper.system.accessibility.MyAccessibilityService'
   settings put secure accessibility_enabled 1
+  su -c '/data/adb/lspd/cli modules enable de.mm20.launcher2.debug >/dev/null 2>&1 || true' || true
+  am force-stop com.motorola.launcher3 || true
   am start-foreground-service -n de.mm20.launcher2.debug/de.mm20.launcher2.ui.starship.StarshipShellService
 "
 
