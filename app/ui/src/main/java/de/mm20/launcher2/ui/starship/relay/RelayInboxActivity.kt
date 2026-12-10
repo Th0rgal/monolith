@@ -74,6 +74,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
@@ -2064,35 +2065,17 @@ private fun RelayThreadView(
                         return@itemsIndexed
                     }
 
-                    val bubbleBg = when {
-                        m.isOutgoing -> palette.outgoingBubble
-                        isUnreadByMe -> palette.unreadMeBubble
-                        isUnseenBySender -> palette.unseenSenderBubble
-                        else -> palette.readIncomingBubble
-                    }
+                    // v2 (Orb transcript + Signal calm): incoming text sits on the canvas with a
+                    // 3dp accent rail while unread; outgoing is an Orb user card (radius 10, hairline).
+                    val bubbleBg = if (m.isOutgoing) palette.outgoingBubble else Color.Transparent
                     val bubbleBorder: Color? = when {
                         isHighlighted -> palette.blue
                         m.isOutgoing -> palette.outgoingBorder
-                        !palette.isDark && !isUnreadByMe && !isUnseenBySender -> palette.border
                         else -> null
                     }
                     val bubbleBorderWidth = if (isHighlighted) 1.25.dp else 0.75.dp
-
-                    val bubbleShape = if (m.isOutgoing) {
-                        RoundedCornerShape(
-                            topStart = 18.dp,
-                            topEnd = if (groupedWithPrev) 6.dp else 18.dp,
-                            bottomStart = 18.dp,
-                            bottomEnd = if (groupedWithNext) 6.dp else 5.dp,
-                        )
-                    } else {
-                        RoundedCornerShape(
-                            topStart = if (groupedWithPrev) 6.dp else 18.dp,
-                            topEnd = 18.dp,
-                            bottomStart = if (groupedWithNext) 6.dp else 5.dp,
-                            bottomEnd = 18.dp,
-                        )
-                    }
+                    val bubbleShape = RoundedCornerShape(if (m.isOutgoing) 10.dp else 6.dp)
+                    val railColor = palette.blue
 
                     val showSenderName = isGroupThread &&
                         !m.isOutgoing &&
@@ -2135,12 +2118,28 @@ private fun RelayThreadView(
                         .let { base ->
                             if (bubbleBorder != null) base.border(bubbleBorderWidth, bubbleBorder, bubbleShape) else base
                         }
+                        .let { base ->
+                            if (!m.isOutgoing && isUnreadByMe) {
+                                base.drawBehind {
+                                    drawRoundRect(
+                                        color = railColor,
+                                        size = Size(3.dp.toPx(), size.height),
+                                        cornerRadius = CornerRadius(1.5.dp.toPx()),
+                                    )
+                                }
+                            } else base
+                        }
                         .combinedClickable(
                             onClick = toggleEditExpanded,
                             onDoubleClick = hideKeyboard,
                             onLongClick = { showBubbleMenu = true },
                         )
-                        .padding(horizontal = 14.dp, vertical = 9.5.dp)
+                        .padding(
+                            start = if (m.isOutgoing) 12.dp else 11.dp,
+                            end = if (m.isOutgoing) 12.dp else 4.dp,
+                            top = if (m.isOutgoing) 8.dp else 3.dp,
+                            bottom = if (m.isOutgoing) 8.dp else 3.dp,
+                        )
 
                     Column(
                         modifier = Modifier
