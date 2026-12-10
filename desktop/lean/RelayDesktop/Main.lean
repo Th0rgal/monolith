@@ -369,6 +369,64 @@ def ensureLocaldRunning (sockPath : String) : IO Bool := do
 -- 3. Interactive Window Wrapper State & Pure Event Reducer
 -- =============================================================================
 
+/-- Single-slot GPU texture atlas (`tex = 0`) packing all loaded avatars and inline media thumbnails.
+    `LeanUI/VulkanPipeline.lean` samples `images[0]` with per-prim `src : Rect` UV coordinates; any
+    other texture slot renders a solid `#C8D2E6` placeholder. Packing into one shelf-allocated atlas
+    guarantees every profile picture, group photo, and inline image renders natively on Vulkan GPU. -/
+structure ImageAtlas where
+  width : Nat := 1024
+  height : Nat := 256
+  rgba : ByteArray := ByteArray.mk (Array.replicate (1024 * 256 * 4) 0)
+  cursorX : Nat := 1
+  cursorY : Nat := 1
+  rowH : Nat := 0
+  generation : Nat := 0
+  entries : List (String × Rect) := []
+  deriving Inhabited
+
+def ImageAtlas.lookup (a : ImageAtlas) (path : String) : Option Rect :=
+  if path.isEmpty then none
+  else (a.entries.find? (fun e => e.1 == path)).map (·.2)
+
+def ImageAtlas.insert (a : ImageAtlas) (path : String) (img : RasterImage) : ImageAtlas :=
+  if path.isEmpty || img.width == 0 || img.height == 0 || img.width + 2 > a.width then a
+  else if (a.lookup path).isSome then a
+  else Id.run do
+    let mut cx := a.cursorX
+    let mut cy := a.cursorY
+    let mut rh := a.rowH
+    if cx + img.width + 1 > a.width then
+      cx := 1
+      cy := cy + rh + 1
+      rh := 0
+    let mut ah := a.height
+    let mut buf := a.rgba
+    if cy + img.height + 1 > ah then
+      let newH := max (ah * 2) (cy + img.height + 16)
+      let extra := (newH - ah) * a.width * 4
+      buf := buf ++ ByteArray.mk (Array.replicate extra 0)
+      ah := newH
+    let rowBytes := img.width * 4
+    for y in [:img.height] do
+      let srcOff := y * rowBytes
+      let dstOff := ((cy + y) * a.width + cx) * 4
+      buf := img.rgba.copySlice srcOff buf dstOff rowBytes false
+    let rect : Rect := ⟨(cx : Int), (cy : Int), (img.width : Int), (img.height : Int)⟩
+    return {
+      width := a.width
+      height := ah
+      rgba := buf
+      cursorX := cx + img.width + 1
+      cursorY := cy
+      rowH := max rh img.height
+      generation := a.generation + 1
+      entries := (path, rect) :: a.entries
+    }
+
+def ImageAtlas.toImageStore (a : ImageAtlas) : ImageStore :=
+  if a.generation == 0 then #[]
+  else #[{ width := a.width, height := a.height, rgba := a.rgba, generation := a.generation }]
+
 structure WindowApp where
   ui : RelayState
   mods : UInt32 := 0
@@ -378,38 +436,30 @@ structure WindowApp where
   pendingRpcs : List Json := []
   pendingOpenUrl : Option String := none
   pendingAttachPick : Bool := false
-  imageStore : ImageStore := #[]
-  texEntries : List (String × Nat × Nat × Nat) := []
-  /-- Last logical pointer position, used to anchor the `•••` thread menu. -/
+  atlas : ImageAtlas := {}
+  /-- Last logical pointer position, used to anchor the `•••` thread menu & route scroll events. -/
   pointerX : Int := 0
   pointerY : Int := 0
   deriving Inhabited
 
-private def lookupTex (entries : List (String × Nat × Nat × Nat)) (path : String) : Option (Nat × Nat × Nat) :=
-  if path.isEmpty then none
-  else (entries.find? (fun e => e.1 == path)).map (·.2)
-
-/-- Incrementally load any newly-synced avatar or media `.rgba` files into `WindowApp.imageStore`. -/
+/-- Incrementally pack any newly-synced avatar or media `.rgba` files into the single GPU atlas. -/
 private def syncImageCache (w : WindowApp) : IO (WindowApp × Bool) := do
   let mut paths : List String := []
   for c in w.ui.contacts do
-    if !c.avatarPath.isEmpty && (lookupTex w.texEntries c.avatarPath).isNone then
+    if !c.avatarPath.isEmpty && (w.atlas.lookup c.avatarPath).isNone then
       paths := c.avatarPath :: paths
   for m in w.ui.messages do
-    if !m.mediaPath.isEmpty && (lookupTex w.texEntries m.mediaPath).isNone then
+    if !m.mediaPath.isEmpty && (w.atlas.lookup m.mediaPath).isNone then
       paths := m.mediaPath :: paths
   if paths.isEmpty then return (w, false)
-  let mut store := w.imageStore
-  let mut entries := w.texEntries
+  let mut atlas := w.atlas
   let mut loadedAny := false
-  for p in paths do
-    if (lookupTex entries p).isNone then
+  for p in paths.reverse do
+    if (atlas.lookup p).isNone then
       if let some img ← loadRgbaFile p then
-        let texId := store.size
-        store := store.push img
-        entries := (p, texId, img.width, img.height) :: entries
+        atlas := atlas.insert p img
         loadedAny := true
-  return ({ w with imageStore := store, texEntries := entries }, loadedAny)
+  return ({ w with atlas := atlas }, loadedAny)
 
 private def enqueueRpc (w : WindowApp) (req : Json) : WindowApp :=
   { w with pendingRpcs := w.pendingRpcs ++ [req] }
@@ -666,6 +716,29 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       else
         ({ w with ui := { w.ui with shellLayout := lay' } }, none)
     else (w, none)
+  | .scroll _ _ _ dy =>
+    let rawPx : Int := (dy * 3) / subPerPx
+    let deltaPx : Int := if rawPx != 0 then rawPx else if dy > 0 then 28 else if dy < 0 then -28 else 0
+    let sbW : Int := Int.ofNat (if w.ui.shellLayout.sidebarVisible then w.ui.shellLayout.sidebarWidthPx else 0)
+    if w.pointerX < sbW then
+      let visCount := (visibleContacts w.ui).length
+      let rowH : Nat := 54
+      let chromeH : Nat := 38 + 28 + 30 + (if w.ui.selection.selected.length > 1 then 34 else 0) + 34
+      let listH : Nat := logH.toNat - min logH.toNat chromeH
+      let maxScroll : Nat := if visCount * rowH > listH then visCount * rowH - listH else 0
+      let nextInt : Int := Int.ofNat w.ui.rosterScrollPx + deltaPx
+      let nextPx : Nat := min maxScroll (max 0 nextInt).toNat
+      if nextPx != w.ui.rosterScrollPx then
+        ({ w with ui := { w.ui with rosterScrollPx := nextPx } }, full)
+      else (w, none)
+    else
+      let threadCount := (w.ui.messages.filter fun m => m.contactId == w.ui.activeContactId).length
+      let maxThread : Nat := threadCount * 84
+      let nextInt : Int := Int.ofNat w.ui.threadScrollPx - deltaPx
+      let nextPx : Nat := min maxThread (max 0 nextInt).toNat
+      if nextPx != w.ui.threadScrollPx then
+        ({ w with ui := { w.ui with threadScrollPx := nextPx } }, full)
+      else (w, none)
   | .activate hid =>
     if w.ui.kitPalette.isOpen && hid >= paletteRowHitBase then
       let idx := hid - paletteRowHitBase
@@ -745,9 +818,9 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
 
 /-- Render any `RelayState` deterministically to a PNG via `composeRelayScene`. -/
 def renderStatePng (fonts : KitFontBank) (st : RelayState) (outPath : System.FilePath)
-    (wPx : Nat := 1280) (hPx : Nat := 800) : IO Unit := do
-  let atlas0 : Text.GlyphAtlasCache := { pageWidth := 1024, pageHeight := 1024, pad := 1 }
-  let (atlas, _, shellScene, _, _) ← Ui.composeRelayScene (toTreeShaper fonts) atlas0 wPx hPx 120 st
+    (wPx : Nat := 1280) (hPx : Nat := 800) (atlas : ImageAtlas := {}) : IO Unit := do
+  let glyphAtlas0 : Text.GlyphAtlasCache := { pageWidth := 1024, pageHeight := 1024, pad := 1 }
+  let (glyphAtlas, _, shellScene, _, _) ← Ui.composeRelayScene (toTreeShaper fonts) glyphAtlas0 wPx hPx 120 st atlas.lookup atlas.generation
   let sbDevW := st.shellLayout.effectiveSidebarWidthDev 120
   let backdrop : Scene :=
     if sbDevW > 0 then
@@ -758,7 +831,7 @@ def renderStatePng (fonts : KitFontBank) (st : RelayState) (outPath : System.Fil
   let fullScene := backdrop ++ shellScene
   if let some parent := outPath.parent then
     IO.FS.createDirAll parent
-  let (cpuFb, _) := Vulkan.rasterizeScene wPx hPx 0x000000FF atlas fullScene #[]
+  let (cpuFb, _) := Vulkan.rasterizeScene wPx hPx 0x000000FF glyphAtlas fullScene atlas.toImageStore
   let vkCtx : Vulkan.VulkanContext := { width := wPx, height := hPx, framebuffer := cpuFb }
   Vulkan.writeFramebufferPNG vkCtx outPath
 
@@ -870,10 +943,11 @@ def runLiveVerify (sockPath : String) (outDark outLight : System.FilePath) : IO 
   unless ok && !stDark.contacts.isEmpty do
     IO.eprintln s!"relay-shell --live-verify: sync returned 0 contacts (raw={String.ofList (raw.toList.take 200)})"
     return 1
+  let (wLoaded, _) ← syncImageCache { ui := stDark }
   let fonts ← KitFontBank.openDefault
   try
-    renderStatePng fonts stDark outDark
-    renderStatePng fonts { stDark with isDark := false } outLight
+    renderStatePng fonts stDark outDark 1280 800 wLoaded.atlas
+    renderStatePng fonts { stDark with isDark := false } outLight 1280 800 wLoaded.atlas
   finally
     fonts.close
   IO.println s!"relay-shell live-verify: ok (contacts={stDark.contacts.length}, active={stDark.activeContactId}, messages={stDark.messages.length}, mobileSmsConnected={stDark.mobileSmsConnected}, pendingSms={stDark.pendingSmsCount})"
@@ -962,8 +1036,8 @@ def runInteractive : IO Unit := do
                   ui'.messages.length != w.ui.messages.length ||
                   ui'.mobileSmsConnected != w.ui.mobileSmsConnected ||
                   ui'.pendingSmsCount != w.ui.pendingSmsCount ||
-                  ui'.contacts.any (fun c => !c.avatarPath.isEmpty && (lookupTex w.texEntries c.avatarPath).isNone) ||
-                  ui'.messages.any (fun m => !m.mediaPath.isEmpty && (lookupTex w.texEntries m.mediaPath).isNone)) then
+                  ui'.contacts.any (fun c => !c.avatarPath.isEmpty && (w.atlas.lookup c.avatarPath).isNone) ||
+                  ui'.messages.any (fun m => !m.mediaPath.isEmpty && (w.atlas.lookup m.mediaPath).isNone)) then
           w := { w with ui := ui' }
           dirty := true
       let (wImg, imgLoaded) ← syncImageCache w
@@ -979,11 +1053,11 @@ def runInteractive : IO Unit := do
       let sc := max 1 rt.wayland.scale120
       let devW := rt.vulkan.width
       let devH := rt.vulkan.height
-      let fv ← Ui.composeRelayScene shaper rt.atlas devW devH sc rt.app.ui (lookupTex rt.app.texEntries)
+      let fv ← Ui.composeRelayScene shaper rt.atlas devW devH sc rt.app.ui rt.app.atlas.lookup rt.app.atlas.generation
       return (fv, [])
 
     let rtFinal ← Runtime.runWindow rt0 stepWindowEvent viewFrame
-      (pollFrame := pollFrame) (images := fun w => w.imageStore)
+      (pollFrame := pollFrame) (images := fun w => w.atlas.toImageStore)
     Runtime.shutdownRuntime rtFinal
   finally
     fonts.close

@@ -100,8 +100,12 @@ def widMsgReplyBase : Nat := 100000   -- 100000 + msg.id
 def widMsgHeartBase : Nat := 200000   -- 200000 + msg.id
 def widMsgLinkBase : Nat := 300000    -- 300000 + msg.id (open first URL in message)
 
-/-- Pure texture lookup (`filePath → (texId, widthPx, heightPx)`) for circular avatars & inline media. -/
-abbrev TexLookup := String → Option (Nat × Nat × Nat)
+/-- Pure texture lookup (`filePath → Rect` inside the single GPU atlas at `tex = 0`). -/
+abbrev TexLookup := String → Option Rect
+
+/-- Collapse newlines/tabs/CRs into single spaces so 1-line previews never render tofu boxes. -/
+private def sanitizePreview (s : String) : String :=
+  ((s.replace "\r\n" " ").replace "\n" " ").replace "\r" " " |>.replace "\t" " "
 
 /-- Extract the first `http://` or `https://` URL in a message body, if any. -/
 def extractFirstUrl? (s : String) : Option String := Id.run do
@@ -345,15 +349,15 @@ private def vectorIconButton (wid : Nat) (paths : List (List (Int × Int))) (wPx
     [vectorGlyph paths (if hovered then hovFg else fg) icPx]
     (if wid == 0 then none else some wid)
 
-/-- Circular avatar: renders real profile/group photo via `WidgetPayload.image` when cached,
-else a crisp group illustration when `isGroup = true`, or monogram otherwise. -/
+/-- Circular avatar: renders real profile/group photo via `WidgetPayload.image` (GPU slot `0` atlas)
+when cached, else a crisp group illustration when `isGroup = true`, or monogram otherwise. -/
 private def contactAvatar (theme : Theme) (name : String) (isGroup : Bool) (avatarPath : String)
-    (texLookup : TexLookup) (ch : Channel) (size : Nat) : WidgetNode :=
+    (texLookup : TexLookup) (atlasGen : Nat) (ch : Channel) (size : Nat) : WidgetNode :=
   match texLookup avatarPath with
-  | some (texId, iw, ih) =>
+  | some srcRect =>
     WidgetNode.mk none false false
       (BoxStyle.row 0 |>.withFixedSize (pxToSub size) (pxToSub size))
-      (.image texId ⟨0, 0, (iw : Int), (ih : Int)⟩ (pxToSub (size / 2)) 0)
+      (.image 0 srcRect (pxToSub (size / 2)) atlasGen)
       []
   | none =>
     let tint := channelTint theme ch
@@ -546,20 +550,20 @@ def buildThreadContextMenu (st : RelayState) (x y : Int) : ContextMenuState :=
 -- 3. Middle Conversation Roster Column (`284px`)
 -- =============================================================================
 
-/-- Round contact avatar (`size` px): real circular photo when cached, else group illustration or monogram,
-with a small channel badge on its bottom-right edge. -/
+/-- Round contact avatar (`size` px): real circular photo from GPU slot-0 atlas when cached,
+else group illustration or monogram, with a small channel badge on its bottom-right edge. -/
 private def rosterAvatar (theme : Theme) (name : String) (isGroup : Bool) (avatarPath : String)
-    (texLookup : TexLookup) (ch : Channel) (size : Nat) (ringCol : Color) : WidgetNode :=
+    (texLookup : TexLookup) (atlasGen : Nat) (ch : Channel) (size : Nat) (ringCol : Color) : WidgetNode :=
   let pal := theme.palette
   let tint := channelTint theme ch
   let badge : Nat := 14
   match texLookup avatarPath with
-  | some (texId, iw, ih) =>
+  | some srcRect =>
     WidgetNode.box
       (BoxStyle.col 0 |>.withFixedSize (pxToSub size) (pxToSub size))
       [ WidgetNode.mk none false false
           (BoxStyle.row 0 |>.withFixedSize (pxToSub size) (pxToSub size))
-          (.image texId ⟨0, 0, (iw : Int), (ih : Int)⟩ (pxToSub (size / 2)) 0)
+          (.image 0 srcRect (pxToSub (size / 2)) atlasGen)
           [] ]
   | none =>
     let inner : WidgetNode :=
@@ -596,9 +600,10 @@ private def rosterAvatar (theme : Theme) (name : String) (isGroup : Bool) (avata
               (BorderStyle.uniform (pxToSub 1) ringCol)
               [channelIcon ch tint 9] ] ]
 
-/-- Frosted sidebar conversation row: transparent default bg so Wayland blur shines through,
-real photo / group illustration / monogram avatar, channel icon next to name, preview, and unread pill. -/
-private def buildRosterRow (st : RelayState) (theme : Theme) (texLookup : TexLookup) (rosterW : Nat) (c : ContactSummary) : WidgetNode :=
+/-- Orb-inspired frosted sidebar conversation row: airy height (`54px`), calm translucent selection,
+real photo / group illustration / monogram avatar, muted Orb-style unread pill, and sanitized 1-line preview. -/
+private def buildRosterRow (st : RelayState) (theme : Theme) (texLookup : TexLookup) (atlasGen : Nat)
+    (rosterW : Nat) (c : ContactSummary) : WidgetNode :=
   let pal := theme.palette
   let cidStr := toString c.id
   let isActive := c.id == st.activeContactId
@@ -606,60 +611,66 @@ private def buildRosterRow (st : RelayState) (theme : Theme) (texLookup : TexLoo
   let isHovered := st.hoveredHitId == some (widRosterBase + c.id)
   let rowBg : Color :=
     if isActive || isSelected then
-      (if theme.isDark then 0xFFFFFF18 else 0x00000012)
+      (if theme.isDark then 0xFFFFFF15 else 0x00000010)
     else if isHovered then
-      (if theme.isDark then 0xFFFFFF0D else 0x0000000A)
+      (if theme.isDark then 0xFFFFFF0B else 0x00000008)
     else 0x00000000
   let badgeRing : Color :=
-    if isActive || isSelected then (if theme.isDark then 0x28282CFF else 0xE4E4E2FF)
-    else (if theme.isDark then 0x1A1A1DFF else 0xF0F0EEFF)
+    if isActive || isSelected then (if theme.isDark then 0x26282AFF else 0xE6E6E3FF)
+    else (if theme.isDark then 0x181A1BFF else 0xF2F2EFFF)
   let unread := c.unreadLocal > 0
   let hasRealAvatar := (texLookup c.avatarPath).isSome
-  let avatar := rosterAvatar theme c.displayName c.isGroup c.avatarPath texLookup c.lastChannel 38 badgeRing
+  let avatarSize : Nat := 36
+  let avatar := rosterAvatar theme c.displayName c.isGroup c.avatarPath texLookup atlasGen c.lastChannel avatarSize badgeRing
 
-  let innerW : Nat := rosterW - 12 - 18 - 38 - 10
-  let timeW : Nat := 40
+  let innerW : Nat := rosterW - 16 - 16 - avatarSize - 10
+  let timeW : Nat := 38
   let nameSt : TextStyle :=
     { Theme.bodyText theme with
-      sizeSub := pxToSub 13, lineHeightSub := pxToSub 18
-      weight := if unread then 600 else 500, color := pal.textStrong }
+      sizeSub := pxToSub 13, lineHeightSub := pxToSub 17
+      weight := if unread || isActive then 500 else 400
+      color := if unread || isActive then pal.textStrong else pal.textPrimary }
   let starSt : TextStyle := { nameSt with weight := 400, color := pal.warning }
   let timeSt : TextStyle :=
     { Theme.mutedText theme with
-      sizeSub := pxToSub 11, lineHeightSub := pxToSub 16, weight := 400
-      color := if unread then pal.accent else pal.textFaint }
-  let nameChars : Nat := max 8 ((innerW - timeW - (if hasRealAvatar then 22 else 8)) / 7)
+      sizeSub := pxToSub 11, lineHeightSub := pxToSub 15, weight := 400
+      color := if unread then pal.textSecondary else pal.textFaint }
+  let nameChars : Nat := max 8 ((innerW - timeW - (if hasRealAvatar then 20 else 8)) / 7)
   let topLine :=
     WidgetNode.box
-      (BoxStyle.row (pxToSub 5) |>.withAlign .center |>.withJustify .spaceBetween
-        |>.withFixedSize (pxToSub innerW) (pxToSub 18))
+      (BoxStyle.row (pxToSub 4) |>.withAlign .center |>.withJustify .spaceBetween
+        |>.withFixedSize (pxToSub innerW) (pxToSub 17))
       [ WidgetNode.box (BoxStyle.row (pxToSub 4) |>.withAlign .center)
-          ([ measuredLabel (pxToSub 18)
+          ([ measuredLabel (pxToSub 17)
               ((if c.isPinned then [unshapedRun starSt "★ "] else []) ++
                 [unshapedRun nameSt (truncateChars c.displayName (if c.isPinned then nameChars - 2 else nameChars))]) ]
             ++ (if hasRealAvatar then [channelIcon c.lastChannel (channelTint theme c.lastChannel) 10] else []))
-      , WidgetNode.box (BoxStyle.row 0 |>.withJustify .end_ |>.withFixedSize (pxToSub timeW) (pxToSub 16))
-          [measuredLabel (pxToSub 16) [unshapedRun timeSt c.lastTimeLabel]] ]
+      , WidgetNode.box (BoxStyle.row 0 |>.withJustify .end_ |>.withFixedSize (pxToSub timeW) (pxToSub 15))
+          [measuredLabel (pxToSub 15) [unshapedRun timeSt c.lastTimeLabel]] ]
 
   let prefixTxt :=
     if c.lastOutgoing then (if c.queuedCount > 0 then "Queued: " else "You: ") else ""
-  let pillW : Nat := if unread then (if c.unreadLocal >= 10 then 26 else 18) else 0
+  let pillW : Nat := if unread then (if c.unreadLocal >= 10 then 24 else 18) else 0
   let prevSt : TextStyle :=
     { Theme.mutedText theme with
       sizeSub := pxToSub 12, lineHeightSub := pxToSub 16, weight := 400
       color := if unread then pal.textSecondary else pal.textMuted }
   let prefSt : TextStyle :=
     { prevSt with color := if c.queuedCount > 0 && c.lastOutgoing then pal.warning else pal.textFaint }
+  let cleanBody := sanitizePreview c.lastBody
   let prevChars : Nat := max 8 ((innerW - pillW - 8) / 6)
+  -- Orb-style calm translucent unread count pill (like Orb's Inbox `19` pill)
+  let pillBg : Color := if theme.isDark then 0xFFFFFF1C else 0x00000014
+  let pillFg : Color := if theme.isDark then 0xD4D7DCFF else 0x3C3F44FF
   let pill : List WidgetNode :=
     if unread then
       let pSt : TextStyle :=
-        { Theme.bodyText theme with
-          sizeSub := pxToSub 10, lineHeightSub := pxToSub 14, weight := 600, color := pal.sendFg }
+        { Theme.telemetryNumberText theme with
+          sizeSub := pxToSub 10, lineHeightSub := pxToSub 14, weight := 500, color := pillFg }
       [ WidgetNode.rrect
           (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center
             |>.withFixedSize (pxToSub pillW) (pxToSub 16))
-          pal.accent (CornerRadii.uniform (pxToSub 8)) BorderStyle.none
+          pillBg (CornerRadii.uniform (pxToSub 8)) BorderStyle.none
           [measuredLabel (pxToSub 14) [unshapedRun pSt (if c.unreadLocal > 99 then "99" else toString c.unreadLocal)]] ]
     else []
   let botLine :=
@@ -669,24 +680,24 @@ private def buildRosterRow (st : RelayState) (theme : Theme) (texLookup : TexLoo
       ([ WidgetNode.box ({ BoxStyle.row 0 with clip := true, maxWidth := pxToSub (innerW - pillW - 6) })
           [measuredLabel (pxToSub 16)
             ((if prefixTxt.isEmpty then [] else [unshapedRun prefSt prefixTxt]) ++
-              [unshapedRun prevSt (truncateChars c.lastBody (prevChars - prefixTxt.length))])] ]
+              [unshapedRun prevSt (truncateChars cleanBody (prevChars - prefixTxt.length))])] ]
         ++ pill)
 
   WidgetNode.box
     (BoxStyle.col 0
-      |>.withPadding (Edges.trbl (pxToSub 1) (pxToSub 6) (pxToSub 1) (pxToSub 6))
-      |>.withFixedSize (pxToSub rosterW) (pxToSub 58))
+      |>.withPadding (Edges.trbl (pxToSub 1) (pxToSub 8) (pxToSub 1) (pxToSub 8))
+      |>.withFixedSize (pxToSub rosterW) (pxToSub 54))
     [ WidgetNode.rrect
         (BoxStyle.row (pxToSub 10)
-          |>.withPadding (symPad (pxToSub 9) (pxToSub 9))
+          |>.withPadding (symPad (pxToSub 8) (pxToSub 8))
           |>.withAlign .center
-          |>.withFixedSize (pxToSub (rosterW - 12)) (pxToSub 56))
+          |>.withFixedSize (pxToSub (rosterW - 16)) (pxToSub 52))
         rowBg
-        (CornerRadii.uniform (pxToSub 10))
+        (CornerRadii.uniform (pxToSub 8))
         BorderStyle.none
         [ avatar
         , WidgetNode.box
-            (BoxStyle.col (pxToSub 3) |>.withFixedSize (pxToSub innerW) (pxToSub 37))
+            (BoxStyle.col (pxToSub 2) |>.withFixedSize (pxToSub innerW) (pxToSub 35))
             [topLine, botLine] ]
         (some (widRosterBase + c.id)) ]
 
@@ -730,32 +741,28 @@ private def channelFilterPill (wid : Nat) (ch : Channel) (connected active hover
     ([channelIcon ch icCol 14] ++ alertDot)
     (some wid)
 
-/-- Unified frosted left pane: top bar (`Relay` + search + sync), calm Inbox segmented strip,
-4-channel icon strip (no duplicate `All`, no green dot noise), frosted Messages list, and `Razr` footer. -/
-private def buildFrostedInboxSidebar (st : RelayState) (theme : Theme) (texLookup : TexLookup) (sbW logH : Nat) : WidgetNode :=
+/-- Orb-inspired frosted left pane: minimalist icon-only topbar (sidebar toggle + search on left,
+refresh on right), calm Inbox filter strip, quiet 4-channel icon strip, scrollable frosted Messages
+list with translucent scrollbar thumb, and minimal Razr footer. -/
+private def buildFrostedInboxSidebar (st : RelayState) (theme : Theme) (texLookup : TexLookup)
+    (atlasGen : Nat) (sbW logH : Nat) : WidgetNode :=
   let pal := theme.palette
-  let titleSt : TextStyle :=
-    { Theme.bodyText theme with
-      sizeSub := pxToSub 13, lineHeightSub := pxToSub 18, weight := 600, color := pal.textStrong }
 
-  -- 1. Top bar (`35px`): Relay title + Search + Sync
+  -- 1. Orb-style minimalist top bar (`38px`): left [panel-left, search], right [refresh]
   let topbar :=
     WidgetNode.box
-      (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub 35))
-      [ WidgetNode.box
-          (BoxStyle.row (pxToSub 6)
-            |>.withPadding (symPad (pxToSub 12) 0)
-            |>.withAlign .center
-            |>.withJustify .spaceBetween
-            |>.withFixedSize (pxToSub sbW) (pxToSub 34))
-          [ measuredLabel (pxToSub 18) [unshapedRun titleSt "Relay"]
-          , WidgetNode.box (BoxStyle.row (pxToSub 2) |>.withAlign .center)
-              [ iconButton widOpenPalette "search" 24 24 13 pal.textMuted pal.textStrong
-                  (st.hoveredHitId == some widOpenPalette)
-              , iconButton widSyncNow "refresh" 24 24 13 pal.textMuted pal.textStrong
-                  (st.hoveredHitId == some widSyncNow) ] ]
-      , WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub sbW) (pxToSub 1))
-          pal.borderSubtle CornerRadii.zero ]
+      (BoxStyle.row (pxToSub 6)
+        |>.withPadding (Edges.trbl (pxToSub 6) (pxToSub 12) (pxToSub 2) (pxToSub 12))
+        |>.withAlign .center
+        |>.withJustify .spaceBetween
+        |>.withFixedSize (pxToSub sbW) (pxToSub 38))
+      [ WidgetNode.box (BoxStyle.row (pxToSub 4) |>.withAlign .center)
+          [ iconButton topbarToggleHitId "sidebar" 26 26 14 pal.textMuted pal.textStrong
+              (st.hoveredHitId == some topbarToggleHitId)
+          , iconButton widOpenPalette "search" 26 26 14 pal.textMuted pal.textStrong
+              (st.hoveredHitId == some widOpenPalette) ]
+      , iconButton widSyncNow "refresh" 26 26 13 pal.textMuted pal.textStrong
+          (st.hoveredHitId == some widSyncNow) ]
 
   -- 2. Calm Inbox filter bar (`28px`): primary All / Unread / ★ + quiet secondary OTP / Arch
   let favCount := totalFavoritesCount st
@@ -862,30 +869,60 @@ private def buildFrostedInboxSidebar (st : RelayState) (theme : Theme) (texLooku
           , measuredLabel (pxToSub 16) [unshapedRun footSt footLabel] ]
           (some widSidebarFooter) ]
 
-  -- 6. Frosted Messages list
-  let listH : Nat := logH - min logH (35 + 28 + 30 + batchH + footerH)
-  let maxRows : Nat := max 1 (listH / 58)
-  let vis := (visibleContacts st).take maxRows
+  -- 6. Scrollable Frosted Messages list (`54px` rows) + thin Orb-style scrollbar thumb
+  let rowH : Nat := 54
+  let listH : Nat := logH - min logH (38 + 28 + 30 + batchH + footerH)
+  let allVis := visibleContacts st
+  let totalH : Nat := allVis.length * rowH
+  let maxScroll : Nat := if totalH > listH then totalH - listH else 0
+  let scrollPx : Nat := min st.rosterScrollPx maxScroll
+  let startIdx : Nat := scrollPx / rowH
+  let visibleCap : Nat := max 1 (listH / rowH + 1)
+  let vis := (allVis.drop startIdx).take visibleCap
+  let needsScroll := totalH > listH && listH > 24
+  let contentW : Nat := if needsScroll then sbW - 6 else sbW
   let rowsNodes : List WidgetNode :=
-    if vis.isEmpty then
+    if allVis.isEmpty then
       let emptySt : TextStyle :=
         { Theme.mutedText theme with
           sizeSub := pxToSub 12, lineHeightSub := pxToSub 16, color := pal.textMuted }
       [ WidgetNode.box
           (BoxStyle.col (pxToSub 6) |>.withPadding (symPad (pxToSub 16) (pxToSub 24))
-            |>.withFixedSize (pxToSub sbW) (pxToSub 80))
-          [labelNode (sbW - 32) 18 emptySt "No conversations in this filter"] ]
+            |>.withFixedSize (pxToSub contentW) (pxToSub 80))
+          [labelNode (contentW - 32) 18 emptySt "No conversations in this filter"] ]
     else
-      vis.map (buildRosterRow st theme texLookup sbW)
+      vis.map (buildRosterRow st theme texLookup atlasGen contentW)
+
+  let listArea : WidgetNode :=
+    if needsScroll then
+      let trackH : Nat := listH - 8
+      let thumbH : Nat := max 24 (min trackH ((trackH * listH) / max 1 totalH))
+      let thumbTop : Nat :=
+        if maxScroll == 0 then 0
+        else ((trackH - thumbH) * scrollPx) / maxScroll
+      let thumbCol : Color := if theme.isDark then 0xFFFFFF2A else 0x00000024
+      WidgetNode.box
+        (BoxStyle.row 0 |>.withFixedSize (pxToSub sbW) (pxToSub listH))
+        [ WidgetNode.box
+            ({ (BoxStyle.col 0 |>.withFixedSize (pxToSub contentW) (pxToSub listH)) with clip := true })
+            rowsNodes
+        , WidgetNode.box
+            (BoxStyle.col 0
+              |>.withPadding (Edges.trbl (pxToSub (4 + thumbTop)) (pxToSub 2) 0 (pxToSub 1))
+              |>.withFixedSize (pxToSub 6) (pxToSub listH))
+            [ WidgetNode.rrect
+                (BoxStyle.row 0 |>.withFixedSize (pxToSub 3) (pxToSub thumbH))
+                thumbCol
+                (CornerRadii.uniform (pxToSub 2))
+                BorderStyle.none ] ]
+    else
+      WidgetNode.box
+        ({ (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub listH)) with clip := true })
+        rowsNodes
 
   WidgetNode.box
     (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub logH) |>.withBg pal.sidebar)
-    ([topbar, inboxBar, chanBar] ++ batchStrip ++ [
-      WidgetNode.box
-        ({ (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub listH)) with clip := true })
-        rowsNodes,
-      footer
-    ])
+    ([topbar, inboxBar, chanBar] ++ batchStrip ++ [listArea, footer])
 
 -- =============================================================================
 -- 4. Right Conversation Thread, Bridge Health Sheet & Native Composer
@@ -918,7 +955,7 @@ def threadColW (chatW : Nat) : Nat := min 720 (chatW - min chatW 48)
   text, right-aligned, with its time under the last card of a run;
 - unread is a `3px` accent rail, queued / failed an amber / red card outline;
 - Reply / Heart appear in the free gutter only while the row is hovered. -/
-private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : TexLookup) (chatW : Nat)
+private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : TexLookup) (atlasGen : Nat) (chatW : Nat)
     (contactName : String) (prev? next? : Option ChatMessage) (m : ChatMessage)
     : WidgetNode × Nat :=
   let pal := theme.palette
@@ -944,18 +981,20 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
   let mediaInfo? := texLookup m.mediaPath
   let mediaNode : List WidgetNode :=
     match mediaInfo? with
-    | some (texId, iw, ih) =>
+    | some srcRect =>
+      let iw := srcRect.w.toNat
+      let ih := srcRect.h.toNat
       let dispW := min 260 (max 48 (if m.mediaW > 0 then m.mediaW else iw))
       let dispH := min 180 (max 48 (if m.mediaH > 0 then m.mediaH else ih))
       [ WidgetNode.box (BoxStyle.row 0 |>.withPadding (Edges.trbl 0 0 (pxToSub 4) 0))
           [ WidgetNode.mk none false false
               (BoxStyle.row 0 |>.withFixedSize (pxToSub dispW) (pxToSub dispH))
-              (.image texId ⟨0, 0, (iw : Int), (ih : Int)⟩ (pxToSub 10) 0)
+              (.image 0 srcRect (pxToSub 10) atlasGen)
               [] ] ]
     | none => []
   let mediaH : Nat :=
     match mediaInfo? with
-    | some (_, _, ih) => min 180 (max 48 (if m.mediaH > 0 then m.mediaH else ih)) + 4
+    | some srcRect => min 180 (max 48 (if m.mediaH > 0 then m.mediaH else srcRect.h.toNat)) + 4
     | none => 0
   let lines := wrapTextLines m.body ((maxTextW - 24) / 7) 60
   let lineH : Nat := 20
@@ -979,7 +1018,8 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
     let s := m.replyToSender.trimAscii.toString
     if s.isEmpty || (s.length >= 28 && (s.splitOn "-").length >= 4) then ""
     else s
-  let quoteLabel := if cleanQuoteSender.isEmpty then m.replyToText else s!"{cleanQuoteSender}: {m.replyToText}"
+  let cleanQuoteText := sanitizePreview m.replyToText
+  let quoteLabel := if cleanQuoteSender.isEmpty then cleanQuoteText else s!"{cleanQuoteSender}: {cleanQuoteText}"
   let quoteNode : List WidgetNode :=
     if hasQuote then
       let qSt : TextStyle :=
@@ -1164,7 +1204,7 @@ private def buildBridgeSheetView (st : RelayState) (theme : Theme) (chatW bodyH 
          "Sync Bridges & Probe Razr Now" false theme
      ])
 
-private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup : TexLookup) (chatW stageH : Nat) : WidgetNode :=
+private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup : TexLookup) (atlasGen : Nat) (chatW stageH : Nat) : WidgetNode :=
   let pal := theme.palette
   let activeC := activeContact? st
   let titleTxt := activeC.map (·.displayName) |>.getD "Relay Unified Inbox"
@@ -1205,7 +1245,7 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
             |>.withBg pal.header)
           [ WidgetNode.box
               (BoxStyle.row (pxToSub 8) |>.withAlign .center)
-              ([ contactAvatar theme titleTxt isGroup avatarPath texLookup (activeC.map (·.lastChannel) |>.getD .telegram) 24
+              ([ contactAvatar theme titleTxt isGroup avatarPath texLookup atlasGen (activeC.map (·.lastChannel) |>.getD .telegram) 24
                , measuredLabel (pxToSub 18) [unshapedRun titleSt (truncateChars titleTxt 32)] ]
                ++ (if isPinned then [icon "star" pal.warning 11] else [])
                ++ [channelIconsRow theme contactChs 13])
@@ -1263,14 +1303,17 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
     let contactName := activeC.map (·.displayName) |>.getD ""
     let threadMsgs := (st.messages.filter fun m => m.contactId == st.activeContactId).toArray
     let builtAll : List (WidgetNode × Nat) := (List.range threadMsgs.size).map fun i =>
-      buildMessageBubble st theme texLookup chatW contactName
+      buildMessageBubble st theme texLookup atlasGen chatW contactName
         (if i == 0 then none else threadMsgs[i - 1]?) threadMsgs[i + 1]? threadMsgs[i]!
     let budgetH : Nat := timelineH - min timelineH 12
     let fittingRev : List WidgetNode := Id.run do
+      let mut skipped : Nat := 0
       let mut used : Nat := 0
       let mut acc : List WidgetNode := []
       for (node, h) in builtAll.reverse do
-        if used + h <= budgetH || acc.isEmpty then
+        if skipped + h <= st.threadScrollPx then
+          skipped := skipped + h
+        else if used + h <= budgetH || acc.isEmpty then
           acc := node :: acc
           used := used + h
         else break
@@ -1368,8 +1411,9 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
 -- 5. Unified 2-Pane Frosted Scene Composer & `AppShellFrameSpec` Compat
 -- =============================================================================
 
-def buildStageWidget (st : RelayState) (theme : Theme) (stageW stageH : Nat) (texLookup : TexLookup := fun _ => none) : WidgetNode :=
-  buildConversationPane st theme texLookup stageW stageH
+def buildStageWidget (st : RelayState) (theme : Theme) (stageW stageH : Nat)
+    (texLookup : TexLookup := fun _ => none) (atlasGen : Nat := 0) : WidgetNode :=
+  buildConversationPane st theme texLookup atlasGen stageW stageH
 
 def buildAppShellSpec (st : RelayState) (winW winH : Nat) : AppShellFrameSpec :=
   let theme := resolveTheme .operational (if st.isDark then .dark else .light) (frosted := true)
@@ -1400,7 +1444,8 @@ def buildAppShellSpec (st : RelayState) (winW winH : Nat) : AppShellFrameSpec :=
 - Right pane: 100% opaque `pal.canvas` spacious conversation thread, plus floating
   `ContextMenu` and `Cmd+K` `CommandPalette` overlays. -/
 def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
-    (devW devH scale120 : Nat) (st : RelayState) (texLookup : TexLookup := fun _ => none) :
+    (devW devH scale120 : Nat) (st : RelayState)
+    (texLookup : TexLookup := fun _ => none) (atlasGen : Nat := 0) :
     IO (α × Color × Scene × List (EntityId × Rect) × List EntityId) := do
   let theme := resolveTheme .operational (if st.isDark then .dark else .light) (frosted := true)
   let sc := max 1 scale120
@@ -1424,7 +1469,7 @@ def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
 
   -- 2. Frosted left Messages sidebar + `1px` vertical divider
   if st.shellLayout.sidebarVisible && sbLogW > 0 then
-    let sbNode := buildFrostedInboxSidebar st theme texLookup sbLogW logH
+    let sbNode := buildFrostedInboxSidebar st theme texLookup atlasGen sbLogW logH
     let (ac1, sbOut) ← renderPlacedWidget shape atlas sc theme focus 0 0 sbLogW logH sbNode
     atlas := ac1
     let divW : Int := max 1 ((sc : Int) / 120)
@@ -1435,7 +1480,7 @@ def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
 
   -- 3. Right spacious Conversation Thread pane
   if stageDevW > 0 then
-    let chatNode := buildConversationPane st theme texLookup stageLogW logH
+    let chatNode := buildConversationPane st theme texLookup atlasGen stageLogW logH
     let (ac2, stgOut) ← renderPlacedWidget shape atlas sc theme focus (sbLogW : Int) 0 stageLogW logH chatNode
     atlas := ac2
     scene := scene ++ #[.clipPush ⟨(sbDevW : Int), 0, (stageDevW : Int), (devH : Int)⟩] ++
