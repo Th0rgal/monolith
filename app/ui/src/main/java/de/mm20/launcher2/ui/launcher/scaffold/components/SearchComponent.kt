@@ -72,11 +72,13 @@ internal class SearchComponent(
                     available: Offset,
                     source: NestedScrollSource,
                 ): Offset {
-                    searchVM.bestMatch.value = null
-                    state.isSearchBarFocused = false
-                    state.onComponentScroll(
-                        if (reverse) consumed.y else -consumed.y,
-                    )
+                    if (consumed.y != 0f) {
+                        searchVM.bestMatch.value = null
+                        state.isSearchBarFocused = false
+                        state.onComponentScroll(
+                            if (reverse) consumed.y else -consumed.y,
+                        )
+                    }
                     return super.onPostScroll(consumed, available, source)
                 }
             }

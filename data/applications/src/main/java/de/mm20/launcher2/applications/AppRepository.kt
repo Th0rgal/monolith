@@ -202,8 +202,6 @@ internal class AppRepositoryImpl(
     }
 
     private fun getApplications(packageName: String?, userHandle: UserHandle): List<LauncherApp> {
-        if (packageName == context.packageName) return emptyList()
-
         return try {
             launcherApps.getActivityList(packageName, userHandle)
                 .mapNotNull { getApplication(it) }
@@ -216,9 +214,8 @@ internal class AppRepositoryImpl(
     private fun getApplication(
         launcherActivityInfo: LauncherActivityInfo
     ): LauncherApp? {
-        if (launcherActivityInfo.applicationInfo.packageName == context.packageName && !context.packageName.endsWith(
-                ".debug"
-            )
+        if (launcherActivityInfo.applicationInfo.packageName == context.packageName &&
+            launcherActivityInfo.componentName.className.endsWith(".LauncherActivity")
         ) return null
         return LauncherApp(context, launcherActivityInfo)
     }
