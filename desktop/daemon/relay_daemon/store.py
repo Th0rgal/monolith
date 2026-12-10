@@ -1110,10 +1110,10 @@ class RelayDesktopStore:
                 int(r["contact_id"])
                 for r in conn.execute(
                     """
-                    SELECT contact_id
+                    SELECT DISTINCT contact_id
                     FROM messages
                     WHERE is_outgoing = 0 AND TRIM(sender) != ''
-                    GROUP BY contact_id
+                    GROUP BY contact_id, channel
                     HAVING COUNT(DISTINCT LOWER(TRIM(sender))) >= 2
                     """
                 ).fetchall()

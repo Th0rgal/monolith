@@ -778,6 +778,7 @@ class RelaySyncEngine:
             return None
         try:
             req = urllib.request.Request(url, method="GET")
+            req.add_header("User-Agent", "RelayDesktop/0.2")
             if token:
                 req.add_header("Authorization", f"Bearer {token}")
             with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
