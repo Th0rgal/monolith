@@ -378,9 +378,12 @@ object RelayStore {
         body: String,
         replyToSender: String = "",
         replyToText: String = "",
+        kind: RelayAttachments.Kind = RelayAttachments.Kind.TEXT,
+        mediaPath: String? = null,
     ) {
         val database = db(context)
         val now = System.currentTimeMillis()
+        val hasMedia = !mediaPath.isNullOrBlank()
         val cv = ContentValues().apply {
             put("contact_id", contactId)
             put("channel", channel.code)
@@ -391,11 +394,11 @@ object RelayStore {
             put("is_outgoing", 1)
             put("is_read_locally", 1)
             put("is_read_receipt_sent", 1)
-            put("kind", RelayAttachments.Kind.TEXT.dbValue)
+            put("kind", kind.dbValue)
             put("ephemeral", RelayAttachments.Ephemeral.NONE.dbValue)
-            put("state", RelayAttachments.State.FINAL.dbValue)
+            put("state", if (hasMedia) RelayAttachments.State.AVAILABLE.dbValue else RelayAttachments.State.FINAL.dbValue)
             putNull("media_sha256")
-            putNull("media_path")
+            if (hasMedia) put("media_path", mediaPath) else putNull("media_path")
             putNull("media_msg_id")
             if (replyToSender.isNotBlank()) put("reply_to_sender", replyToSender.trim()) else putNull("reply_to_sender")
             if (replyToText.isNotBlank()) put("reply_to_text", replyToText.trim().take(240)) else putNull("reply_to_text")

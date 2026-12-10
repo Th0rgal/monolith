@@ -14,8 +14,10 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -1651,8 +1653,10 @@ private fun RelayThreadView(
     var replyTarget by remember(contact.id) { mutableStateOf<RelayMessage?>(null) }
     val composerFocusRequester = remember { FocusRequester() }
     var isSending by remember { mutableStateOf(false) }
-    var showLocationPicker by remember { mutableStateOf(false) }
+    var showAttachMenu by remember(contact.id) { mutableStateOf(false) }
+    var showLocationSubmenu by remember(contact.id) { mutableStateOf(false) }
     var isSharingLocation by remember { mutableStateOf(false) }
+    var isSendingAttachment by remember { mutableStateOf(false) }
     val activeLiveShare by RelayLocationSharer.activeShare.collectAsState()
     var showOverflowMenu by remember { mutableStateOf(false) }
     var highlightedMessageId by remember(contact.id, initialHighlightMessageId) {
@@ -2675,57 +2679,180 @@ private fun RelayThreadView(
                     )
                 }
             }
-            if (showLocationPicker && selectedIdentity != null) {
-                val target = selectedIdentity!!
-                val supportsLive = RelayLocationSharer.supportsLiveLocation(target.channel)
-                val options: List<Pair<String, Int>> = buildList {
-                    add("Current pin" to 0)
-                    if (supportsLive) {
-                        add("Live 15m" to 900)
-                        add("Live 1h" to 3600)
-                        add("Live 8h" to 28800)
+            val attachBusy = isSharingLocation || isSendingAttachment
+            val dispatchPickedUri: (Uri) -> Unit = { pickedUri ->
+                val target = selectedIdentity
+                if (target != null && !attachBusy) {
+                    val caption = draft
+                    isSendingAttachment = true
+                    showAttachMenu = false
+                    showLocationSubmenu = false
+                    coroutineScope.launch {
+                        val (ok, err) = withContext(Dispatchers.IO) {
+                            RelayBridgeClient.sendAttachmentBlocking(
+                                context = context,
+                                contactId = contact.id,
+                                identity = target,
+                                uri = pickedUri,
+                                caption = caption,
+                            )
+                        }
+                        isSendingAttachment = false
+                        if (ok) {
+                            if (caption.isNotBlank()) draft = ""
+                        } else {
+                            Toast.makeText(
+                                context,
+                                err ?: "Could not send attachment",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
                     }
                 }
-                androidx.compose.foundation.lazy.LazyRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    items(options) { (label, durationSec) ->
-                        Text(
-                            text = if (isSharingLocation) "…" else label,
-                            fontFamily = OrbBodyFontFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.fgStrong,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(palette.surface)
-                                .border(0.75.dp, palette.border, RoundedCornerShape(999.dp))
-                                .clickable(enabled = !isSharingLocation) {
-                                    isSharingLocation = true
-                                    coroutineScope.launch {
-                                        val (ok, err) = RelayLocationSharer.shareLocation(
-                                            context = context,
-                                            contactId = contact.id,
-                                            identity = target,
-                                            liveDurationSec = durationSec,
-                                        )
-                                        isSharingLocation = false
-                                        showLocationPicker = false
-                                        if (!ok) {
-                                            Toast.makeText(
-                                                context,
-                                                err ?: "Could not share location",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
+            }
+            val photoPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.GetContent(),
+            ) { uri ->
+                if (uri != null) dispatchPickedUri(uri)
+            }
+            val filePickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) dispatchPickedUri(uri)
+            }
+
+            if (showAttachMenu && selectedIdentity != null) {
+                val target = selectedIdentity!!
+                val supportsLocation = target.channel != RelayChannel.SMS || target.phoneOrHandle.isNotBlank()
+                val supportsLive = RelayLocationSharer.supportsLiveLocation(target.channel)
+                if (!showLocationSubmenu) {
+                    androidx.compose.foundation.lazy.LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        item(key = "attach_photo") {
+                            Text(
+                                text = if (isSendingAttachment) "Sending…" else "Photo",
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.fgStrong,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(palette.surface)
+                                    .border(0.75.dp, palette.border, RoundedCornerShape(999.dp))
+                                    .clickable(enabled = !attachBusy) {
+                                        photoPickerLauncher.launch("image/*")
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                        item(key = "attach_file") {
+                            Text(
+                                text = "File",
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.fgStrong,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(palette.surface)
+                                    .border(0.75.dp, palette.border, RoundedCornerShape(999.dp))
+                                    .clickable(enabled = !attachBusy) {
+                                        filePickerLauncher.launch(arrayOf("*/*"))
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                        if (supportsLocation) {
+                            item(key = "attach_location") {
+                                Text(
+                                    text = "Location",
+                                    fontFamily = OrbBodyFontFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.fgStrong,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(palette.surface)
+                                        .border(0.75.dp, palette.border, RoundedCornerShape(999.dp))
+                                        .clickable(enabled = !attachBusy) {
+                                            showLocationSubmenu = true
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val options: List<Pair<String, Int>> = buildList {
+                        add("Current pin" to 0)
+                        if (supportsLive) {
+                            add("Live 15m" to 900)
+                            add("Live 1h" to 3600)
+                            add("Live 8h" to 28800)
+                        }
+                    }
+                    androidx.compose.foundation.lazy.LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        item(key = "loc_back") {
+                            Text(
+                                text = "←",
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.fgMuted,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(palette.surface)
+                                    .border(0.75.dp, palette.border, RoundedCornerShape(999.dp))
+                                    .clickable(enabled = !attachBusy) { showLocationSubmenu = false }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                        items(options) { (label, durationSec) ->
+                            Text(
+                                text = if (isSharingLocation) "…" else label,
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.fgStrong,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(palette.surface)
+                                    .border(0.75.dp, palette.border, RoundedCornerShape(999.dp))
+                                    .clickable(enabled = !attachBusy) {
+                                        isSharingLocation = true
+                                        coroutineScope.launch {
+                                            val (ok, err) = RelayLocationSharer.shareLocation(
+                                                context = context,
+                                                contactId = contact.id,
+                                                identity = target,
+                                                liveDurationSec = durationSec,
+                                            )
+                                            isSharingLocation = false
+                                            showLocationSubmenu = false
+                                            showAttachMenu = false
+                                            if (!ok) {
+                                                Toast.makeText(
+                                                    context,
+                                                    err ?: "Could not share location",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
                                         }
                                     }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -2742,37 +2869,51 @@ private fun RelayThreadView(
                     modifier = Modifier
                         .size(32.dp)
                         .clip(CircleShape)
-                        .background(if (showLocationPicker) palette.fgStrong else Color.Transparent)
-                        .clickable(enabled = selectedIdentity != null && !isSharingLocation) {
-                            showLocationPicker = !showLocationPicker
+                        .background(if (showAttachMenu) palette.fgStrong else Color.Transparent)
+                        .clickable(enabled = selectedIdentity != null && !attachBusy) {
+                            showAttachMenu = !showAttachMenu
+                            if (!showAttachMenu) showLocationSubmenu = false
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    val pinColor = if (showLocationPicker) palette.bg else palette.fgMuted
+                    val plusColor = if (showAttachMenu) palette.bg else palette.fgMuted
                     androidx.compose.foundation.Canvas(modifier = Modifier.size(14.dp)) {
                         val cx = size.width / 2f
-                        val cy = size.height * 0.38f
-                        val r = size.width * 0.28f
-                        drawCircle(
-                            color = pinColor,
-                            radius = r,
-                            center = androidx.compose.ui.geometry.Offset(cx, cy),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.6.dp.toPx()),
-                        )
-                        val tail = androidx.compose.ui.graphics.Path().apply {
-                            moveTo(cx - r * 0.72f, cy + r * 0.65f)
-                            lineTo(cx, size.height * 0.94f)
-                            lineTo(cx + r * 0.72f, cy + r * 0.65f)
-                        }
-                        drawPath(
-                            path = tail,
-                            color = pinColor,
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                width = 1.6.dp.toPx(),
+                        val cy = size.height / 2f
+                        val strokeW = 1.7.dp.toPx()
+                        if (showAttachMenu) {
+                            val d = size.width * 0.28f
+                            drawLine(
+                                color = plusColor,
+                                start = androidx.compose.ui.geometry.Offset(cx - d, cy - d),
+                                end = androidx.compose.ui.geometry.Offset(cx + d, cy + d),
+                                strokeWidth = strokeW,
                                 cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                                join = androidx.compose.ui.graphics.StrokeJoin.Round,
-                            ),
-                        )
+                            )
+                            drawLine(
+                                color = plusColor,
+                                start = androidx.compose.ui.geometry.Offset(cx + d, cy - d),
+                                end = androidx.compose.ui.geometry.Offset(cx - d, cy + d),
+                                strokeWidth = strokeW,
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                            )
+                        } else {
+                            val arm = size.width * 0.36f
+                            drawLine(
+                                color = plusColor,
+                                start = androidx.compose.ui.geometry.Offset(cx - arm, cy),
+                                end = androidx.compose.ui.geometry.Offset(cx + arm, cy),
+                                strokeWidth = strokeW,
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                            )
+                            drawLine(
+                                color = plusColor,
+                                start = androidx.compose.ui.geometry.Offset(cx, cy - arm),
+                                end = androidx.compose.ui.geometry.Offset(cx, cy + arm),
+                                strokeWidth = strokeW,
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.width(6.dp))

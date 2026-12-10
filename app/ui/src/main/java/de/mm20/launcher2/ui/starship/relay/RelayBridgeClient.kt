@@ -1,7 +1,13 @@
 package de.mm20.launcher2.ui.starship.relay
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
 import android.util.Log
+import androidx.core.content.FileProvider
+import java.io.File
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URI
@@ -456,4 +462,185 @@ object RelayBridgeClient {
         error = obj.optNonNullString("error"),
         expiresInSec = obj.optInt("expires_in_sec", 0),
     )
+
+    private fun queryDisplayName(context: Context, uri: Uri): String {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = c.getString(idx)?.trim().orEmpty()
+                        if (name.isNotEmpty()) return name
+                    }
+                }
+            }
+        }
+        return "attachment_${System.currentTimeMillis()}"
+    }
+
+    private fun mimeToKind(mime: String): RelayAttachments.Kind = when {
+        mime.startsWith("image/", ignoreCase = true) -> RelayAttachments.Kind.IMAGE
+        mime.startsWith("video/", ignoreCase = true) -> RelayAttachments.Kind.VIDEO
+        mime.startsWith("audio/", ignoreCase = true) -> RelayAttachments.Kind.AUDIO
+        else -> RelayAttachments.Kind.DOCUMENT
+    }
+
+    /** Sends an image or file via DGX Spark `POST /api/relay/send_media` (WA / SG / TG). */
+    fun sendMediaBlocking(
+        context: Context,
+        channelCode: String,
+        chatJid: String,
+        phoneOrHandle: String = "",
+        rawTitle: String = "",
+        file: File,
+        mimeType: String,
+        caption: String = "",
+    ): RelaySendResult {
+        val config = RelayGateway.loadConfig(context)
+            ?: return RelaySendResult(ok = false, channel = channelCode, error = "Gateway not configured")
+        if (!file.isFile || file.length() <= 0L) {
+            return RelaySendResult(ok = false, channel = channelCode, error = "Empty file")
+        }
+        if (file.length() > 15L * 1024L * 1024L) {
+            return RelaySendResult(ok = false, channel = channelCode, error = "File exceeds 15 MB limit")
+        }
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = "${config.baseUrl}/api/relay/send_media"
+            conn = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = RELAY_HTTP_CONNECT_TIMEOUT_MS
+                readTimeout = 35_000
+                setRequestProperty("Authorization", "Bearer ${config.token}")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+                doOutput = true
+            }
+            val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+            val payload = JSONObject().apply {
+                put("channel", channelCode.uppercase())
+                put("chat_jid", chatJid.trim())
+                put("phone_or_handle", phoneOrHandle.trim())
+                put("raw_title", rawTitle.trim())
+                put("filename", file.name)
+                put("mime", mimeType)
+                put("caption", caption.trim())
+                put("data_b64", b64)
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                return RelaySendResult(
+                    ok = false,
+                    channel = channelCode,
+                    error = parseErrorDetail(raw).ifBlank { "HTTP $code" },
+                )
+            }
+            val obj = JSONObject(raw)
+            RelaySendResult(
+                ok = obj.optBoolean("ok", true),
+                channel = obj.optNonNullString("channel").ifBlank { channelCode },
+                chatJid = obj.optNonNullString("chat_jid"),
+                msgId = obj.optNonNullString("msg_id"),
+                ts = obj.optLong("ts", 0L),
+            )
+        } catch (t: Throwable) {
+            RelaySendResult(
+                ok = false,
+                channel = channelCode,
+                error = t.message ?: t.javaClass.simpleName,
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Copies a user-picked [Uri] into `relay_media/`, sends it over DGX Spark when supported
+     * (`WA`/`SG`/`TG`), or opens a targeted Android `ACTION_SEND` handoff for SMS/MMS or when
+     * the bridge media endpoint is unavailable.
+     */
+    fun sendAttachmentBlocking(
+        context: Context,
+        contactId: Long,
+        identity: RelayIdentity,
+        uri: Uri,
+        caption: String = "",
+    ): Pair<Boolean, String?> {
+        val appContext = context.applicationContext
+        val rawName = queryDisplayName(appContext, uri)
+        val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifBlank { "file_${System.currentTimeMillis()}" }
+        val mime = appContext.contentResolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        val mediaDir = File(appContext.filesDir, "relay_media").apply { mkdirs() }
+        val dst = File(mediaDir, "out_${System.currentTimeMillis()}_$safeName")
+        val copied = runCatching {
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                dst.outputStream().use { output -> input.copyTo(output) }
+            } != null && dst.length() > 0L
+        }.getOrDefault(false)
+        if (!copied) {
+            dst.delete()
+            return false to "Could not read selected file"
+        }
+
+        val kind = mimeToKind(mime)
+        val bodyLabel = caption.trim().ifBlank {
+            when (kind) {
+                RelayAttachments.Kind.IMAGE -> "📷 Photo"
+                RelayAttachments.Kind.VIDEO -> "🎬 Video"
+                RelayAttachments.Kind.AUDIO -> "🎤 Audio"
+                else -> "📄 $rawName"
+            }
+        }
+
+        if (identity.channel != RelayChannel.SMS) {
+            val chatJid = identity.externalKey.ifBlank { identity.conversationKey }
+            val res = sendMediaBlocking(
+                context = appContext,
+                channelCode = identity.channel.code,
+                chatJid = chatJid,
+                phoneOrHandle = identity.phoneOrHandle,
+                rawTitle = identity.rawTitle,
+                file = dst,
+                mimeType = mime,
+                caption = caption,
+            )
+            if (res.ok) {
+                RelayStore.recordOutgoingMessage(
+                    context = appContext,
+                    contactId = contactId,
+                    channel = identity.channel,
+                    conversationKey = identity.conversationKey,
+                    body = bodyLabel,
+                    kind = kind,
+                    mediaPath = dst.absolutePath,
+                )
+                return true to null
+            }
+        }
+
+        // Targeted Android ACTION_SEND handoff (SMS/MMS or fallback when gateway media route is offline)
+        return runCatching {
+            val shareUri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", dst)
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, shareUri)
+                if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption.trim())
+                if (identity.channel == RelayChannel.SMS && identity.phoneOrHandle.isNotBlank()) {
+                    putExtra("address", identity.phoneOrHandle)
+                }
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                val targetPkg = identity.channel.packageName
+                if (appContext.packageManager.getLaunchIntentForPackage(targetPkg) != null) {
+                    setPackage(targetPkg)
+                }
+            }
+            appContext.startActivity(sendIntent)
+            true to null
+        }.getOrElse { t ->
+            false to (t.message ?: "Unable to share attachment")
+        }
+    }
 }
