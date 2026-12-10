@@ -66,11 +66,11 @@ theorem submitSms_offline_queues (s : RelayState) (t : String)
     (hCh : s.composerChannel = .sms)
     (hOff : s.mobileSmsConnected = false)
     (hCid : s.activeContactId ≠ 0)
-    (hBody : s.composerText.trimAscii.toString.isEmpty = false) :
+    (hBody : s.composer.text.trimAscii.toString.isEmpty = false) :
     (reduce s (.submitComposer t)).pendingSmsCount = s.pendingSmsCount + 1 ∧
     (reduce s (.submitComposer t)).messages.length = s.messages.length + 1 := by
   have hCidB : (s.activeContactId == 0) = false := beq_eq_false_iff_ne.mpr hCid
-  have hBodyS : s.composerText.trimAscii.isEmpty = false := by simpa using hBody
+  have hBodyS : s.composer.text.trimAscii.isEmpty = false := by simpa using hBody
   simp [reduce, hCh, hOff, hCidB, hBodyS]
 
 /-- Online Mobile SMS Immediate Send Theorem: composing a non-empty SMS while `mobileSmsConnected = true`
@@ -79,11 +79,11 @@ theorem submitSms_online_immediate (s : RelayState) (t : String)
     (hCh : s.composerChannel = .sms)
     (hOn : s.mobileSmsConnected = true)
     (hCid : s.activeContactId ≠ 0)
-    (hBody : s.composerText.trimAscii.toString.isEmpty = false) :
+    (hBody : s.composer.text.trimAscii.toString.isEmpty = false) :
     (reduce s (.submitComposer t)).pendingSmsCount = s.pendingSmsCount ∧
-    (reduce s (.submitComposer t)).composerText = "" := by
+    (reduce s (.submitComposer t)).composer.text = "" := by
   have hCidB : (s.activeContactId == 0) = false := beq_eq_false_iff_ne.mpr hCid
-  have hBodyS : s.composerText.trimAscii.isEmpty = false := by simpa using hBody
+  have hBodyS : s.composer.text.trimAscii.isEmpty = false := by simpa using hBody
   simp [reduce, hCh, hOn, hCidB, hBodyS]
 
 /-- Mobile Reconnect Outbox Drain Theorem: `onMobileReconnected` marks `mobileSmsConnected = true`,

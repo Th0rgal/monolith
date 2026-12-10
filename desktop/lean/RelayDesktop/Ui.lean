@@ -9,6 +9,7 @@ import LeanUI.Kit.ContextMenu
 import LeanUI.Kit.CommandPalette
 import LeanUI.Kit.SidebarTree
 import LeanUI.Kit.AppShell
+import LeanUI.Widgets.Composer
 import RelayDesktop.State
 /-!
 # RelayDesktop.Ui — Zero-GTK Native `LeanUI.Kit.AppShell` 3-Pane Messaging Interface (`0` FFI)
@@ -81,8 +82,10 @@ def widBatchArchive : Nat := 213
 
 -- Composer controls (300..319)
 def widCycleChannel : Nat := 301
-def widComposerInput : Nat := 302
-def widSendBtn : Nat := 303
+/-- The composer must be text-input entity `1` (`LeanUI.isTextInputEntity`) so the runtime
+routes committed text, IME and Return to it; `2` is its send button. -/
+def widComposerInput : Nat := 1
+def widSendBtn : Nat := 2
 def widCancelReply : Nat := 304
 def widSetChanWa : Nat := 310
 def widSetChanSg : Nat := 311
@@ -409,6 +412,33 @@ def buildThreadContextMenu (st : RelayState) (x y : Int) : ContextMenuState :=
 -- 3. Middle Conversation Roster Column (`284px`)
 -- =============================================================================
 
+/-- Round contact avatar (`size` px) with a small channel badge on its bottom-right edge. -/
+private def rosterAvatar (theme : Theme) (name : String) (ch : Channel) (size : Nat) (ringCol : Color) : WidgetNode :=
+  let pal := theme.palette
+  let tint := channelTint theme ch
+  let st : TextStyle :=
+    { Theme.bodyText theme with
+      sizeSub := pxToSub 13, lineHeightSub := pxToSub 16, weight := 600, color := pal.textSecondary }
+  let badge : Nat := 12
+  let textTop : Nat := (size - 16) / 2
+  WidgetNode.rrect
+    (BoxStyle.col 0 |>.withFixedSize (pxToSub size) (pxToSub size))
+    (if theme.isDark then 0x2A2A2EFF else 0xE9E8E4FF)
+    (CornerRadii.uniform (pxToSub (size / 2)))
+    BorderStyle.none
+    [ WidgetNode.box
+        (BoxStyle.row 0 |>.withJustify .center
+          |>.withPadding (Edges.trbl (pxToSub textTop) 0 0 0)
+          |>.withFixedSize (pxToSub size) (pxToSub (size - badge + 1)))
+        [measuredLabel (pxToSub 16) [unshapedRun st (initialsOf name)]]
+    , WidgetNode.box
+        (BoxStyle.row 0 |>.withJustify .end_ |>.withFixedSize (pxToSub (size + 1)) (pxToSub badge))
+        [ WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub badge) (pxToSub badge))
+            tint (CornerRadii.uniform (pxToSub (badge / 2)))
+            (BorderStyle.uniform (pxToSub 2) ringCol) ] ]
+
+/-- Quiet roster row (v2): round avatar with a channel badge, name and time on one line, a
+one-line preview, and an accent count pill only when something is unread. -/
 private def buildRosterRow (st : RelayState) (theme : Theme) (rosterW : Nat) (c : ContactSummary) : WidgetNode :=
   let pal := theme.palette
   let cidStr := toString c.id
@@ -417,90 +447,81 @@ private def buildRosterRow (st : RelayState) (theme : Theme) (rosterW : Nat) (c 
   let isHovered := st.hoveredHitId == some (widRosterBase + c.id)
   let rowBg : Color :=
     if isActive || isSelected then
-      withAlpha pal.accent (if theme.isDark then 0x24 else 0x14)
+      (if theme.isDark then 0x26262AFF else 0xE8E8E5FF)
     else if isHovered then
-      withAlpha pal.textPrimary (if theme.isDark then 0x10 else 0x0A)
-    else
-      0x00000000
+      (if theme.isDark then 0x1D1D20FF else 0xF0F0EEFF)
+    else pal.surface
+  let unread := c.unreadLocal > 0
+  let avatar := rosterAvatar theme c.displayName c.lastChannel 40 rowBg
 
-  -- Circular monogram avatar (36x36)
-  let avatar := monogramAvatar theme c.displayName c.lastChannel 36
-
-  let innerW : Nat := rosterW - 74
-  let timeW : Nat := 46
-  let dotsW : Nat := channelDotsW c.channels.length
-  let nameMaxChars : Nat := max 8 ((innerW - timeW - dotsW - 18) / 7)
+  let innerW : Nat := rosterW - 12 - 20 - 40 - 12
+  let timeW : Nat := 40
   let nameSt : TextStyle :=
     { Theme.bodyText theme with
-      sizeSub := pxToSub 13
-      lineHeightSub := pxToSub 17
-      weight := if c.unreadLocal > 0 then 600 else 500
-      color := pal.textStrong }
+      sizeSub := pxToSub 13, lineHeightSub := pxToSub 18
+      weight := if unread then 600 else 500, color := pal.textStrong }
+  let starSt : TextStyle := { nameSt with weight := 400, color := pal.textFaint }
   let timeSt : TextStyle :=
-    { Theme.telemetryNumberText theme with
-      sizeSub := pxToSub 11
-      lineHeightSub := pxToSub 15
-      weight := 400
-      color := if c.unreadLocal > 0 then pal.accent else pal.textMuted }
-
-  -- Name + channel dots hug each other; the timestamp is pushed to the trailing edge.
+    { Theme.mutedText theme with
+      sizeSub := pxToSub 11, lineHeightSub := pxToSub 16, weight := 400
+      color := if unread then pal.accent else pal.textFaint }
+  let nameChars : Nat := max 8 ((innerW - timeW - 8) / 7)
   let topLine :=
     WidgetNode.box
       (BoxStyle.row (pxToSub 6) |>.withAlign .center |>.withJustify .spaceBetween
         |>.withFixedSize (pxToSub innerW) (pxToSub 18))
-      [ WidgetNode.box
-          (BoxStyle.row (pxToSub 6) |>.withAlign .center)
-          [ measuredLabel (pxToSub 17)
-              [unshapedRun nameSt
-                (truncateChars (if c.isPinned then "★ " ++ c.displayName else c.displayName) nameMaxChars)]
-          , channelDots theme c.channels ]
-      , labelNode timeW 15 timeSt c.lastTimeLabel ]
+      [ measuredLabel (pxToSub 18)
+          ((if c.isPinned then [unshapedRun starSt "★ "] else []) ++
+            [unshapedRun nameSt (truncateChars c.displayName (if c.isPinned then nameChars - 2 else nameChars))])
+      , WidgetNode.box (BoxStyle.row 0 |>.withJustify .end_ |>.withFixedSize (pxToSub timeW) (pxToSub 16))
+          [measuredLabel (pxToSub 16) [unshapedRun timeSt c.lastTimeLabel]] ]
 
-  let prefixTxt := if c.lastOutgoing then "You: " else ""
-  let previewStr := truncateChars (s!"{prefixTxt}{c.lastBody}") 34
+  let prefixTxt :=
+    if c.lastOutgoing then (if c.queuedCount > 0 then "Queued: " else "You: ") else ""
+  let pillW : Nat := if unread then (if c.unreadLocal >= 10 then 26 else 18) else 0
   let prevSt : TextStyle :=
     { Theme.mutedText theme with
-      sizeSub := pxToSub 11
-      lineHeightSub := pxToSub 15
-      weight := if c.unreadLocal > 0 then 500 else 400
-      color := if c.unreadLocal > 0 then pal.textStrong else pal.textSecondary }
-
-  let statusDotNode : WidgetNode :=
-    if c.unreadLocal > 0 then
-      dotNode 7 pal.accent
-    else if c.queuedCount > 0 then
-      dotNode 7 pal.warning
-    else if c.hasUnackedRemote then
-      WidgetNode.rrect
-        (BoxStyle.row 0 |>.withFixedSize (pxToSub 7) (pxToSub 7))
-        0x00000000
-        (CornerRadii.uniform (pxToSub 3))
-        (BorderStyle.uniform (pxToSub 1) pal.textMuted)
-    else
-      WidgetNode.box (BoxStyle.row 0 |>.withFixedSize (pxToSub 7) (pxToSub 7)) []
-
+      sizeSub := pxToSub 12, lineHeightSub := pxToSub 16, weight := 400
+      color := if unread then pal.textSecondary else pal.textMuted }
+  let prefSt : TextStyle :=
+    { prevSt with color := if c.queuedCount > 0 && c.lastOutgoing then pal.warning else pal.textFaint }
+  let prevChars : Nat := max 8 ((innerW - pillW - 8) / 6)
+  let pill : List WidgetNode :=
+    if unread then
+      let pSt : TextStyle :=
+        { Theme.bodyText theme with
+          sizeSub := pxToSub 10, lineHeightSub := pxToSub 14, weight := 600, color := pal.sendFg }
+      [ WidgetNode.rrect
+          (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center
+            |>.withFixedSize (pxToSub pillW) (pxToSub 16))
+          pal.accent (CornerRadii.uniform (pxToSub 8)) BorderStyle.none
+          [measuredLabel (pxToSub 14) [unshapedRun pSt (if c.unreadLocal > 99 then "99" else toString c.unreadLocal)]] ]
+    else []
   let botLine :=
     WidgetNode.box
       (BoxStyle.row (pxToSub 6) |>.withAlign .center |>.withJustify .spaceBetween
-        |>.withFixedSize (pxToSub innerW) (pxToSub 17))
-      [ labelNode (innerW - 13) 15 prevSt previewStr
-      , statusDotNode ]
+        |>.withFixedSize (pxToSub innerW) (pxToSub 16))
+      ([ WidgetNode.box ({ BoxStyle.row 0 with clip := true, maxWidth := pxToSub (innerW - pillW - 6) })
+          [measuredLabel (pxToSub 16)
+            ((if prefixTxt.isEmpty then [] else [unshapedRun prefSt prefixTxt]) ++
+              [unshapedRun prevSt (truncateChars c.lastBody (prevChars - prefixTxt.length))])] ]
+        ++ pill)
 
   WidgetNode.box
     (BoxStyle.col 0
-      |>.withPadding (Edges.trbl (pxToSub 2) (pxToSub 6) (pxToSub 2) (pxToSub 6))
+      |>.withPadding (Edges.trbl (pxToSub 1) (pxToSub 6) (pxToSub 1) (pxToSub 6))
       |>.withFixedSize (pxToSub rosterW) (pxToSub 62))
     [ WidgetNode.rrect
-        (BoxStyle.row (pxToSub 10)
-          |>.withPadding (symPad (pxToSub 8) (pxToSub 6))
+        (BoxStyle.row (pxToSub 12)
+          |>.withPadding (symPad (pxToSub 10) (pxToSub 10))
           |>.withAlign .center
-          |>.withFixedSize (pxToSub (rosterW - 12)) (pxToSub 58))
+          |>.withFixedSize (pxToSub (rosterW - 12)) (pxToSub 60))
         rowBg
         (CornerRadii.uniform (pxToSub 10))
         BorderStyle.none
         [ avatar
         , WidgetNode.box
-            (BoxStyle.col (pxToSub 4) |>.withFixedSize (pxToSub innerW) (pxToSub 39))
+            (BoxStyle.col (pxToSub 3) |>.withFixedSize (pxToSub innerW) (pxToSub 37))
             [topLine, botLine] ]
         (some (widRosterBase + c.id)) ]
 
@@ -591,155 +612,196 @@ private def buildRosterPane (st : RelayState) (theme : Theme) (rosterW stageH : 
 -- 4. Right Conversation Thread, Bridge Health Sheet & Native Composer
 -- =============================================================================
 
-private def buildMessageBubble (st : RelayState) (theme : Theme) (chatW : Nat) (m : ChatMessage)
+/-- Day number (UTC) of a millisecond timestamp, `none` when unknown. -/
+private def dayOf (tsMs : Nat) : Option Nat :=
+  if tsMs == 0 then none else some (tsMs / 86400000)
+
+/-- `dd/mm` civil date of a UTC day number (for centred date separators). -/
+private def dayLabel (day : Nat) : String :=
+  let z : Int := Int.ofNat day + 719468
+  let era : Int := (if z >= 0 then z else z - 146096) / 146097
+  let doe : Nat := (z - era * 146097).toNat
+  let yoe : Nat := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy : Nat := doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp : Nat := (5 * doy + 2) / 153
+  let d : Nat := doy - (153 * mp + 2) / 5 + 1
+  let m : Nat := if mp < 10 then mp + 3 else mp - 9
+  let p2 (n : Nat) := if n < 10 then s!"0{n}" else toString n
+  s!"{p2 d}/{p2 m}"
+
+/-- Width of the centred thread column (Orb's transcript column: at most `720px`). -/
+def threadColW (chatW : Nat) : Nat := min 720 (chatW - min chatW 48)
+
+/-- One thread message in the v2 language (Orb transcript + Signal calm):
+- incoming text sits directly on the canvas; a run of messages from the same sender shares one
+  `Name · time` line (name only when it differs from the contact, i.e. in groups);
+- outgoing text is an Orb user card (`elevatedSurface`, hairline, radius `10`) that hugs its
+  text, right-aligned, with its time under the last card of a run;
+- unread is a `3px` accent rail, queued / failed an amber / red card outline;
+- Reply / Heart appear in the free gutter only while the row is hovered. -/
+private def buildMessageBubble (st : RelayState) (theme : Theme) (chatW : Nat)
+    (contactName : String) (prev? next? : Option ChatMessage) (m : ChatMessage)
     : WidgetNode × Nat :=
   let pal := theme.palette
-  let innerPadX : Nat := 14
-  let maxBubbleW : Nat := min 520 (max 260 ((chatW * 70) / 100))
-  let maxCols : Nat := max 24 ((maxBubbleW - innerPadX * 2) / 7)
-  let lines := wrapTextLines m.body maxCols 4
-  let hasQuote := !m.replyToText.isEmpty
-  let hasReactions := !m.reactions.isEmpty
-  let rowHovered := st.hoveredHitId == some (widMsgRowBase + m.id)
-
-  let quoteH : Nat := if hasQuote then 24 else 0
-  let textBlockH : Nat := lines.length * 18
-  let metaH : Nat := 18
-  let reactH : Nat := if hasReactions then 22 else 0
-  let gapCount : Nat := 1 + (if hasQuote then 1 else 0) + (if hasReactions then 1 else 0)
-  let bubbleH : Nat := 16 + quoteH + textBlockH + metaH + reactH + gapCount * 5
-  let rowH : Nat := bubbleH + 8
-
-  let (bubbleBg, bubbleBd) : Color × Color :=
-    if m.isOutgoing then
-      if m.delivery == .queued then
-        (if theme.isDark then 0x2B2418FF else 0xFEF7E8FF,
-         if theme.isDark then 0x6B5322FF else 0xE6C88AFF)
-      else
-        (if theme.isDark then 0x26272EFF else 0xEBF0F7FF,
-         if theme.isDark then 0x383A45FF else 0xCBD5E1FF)
-    else if !m.isReadLocally then
-      (if theme.isDark then 0x182436FF else 0xEAF2FEFF,
-       withAlpha pal.accent 0x66)
-    else if !m.isReadReceiptSent then
-      (if theme.isDark then 0x1F2026FF else 0xF3F5F9FF,
-       pal.border)
-    else
-      (if theme.isDark then 0x1A1A1EFF else 0xFFFFFFFF,
-       pal.border)
-
-  let bodyW : Nat := maxBubbleW - innerPadX * 2
+  let colW := threadColW chatW
+  let sameRun (o? : Option ChatMessage) : Bool :=
+    match o? with
+    | some o => o.isOutgoing == m.isOutgoing && o.sender == m.sender && dayOf o.timestampMs == dayOf m.timestampMs
+    | none => false
+  let runStart := !sameRun prev?
+  let runEnd := !sameRun next?
+  let newDay : Option Nat :=
+    match dayOf m.timestampMs, prev? with
+    | some d, some p => if dayOf p.timestampMs == some d then none else some d
+    | some d, none => some d
+    | none, _ => none
+  let rowHovered :=
+    st.hoveredHitId == some (widMsgRowBase + m.id) ||
+    st.hoveredHitId == some (widMsgReplyBase + m.id) ||
+    st.hoveredHitId == some (widMsgHeartBase + m.id)
+  let actW : Nat := 52
+  let maxTextW : Nat := if m.isOutgoing then (colW - actW) * 78 / 100 else colW - actW - 14
+  let lines := wrapTextLines m.body ((maxTextW - 24) / 7) 60
+  let lineH : Nat := 20
   let bodySt : TextStyle :=
     { Theme.bodyText theme with
-      sizeSub := pxToSub 13, lineHeightSub := pxToSub 18, weight := 400, color := pal.textStrong }
+      sizeSub := pxToSub 13, lineHeightSub := pxToSub lineH, weight := 400, color := pal.textPrimary }
+  let metaSt (col : Color) : TextStyle :=
+    { Theme.mutedText theme with
+      sizeSub := pxToSub 11, lineHeightSub := pxToSub 16, weight := 400, color := col }
+  let textCol : WidgetNode :=
+    WidgetNode.box (BoxStyle.col 0)
+      (lines.map fun ln => measuredLabel (pxToSub lineH) [unshapedRun bodySt (if ln.isEmpty then " " else ln)])
 
-  let quoteNodes : List WidgetNode :=
+  -- Compact quote: a 2px channel-tinted bar and one muted line.
+  let hasQuote := !m.replyToText.isEmpty
+  let quoteNode : List WidgetNode :=
     if hasQuote then
       let qSt : TextStyle :=
         { Theme.mutedText theme with
-          sizeSub := pxToSub 11, lineHeightSub := pxToSub 15, weight := 500, color := pal.textSecondary }
-      let qTxt := truncateChars (s!"{m.replyToSender}: {m.replyToText}") (maxCols - 2)
-      [ WidgetNode.box
-          (BoxStyle.row (pxToSub 8) |>.withAlign .center
-            |>.withFixedSize (pxToSub bodyW) (pxToSub 22))
-          [ WidgetNode.rrect
-              (BoxStyle.row 0 |>.withFixedSize (pxToSub 3) (pxToSub 18))
-              (channelTint theme m.channel)
-              (CornerRadii.uniform (pxToSub 1))
-          , labelNode (bodyW - 14) 16 qSt qTxt ] ]
+          sizeSub := pxToSub 12, lineHeightSub := pxToSub 16, weight := 400, color := pal.textMuted }
+      [ WidgetNode.box (BoxStyle.row (pxToSub 7) |>.withAlign .center |>.withPadding (Edges.trbl 0 0 (pxToSub 4) 0))
+          [ WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub 2) (pxToSub 14))
+              (withAlpha (channelTint theme m.channel) 0xB0) (CornerRadii.uniform (pxToSub 1))
+          , measuredLabel (pxToSub 16)
+              [unshapedRun qSt (truncateChars s!"{m.replyToSender}: {m.replyToText}" ((maxTextW - 30) / 6))] ] ]
     else []
+  let quoteH : Nat := if hasQuote then 20 else 0
 
-  let textNodes : WidgetNode :=
-    WidgetNode.box
-      (BoxStyle.col 0 |>.withFixedSize (pxToSub bodyW) (pxToSub textBlockH))
-      (lines.map fun ln => labelNode bodyW 18 bodySt ln)
-
-  let statusTag : Option String :=
-    if m.isOutgoing then
-      match m.delivery with
-      | .sent => none
-      | .sentMobile => some "Razr"
-      | .queued => some "Queued"
-      | .failed => some "Failed"
-    else if !m.isReadLocally then some "Unread"
-    else if !m.isReadReceiptSent then some "Ghost"
-    else none
-
-  let statusColor : Color :=
-    if m.isOutgoing && m.delivery == .queued then pal.warning
-    else if m.isOutgoing && m.delivery == .failed then pal.danger
-    else if !m.isOutgoing && !m.isReadReceiptSent then pal.accent
-    else pal.textMuted
-
-  let metaSt : TextStyle :=
-    { Theme.telemetryNumberText theme with
-      sizeSub := pxToSub 10, lineHeightSub := pxToSub 14, weight := 500, color := statusColor }
-
-  let senderPart := if !m.isOutgoing then truncateChars m.sender 16 else ""
-  let metaParts : List String :=
-    [senderPart, m.timeLabel]
-      ++ (if m.edited then ["edited"] else [])
-      ++ (match statusTag with | some s => [s] | none => [])
-  let metaLabel := String.intercalate " · " (metaParts.filter (fun p => !p.isEmpty))
-
-  -- Progressive disclosure: Reply / Heart exist only while the row is hovered.
-  let actW : Nat := if rowHovered then 44 else 0
-  let actNodes : List WidgetNode :=
-    if rowHovered then
-      [ iconButton (widMsgReplyBase + m.id) "arrow-left" 20 16 11 pal.textMuted pal.textStrong
-          (st.hoveredHitId == some (widMsgReplyBase + m.id))
-      , iconButton (widMsgHeartBase + m.id) "heart" 20 16 11 pal.textMuted pal.textStrong
-          (st.hoveredHitId == some (widMsgHeartBase + m.id)) ]
-    else []
-
-  let metaRow :=
-    WidgetNode.box
-      (BoxStyle.row (pxToSub 6) |>.withAlign .center |>.withJustify .spaceBetween
-        |>.withFixedSize (pxToSub bodyW) (pxToSub 18))
-      [ WidgetNode.box
-          (BoxStyle.row (pxToSub 6) |>.withAlign .center)
-          [ dotNode 5 (channelTint theme m.channel)
-          , labelNode (bodyW - 11 - actW) 14 metaSt metaLabel ]
-      , WidgetNode.box (BoxStyle.row (pxToSub 2) |>.withAlign .center) actNodes ]
-
-  let reactNodes : List WidgetNode :=
+  let hasReactions := !m.reactions.isEmpty
+  let reactNode : List WidgetNode :=
     if hasReactions then
       let rSt : TextStyle :=
         { Theme.bodyText theme with
-          sizeSub := pxToSub 11, lineHeightSub := pxToSub 15, weight := 500, color := pal.textStrong }
-      [ WidgetNode.box
-          (BoxStyle.row (pxToSub 6) |>.withAlign .center
-            |>.withFixedSize (pxToSub bodyW) (pxToSub 20))
+          sizeSub := pxToSub 11, lineHeightSub := pxToSub 14, weight := 500, color := pal.textSecondary }
+      [ WidgetNode.box (BoxStyle.row (pxToSub 4) |>.withPadding (Edges.trbl (pxToSub 4) 0 0 0))
           (m.reactions.take 4 |>.map fun rc =>
             WidgetNode.rrect
-              (BoxStyle.row 0 |>.withPadding (symPad (pxToSub 6) (pxToSub 2))
-                |>.withAlign .center |>.withJustify .center
-                |>.withFixedSize (pxToSub 42) (pxToSub 19))
-              (if rc.mine then withAlpha pal.accent 0x24 else pal.elevatedSurface)
+              (BoxStyle.row 0 |>.withPadding (symPad (pxToSub 7) (pxToSub 2)) |>.withAlign .center)
+              (if rc.mine then withAlpha pal.accent (if theme.isDark then 0x22 else 0x14) else pal.elevatedSurface)
               (CornerRadii.uniform (pxToSub 9))
-              (BorderStyle.uniform (pxToSub 1) (if rc.mine then pal.accent else pal.border))
-              [WidgetNode.text (BoxStyle.row 0) (pxToSub 15) [unshapedRun rSt s!"{rc.emoji} {rc.count}"]]) ]
+              (BorderStyle.uniform (pxToSub 1) (if rc.mine then withAlpha pal.accent 0x66 else pal.borderSubtle))
+              [measuredLabel (pxToSub 14) [unshapedRun rSt (if rc.count > 1 then s!"{rc.emoji} {rc.count}" else rc.emoji)]]) ]
     else []
+  let reactH : Nat := if hasReactions then 22 else 0
 
-  let bubble :=
-    WidgetNode.rrect
-      (BoxStyle.col (pxToSub 5)
-        |>.withPadding (symPad (pxToSub innerPadX) (pxToSub 8))
-        |>.withFixedSize (pxToSub maxBubbleW) (pxToSub bubbleH))
-      (if !m.isOutgoing && m.isReadLocally && m.isReadReceiptSent && !theme.isDark then 0xFFFFFFFF else bubbleBg)
-      (CornerRadii.uniform (pxToSub 11))
-      (BorderStyle.uniform (pxToSub 1) bubbleBd)
-      (quoteNodes ++ [textNodes, metaRow] ++ reactNodes)
+  let actions : WidgetNode :=
+    WidgetNode.box (BoxStyle.row (pxToSub 2) |>.withAlign .center |>.withJustify .center
+        |>.withFixedSize (pxToSub actW) (pxToSub 22))
+      (if rowHovered then
+        [ iconButton (widMsgReplyBase + m.id) "arrow-left" 22 22 12 pal.textMuted pal.textStrong
+            (st.hoveredHitId == some (widMsgReplyBase + m.id))
+        , iconButton (widMsgHeartBase + m.id) "heart" 22 22 12 pal.textMuted pal.textStrong
+            (st.hoveredHitId == some (widMsgHeartBase + m.id)) ]
+      else [])
 
-  let outerRow :=
-    WidgetNode.box
-      (BoxStyle.row 0
-        |>.withPadding (symPad (pxToSub 18) (pxToSub 4))
-        |>.withJustify (if m.isOutgoing then .end_ else .start)
-        |>.withFixedSize (pxToSub chatW) (pxToSub rowH))
-      [bubble]
-      (some (widMsgRowBase + m.id))
-  (outerRow, rowH)
+  let statusTag : Option (String × Color) :=
+    if m.isOutgoing then
+      match m.delivery with
+      | .sent => none
+      | .sentMobile => some ("via Razr", pal.textMuted)
+      | .queued => some ("Queued · sends when Razr connects", pal.warning)
+      | .failed => some ("Failed", pal.danger)
+    else none
+  let chTag := m.channel.code
+
+  let (content, contentH) : WidgetNode × Nat :=
+    if m.isOutgoing then
+      let (bd, bw) : Color × Nat :=
+        match m.delivery with
+        | .queued => (withAlpha pal.warning 0xA0, 1)
+        | .failed => (withAlpha pal.danger 0xB0, 1)
+        | _ => (pal.border, 1)
+      let card :=
+        WidgetNode.rrect
+          (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 11) (pxToSub 7)))
+          pal.elevatedSurface
+          (CornerRadii.uniform (pxToSub 10))
+          (BorderStyle.uniform (pxToSub bw) bd)
+          (quoteNode ++ [textCol])
+      let showMeta := runEnd || statusTag.isSome || m.edited
+      let metaTxt :=
+        String.intercalate " · " ([m.timeLabel, chTag] ++ (if m.edited then ["edited"] else [])
+          ++ (statusTag.map (·.1)).toList |>.filter (!·.isEmpty))
+      let metaCol := (statusTag.map (·.2)).getD pal.textFaint
+      let metaNode : List WidgetNode :=
+        if showMeta then
+          [ WidgetNode.box (BoxStyle.row 0 |>.withPadding (Edges.trbl (pxToSub 3) (pxToSub 2) 0 0))
+              [measuredLabel (pxToSub 16) [unshapedRun (metaSt metaCol) metaTxt]] ]
+        else []
+      let h := 14 + quoteH + lines.length * lineH + reactH + (if showMeta then 19 else 0)
+      (WidgetNode.box (BoxStyle.row (pxToSub 4) |>.withAlign .start |>.withJustify .end_
+          |>.withFixedSize (pxToSub colW) (pxToSub h))
+        [ actions
+        , WidgetNode.box (BoxStyle.col 0 |>.withAlign .«end») ([card] ++ reactNode ++ metaNode) ], h)
+    else
+      let isGroupSender := !m.sender.isEmpty && m.sender != contactName
+      let headParts := (if isGroupSender then [truncateChars m.sender 28] else []) ++ [m.timeLabel, chTag]
+      let headNode : List WidgetNode :=
+        if runStart then
+          let nameSt : TextStyle :=
+            { Theme.bodyText theme with
+              sizeSub := pxToSub 12, lineHeightSub := pxToSub 16, weight := 600, color := pal.textSecondary }
+          [ WidgetNode.box (BoxStyle.row (pxToSub 6) |>.withAlign .center |>.withPadding (Edges.trbl 0 0 (pxToSub 3) 0))
+              ((if isGroupSender then [measuredLabel (pxToSub 16) [unshapedRun nameSt (truncateChars m.sender 28)]] else [])
+                ++ [measuredLabel (pxToSub 16)
+                     [unshapedRun (metaSt pal.textFaint)
+                       (String.intercalate " · " ((headParts.drop (if isGroupSender then 1 else 0)).filter (!·.isEmpty)))]]) ]
+        else []
+      let unread := !m.isReadLocally
+      let rail :=
+        WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub 3) (pxToSub (lines.length * lineH)))
+          (if unread then pal.accent else 0x00000000) (CornerRadii.uniform (pxToSub 1))
+      let h := (if runStart then 19 else 0) + quoteH + lines.length * lineH + reactH
+      (WidgetNode.box (BoxStyle.row 0 |>.withAlign .start |>.withFixedSize (pxToSub colW) (pxToSub h))
+        [ WidgetNode.box (BoxStyle.col 0 |>.withPadding (Edges.trbl (pxToSub (if runStart then 19 else 0)) 0 0 0)
+            |>.withFixedSize (pxToSub 14) (pxToSub h)) [rail]
+        , WidgetNode.box (BoxStyle.col 0 |>.withFixedSize (pxToSub (colW - 14 - actW)) (pxToSub h))
+            (headNode ++ quoteNode ++ [textCol] ++ reactNode)
+        , actions ], h)
+
+  let gapTop : Nat := if runStart then 14 else 4
+  let sepH : Nat := if newDay.isSome then 34 else 0
+  let sepNode : List WidgetNode :=
+    match newDay with
+    | some d =>
+      let sSt : TextStyle :=
+        { Theme.mutedText theme with
+          sizeSub := pxToSub 11, lineHeightSub := pxToSub 16, weight := 500, color := pal.textFaint }
+      [ WidgetNode.box (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center
+          |>.withFixedSize (pxToSub chatW) (pxToSub sepH))
+          [measuredLabel (pxToSub 16) [unshapedRun sSt (dayLabel d)]] ]
+    | none => []
+  let rowH : Nat := sepH + gapTop + contentH
+  let row :=
+    WidgetNode.box (BoxStyle.col 0 |>.withFixedSize (pxToSub chatW) (pxToSub rowH))
+      (sepNode ++
+        [ WidgetNode.box
+            (BoxStyle.row 0 |>.withJustify .center |>.withPadding (Edges.trbl (pxToSub gapTop) 0 0 0)
+              |>.withFixedSize (pxToSub chatW) (pxToSub (gapTop + contentH)))
+            [content]
+            (some (widMsgRowBase + m.id)) ])
+  (row, rowH)
 
 private def buildBridgeSheetView (st : RelayState) (theme : Theme) (chatW bodyH : Nat) : WidgetNode :=
   let pal := theme.palette
@@ -849,7 +911,9 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (chatW stage
       [topbar, buildBridgeSheetView st theme chatW (stageH - min stageH 35)]
   else
     -- 2. Conditional SMS queue strip — only while messages are actually waiting for the Razr.
-    let showSmsStrip := !st.mobileSmsConnected && st.pendingSmsCount > 0
+    -- v2: queued SMS are already marked on their card, in the composer hint and on the sidebar
+    -- badge, so the strip is gone.
+    let showSmsStrip := false
     let smsStripH : Nat := if showSmsStrip then 26 else 0
     let smsStripNodes : List WidgetNode :=
       if showSmsStrip then
@@ -875,15 +939,18 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (chatW stage
                 CornerRadii.zero ] ]
       else []
 
-    -- 3. Bottom Composer Geometry (`56px`, or `82px` when `replyDraft` is active)
+    -- 3. Composer: lean-ui's shared Orb pill (`buildComposerWidget`, 42px) plus a Relay
+    -- under-row (`via <Channel> ⌄`, offline-SMS hint), with an optional reply chip above.
     let hasReply := st.replyDraft.isSome
-    let composerH : Nat := if hasReply then 82 else 56
+    let composerH : Nat := 10 + 42 + 30 + (if hasReply then 30 else 0)
     let timelineH : Nat := stageH - min stageH (35 + smsStripH + composerH)
 
-    -- Select trailing messages that fit comfortably inside `timelineH`
-    let threadMsgs := st.messages.filter fun m => m.contactId == st.activeContactId
-    let builtAll := threadMsgs.map (buildMessageBubble st theme chatW)
-    let budgetH : Nat := timelineH - min timelineH 16
+    let contactName := activeC.map (·.displayName) |>.getD ""
+    let threadMsgs := (st.messages.filter fun m => m.contactId == st.activeContactId).toArray
+    let builtAll : List (WidgetNode × Nat) := (List.range threadMsgs.size).map fun i =>
+      buildMessageBubble st theme chatW contactName
+        (if i == 0 then none else threadMsgs[i - 1]?) threadMsgs[i + 1]? threadMsgs[i]!
+    let budgetH : Nat := timelineH - min timelineH 12
     let fittingRev : List WidgetNode := Id.run do
       let mut used : Nat := 0
       let mut acc : List WidgetNode := []
@@ -891,6 +958,7 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (chatW stage
         if used + h <= budgetH || acc.isEmpty then
           acc := node :: acc
           used := used + h
+        else break
       return acc
 
     let timelineBody : WidgetNode :=
@@ -899,120 +967,84 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (chatW stage
           { Theme.mutedText theme with
             sizeSub := pxToSub 13, lineHeightSub := pxToSub 18, color := pal.textMuted }
         WidgetNode.box
-          (BoxStyle.col 0
-            |>.withPadding (symPad (pxToSub 24) (pxToSub 32))
+          (BoxStyle.col 0 |>.withAlign .center |>.withJustify .center
             |>.withFixedSize (pxToSub chatW) (pxToSub timelineH))
-          [labelNode (chatW - 48) 20 eSt "Select a conversation or press Cmd+K to jump to any contact"]
+          [measuredLabel (pxToSub 18) [unshapedRun eSt
+            (if st.activeContactId == 0 then "Select a conversation, or press Cmd+K" else "No messages yet")]]
       else
         WidgetNode.box
           ({ (BoxStyle.col 0
-               |>.withPadding (Edges.trbl (pxToSub 8) 0 (pxToSub 8) 0)
+               |>.withPadding (Edges.trbl 0 0 (pxToSub 12) 0)
                |>.withJustify .end_
                |>.withFixedSize (pxToSub chatW) (pxToSub timelineH)) with clip := true })
           fittingRev
 
-    -- 4. Native Composer Bar
-    let replyStripNodes : List WidgetNode :=
+    let colW : Nat := min 748 (chatW - min chatW 68)
+    let metaSt (col : Color) (w : Nat := 500) : TextStyle :=
+      { Theme.mutedText theme with
+        sizeSub := pxToSub 12, lineHeightSub := pxToSub 18, weight := w, color := col }
+
+    let replyChip : List WidgetNode :=
       match st.replyDraft with
       | some rd =>
-        let rSt : TextStyle :=
-          { Theme.mutedText theme with
-            sizeSub := pxToSub 11, lineHeightSub := pxToSub 15, weight := 500, color := pal.accent }
         [ WidgetNode.box
-            (BoxStyle.row (pxToSub 8)
-              |>.withPadding (symPad (pxToSub 16) 0)
-              |>.withAlign .center
-              |>.withJustify .spaceBetween
-              |>.withFixedSize (pxToSub chatW) (pxToSub 26)
-              |>.withBg pal.surface)
-            [ labelNode (chatW - 96) 15 rSt (truncateChars s!"Replying to {rd.sender}: {rd.snippet}" ((chatW - 96) / 7))
-            , pillButton widCancelReply 52 20 pal.elevatedSurface pal.border pal.textMuted "Cancel" false theme ] ]
+            (BoxStyle.row (pxToSub 8) |>.withAlign .center |>.withJustify .spaceBetween
+              |>.withPadding (symPad (pxToSub 14) 0)
+              |>.withFixedSize (pxToSub colW) (pxToSub 30))
+            [ WidgetNode.box (BoxStyle.row (pxToSub 7) |>.withAlign .center)
+                [ WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub 2) (pxToSub 14))
+                    (channelTint theme st.composerChannel) (CornerRadii.uniform (pxToSub 1))
+                , measuredLabel (pxToSub 18) [unshapedRun (metaSt pal.textSecondary)
+                    (truncateChars s!"Replying to {rd.sender}: {rd.snippet}" ((colW - 70) / 6))] ]
+            , iconButton widCancelReply "close" 22 22 11 pal.textMuted pal.textStrong
+                (st.hoveredHitId == some widCancelReply) ] ]
       | none => []
 
-    let chTint := channelTint theme st.composerChannel
-    let chSt : TextStyle :=
-      { Theme.telemetryNumberText theme with
-        sizeSub := pxToSub 11, lineHeightSub := pxToSub 15, weight := 600, color := chTint }
-    let chBtn :=
-      WidgetNode.rrect
-        (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center
-          |>.withFixedSize (pxToSub 76) (pxToSub 34))
-        (withAlpha chTint (if theme.isDark then 0x1E else 0x12))
-        (CornerRadii.uniform (pxToSub 17))
-        (BorderStyle.uniform (pxToSub 1) (withAlpha chTint (if theme.isDark then 0x4D else 0x3D)))
-        [WidgetNode.text (BoxStyle.row 0) (pxToSub 15) [unshapedRun chSt s!"via {st.composerChannel.code}"]]
-        (some widCycleChannel)
-
     let smsOffline := st.composerChannel == .sms && !st.mobileSmsConnected
-    let sendW : Nat := if smsOffline then 104 else 34
-    let inputW : Nat := max 140 (chatW - min (chatW - 140) (76 + sendW + 48))
-    let hasTyped := !st.composerText.isEmpty || !st.composerPreedit.isEmpty
-    let inputDisplay :=
-      if hasTyped then
-        st.composerText ++ st.composerPreedit ++ (if st.composerFocused then "│" else "")
-      else
-        "Message…"
-    let inputSt : TextStyle :=
-      { Theme.bodyText theme with
-        sizeSub := pxToSub 13
-        lineHeightSub := pxToSub 18
-        weight := 400
-        color := if hasTyped then pal.textStrong else pal.textMuted }
-    let inputBox :=
+    let chTint := channelTint theme st.composerChannel
+    let chHovered := st.hoveredHitId == some widCycleChannel
+    let chSelector :=
       WidgetNode.rrect
-        (BoxStyle.row 0
-          |>.withPadding (symPad (pxToSub 12) (pxToSub 8))
-          |>.withAlign .center
-          |>.withFixedSize (pxToSub inputW) (pxToSub 34))
-        pal.canvas
-        (CornerRadii.uniform (pxToSub 17))
-        (BorderStyle.uniform (pxToSub 1) (if st.composerFocused then pal.borderStrong else pal.border))
-        [labelNode (inputW - 24) 18 inputSt (truncateChars inputDisplay ((inputW - 24) / 7))]
-        (some widComposerInput)
-
-    -- Signal-style round send button; widens to an explicit `Queue SMS` pill while offline.
-    let canSend := !st.composerText.trimAscii.toString.isEmpty
-    let sendBg := if canSend then pal.sendBg else pal.elevatedSurface
-    let sendFg := if canSend then pal.sendFg else pal.textMuted
-    let sendBtn :=
+        (BoxStyle.row (pxToSub 5) |>.withAlign .center |>.withPadding (symPad (pxToSub 6) (pxToSub 1)))
+        (if chHovered then withAlpha pal.textPrimary 0x12 else 0x00000000)
+        (CornerRadii.uniform (pxToSub 6))
+        BorderStyle.none
+        [ dotNode 6 chTint
+        , measuredLabel (pxToSub 18) [unshapedRun (metaSt pal.textMuted 400) "via"]
+        , measuredLabel (pxToSub 18) [unshapedRun (metaSt (if chHovered then pal.textStrong else pal.textSecondary)) st.composerChannel.label]
+        , WidgetNode.mk none false false (BoxStyle.row 0 |>.withFixedSize (pxToSub 10) (pxToSub 10))
+            (.vectorIcon WidgetNode.downChevronPaths pal.textMuted) [] ]
+        (some widCycleChannel)
+    let hint : List WidgetNode :=
       if smsOffline then
-        let qSt : TextStyle :=
-          { Theme.bodyText theme with
-            sizeSub := pxToSub 12, lineHeightSub := pxToSub 16, weight := 600, color := sendFg }
-        WidgetNode.rrect
-          (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center
-            |>.withFixedSize (pxToSub sendW) (pxToSub 34))
-          sendBg
-          (CornerRadii.uniform (pxToSub 17))
-          BorderStyle.none
-          [WidgetNode.text (BoxStyle.row 0) (pxToSub 16) [unshapedRun qSt "Queue SMS"]]
-          (some widSendBtn)
-      else
-        WidgetNode.rrect
-          (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center
-            |>.withFixedSize (pxToSub 34) (pxToSub 34))
-          sendBg
-          (CornerRadii.uniform (pxToSub 17))
-          BorderStyle.none
-          [icon "chevron-up" sendFg 14]
-          (some widSendBtn)
+        [ WidgetNode.box (BoxStyle.row (pxToSub 5) |>.withAlign .center)
+            [ icon "phone" pal.warning 11
+            , measuredLabel (pxToSub 18) [unshapedRun (metaSt pal.warning 400) "Razr offline · queues until it connects"] ] ]
+      else if hasUnacked then
+        [ measuredLabel (pxToSub 18) [unshapedRun (metaSt pal.textFaint 400) "Sending marks the thread as read"] ]
+      else []
+    let underRow :=
+      WidgetNode.box
+        (BoxStyle.row (pxToSub 8) |>.withAlign .center |>.withJustify .spaceBetween
+          |>.withPadding (Edges.trbl (pxToSub 4) (pxToSub 8) 0 (pxToSub 6))
+          |>.withFixedSize (pxToSub colW) (pxToSub 30))
+        ([chSelector] ++ hint)
+
+    let buf := { st.composer with
+      placeholder := match activeC with
+        | some c => s!"Message {truncateChars c.displayName 32}"
+        | none => "Message…" }
+    let composerFocused := st.composerFocused && !st.kitPalette.isOpen
+    let pillDock :=
+      -- The pill clips one 18px line; Relay's body type is 20px, so pin the editor line to 18px
+      -- (otherwise the clip overflows and paints a scrollbar thumb inside the pill).
+      LeanUI.Widgets.buildComposerWidget { theme with typo := { theme.typo with lineBase := pxToSub 18 } } (pxToSub chatW) (pxToSub (10 + 42 + 30)) buf
+        (controls := some underRow) (focused := composerFocused)
 
     let composerBar :=
       WidgetNode.box
-        (BoxStyle.col 0 |>.withFixedSize (pxToSub chatW) (pxToSub composerH) |>.withBg pal.header)
-        ([ WidgetNode.rrect
-             (BoxStyle.row 0 |>.withFixedSize (pxToSub chatW) (pxToSub 1))
-             pal.borderSubtle
-             CornerRadii.zero
-         ] ++ replyStripNodes ++ [
-           WidgetNode.box
-             (BoxStyle.row (pxToSub 8)
-               |>.withPadding (symPad (pxToSub 14) (pxToSub 10))
-               |>.withAlign .center
-               |>.withJustify .spaceBetween
-               |>.withFixedSize (pxToSub chatW) (pxToSub 55))
-             [chBtn, inputBox, sendBtn]
-         ])
+        (BoxStyle.col 0 |>.withAlign .center |>.withFixedSize (pxToSub chatW) (pxToSub composerH))
+        (replyChip ++ [pillDock])
 
     WidgetNode.box
       (BoxStyle.col 0 |>.withFixedSize (pxToSub chatW) (pxToSub stageH))

@@ -4,6 +4,7 @@ import LeanUI.Kit.Selection
 import LeanUI.Kit.ContextMenu
 import LeanUI.Kit.CommandPalette
 import LeanUI.Kit.AppShell
+import LeanUI.Widgets.Composer
 /-!
 # RelayDesktop.State — Pure Verified Domain Model & Reducer for Relay Desktop (`0` FFI)
 
@@ -167,6 +168,17 @@ structure ContactSummary where
   lastOutgoing : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
+/-- Relay's composer: the shared lean-ui editor buffer on text-input entity `1` (so the runtime
+routes committed text and IME to it), send button `2`, no attach button. -/
+def relayComposer : LeanUI.Widgets.ComposerBuffer :=
+  { composerWidgetId := 1, sendButtonId := some 2, attachButtonId := none, placeholder := "Message…" }
+
+/-- Empty the composer after a send, keeping its ids, placeholder and undo history. -/
+@[simp] def clearedComposer (buf : LeanUI.Widgets.ComposerBuffer) : LeanUI.Widgets.ComposerBuffer :=
+  { buf.pushUndoSnapshot with
+    text := "", cursorOffset := 0, wheelTop := none, preferredX := none
+    imePreeditOffset := 0, imePreeditLen := 0, imePreeditText := "" }
+
 structure ReplyDraft where
   messageId : Nat
   sender : String
@@ -192,8 +204,7 @@ structure RelayState where
   mobileSmsConnected : Bool := false
   pendingSmsCount : Nat := 0
   composerChannel : Channel := .telegram
-  composerText : String := ""
-  composerPreedit : String := ""
+  composer : LeanUI.Widgets.ComposerBuffer := relayComposer
   composerFocused : Bool := true
   newRecipientOpen : Bool := false
   newRecipientPhone : String := ""
@@ -209,6 +220,9 @@ structure RelayState where
   nextLocalMsgId : Nat := 900000
   statusBanner : String := ""
   deriving Repr, Inhabited
+
+/-- Committed composer text (no IME preedit). -/
+def RelayState.composerText (st : RelayState) : String := st.composer.text
 
 /-- Visible contacts matching the active `InboxFilter` and `ChannelFilter`. -/
 def visibleContacts (st : RelayState) : List ContactSummary :=
@@ -265,6 +279,7 @@ inductive RelayAction where
   | appendComposerText (txt : String)
   | backspaceComposer
   | setPreedit (pre : String)
+  | setComposer (buf : LeanUI.Widgets.ComposerBuffer)
   | startReply (msgId : Nat) (sender snippet : String)
   | cancelReply
   | submitComposer (timeLabel : String)
@@ -371,18 +386,20 @@ def reduce (st : RelayState) (act : RelayAction) : RelayState :=
     { st with composerChannel := nextCh }
 
   | .setComposerText txt =>
-    { st with composerText := txt }
+    { st with composer := { st.composer.pushUndoSnapshot with
+        text := txt, cursorOffset := txt.length, imePreeditOffset := txt.length } }
 
   | .appendComposerText txt =>
-    { st with composerText := st.composerText ++ txt, composerPreedit := "" }
+    { st with composer := (st.composer.setPreedit "").insertText txt }
 
   | .backspaceComposer =>
-    let chars := st.composerText.toList
-    let nextTxt := if chars.isEmpty then "" else String.ofList chars.dropLast
-    { st with composerText := nextTxt }
+    { st with composer := st.composer.deleteAroundCursor 1 0 }
 
   | .setPreedit pre =>
-    { st with composerPreedit := pre }
+    { st with composer := st.composer.setPreedit pre }
+
+  | .setComposer buf =>
+    { st with composer := buf }
 
   | .startReply mid sender snippet =>
     { st with replyDraft := some { messageId := mid, sender, snippet }, composerFocused := true }
@@ -391,7 +408,7 @@ def reduce (st : RelayState) (act : RelayAction) : RelayState :=
     { st with replyDraft := none }
 
   | .submitComposer timeLabel =>
-    let body := st.composerText.trimAscii.toString
+    let body := st.composer.text.trimAscii.toString
     if body.isEmpty || st.activeContactId == 0 then st
     else
       let isQueuedSms := st.composerChannel == .sms && !st.mobileSmsConnected
@@ -426,8 +443,7 @@ def reduce (st : RelayState) (act : RelayAction) : RelayState :=
         messages := st.messages ++ [newMsg]
         contacts := contacts'
         pendingSmsCount := if isQueuedSms then st.pendingSmsCount + 1 else st.pendingSmsCount
-        composerText := ""
-        composerPreedit := ""
+        composer := clearedComposer st.composer
         replyDraft := none
         nextLocalMsgId := st.nextLocalMsgId + 1 }
 
@@ -596,7 +612,6 @@ def demoRelayState (isDark : Bool) (mobileConnected : Bool := true) : RelayState
     mobileSmsConnected := mobileConnected
     pendingSmsCount := if mobileConnected then 0 else 1
     composerChannel := .sms
-    composerText := ""
     selection := ({} : SelectionState String).plainClick "1"
     bridges := [
       { channel := .whatsapp, connected := true, status := "connected", detail := "Spark WA Bridge · Connected" },

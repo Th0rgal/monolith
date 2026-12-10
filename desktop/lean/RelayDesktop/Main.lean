@@ -420,8 +420,8 @@ private def applyContextMenuChoice (w : WindowApp) (it : MenuItem) : WindowApp :
 
 private def triggerComposerSend (w : WindowApp) : WindowApp :=
   let st := w.ui
-  let body := st.composerText.trimAscii.toString
-  if body.isEmpty || st.activeContactId == 0 then w
+  let body := st.composer.text.trimAscii.toString
+  if body.isEmpty || st.activeContactId == 0 || !st.composer.imePreeditText.isEmpty then w
   else
     let repS := st.replyDraft.map (·.sender) |>.getD ""
     let repT := st.replyDraft.map (·.snippet) |>.getD ""
@@ -631,7 +631,6 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
         | none => (w1, full)
       else
         let primary := ((mods &&& 2) != 0 || (mods &&& 8) != 0) && (mods &&& 4) == 0
-        let shift := (mods &&& 1) != 0
         let lower := if 0x41 ≤ sym && sym ≤ 0x5a then sym + 0x20 else sym
         if primary && lower == 0x62 then -- Cmd+B toggle sidebar
           ({ w with ui := reduce w.ui .toggleSidebar }, full)
@@ -646,40 +645,33 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
           ({ w with ui := reduce w.ui .cycleComposerChannel }, full)
         else if sym == 0xff1b then -- Escape
           ({ w with ui := reduce w.ui .escape }, full)
-        else if sym == 0xff0d || sym == 0xff8d then -- Return
-          if shift then
-            ({ w with ui := reduce w.ui (.appendComposerText "\n") }, full)
-          else
-            (triggerComposerSend w, full)
-        else if sym == 0xff08 then -- Backspace
-          ({ w with ui := reduce w.ui .backspaceComposer }, full)
+        else if rt.focus.owner == some Ui.widComposerInput then
+          -- Return arrives as `.composerReturn` from the runtime; this handles caret keys,
+          -- Backspace / Delete and undo / redo on the shared editor buffer.
+          match w.ui.composer.editKey? sym mods with
+          | some buf => ({ w with ui := reduce w.ui (.setComposer buf) }, full)
+          | none => (w, none)
         else
           (w, none)
   | .composerReturn shift =>
     if w.ui.kitPalette.isOpen then (w, none)
-    else if shift then ({ w with ui := reduce w.ui (.appendComposerText "\n") }, full)
+    else if shift then ({ w with ui := reduce w.ui (.setComposer w.ui.composer.insertNewline) }, full)
     else (triggerComposerSend w, full)
   | .text utf8 =>
     if w.ui.kitPalette.isOpen then
       ({ w with ui := { w.ui with kitPalette := w.ui.kitPalette.insertText utf8 } }, full)
-    else if w.ui.composerFocused then
-      ({ w with ui := reduce w.ui (.appendComposerText utf8) }, full)
-    else (w, none)
+    else ({ w with ui := reduce w.ui (.setComposer (w.ui.composer.insertText utf8)) }, full)
   | .preedit utf8 _ _ =>
     if w.ui.kitPalette.isOpen then
       ({ w with ui := { w.ui with kitPalette := w.ui.kitPalette.setPreedit utf8 } }, full)
-    else if w.ui.composerFocused then
-      ({ w with ui := reduce w.ui (.setPreedit utf8) }, full)
-    else (w, none)
-  | .imeBatch delBefore _ commit pre _ _ =>
+    else ({ w with ui := reduce w.ui (.setPreedit utf8) }, full)
+  | .imeBatch delBefore delAfter commit pre _ _ =>
     if w.ui.kitPalette.isOpen then
       let pal1 := if commit.isEmpty then w.ui.kitPalette else w.ui.kitPalette.insertText commit
       ({ w with ui := { w.ui with kitPalette := pal1.setPreedit pre } }, full)
     else
-      let st0 := (List.range delBefore).foldl (fun acc _ => reduce acc .backspaceComposer) w.ui
-      let st1 := if commit.isEmpty then st0 else reduce st0 (.appendComposerText commit)
-      let st2 := reduce st1 (.setPreedit pre)
-      ({ w with ui := st2 }, full)
+      let buf := w.ui.composer.applyImeBatch delBefore delAfter commit pre
+      ({ w with ui := reduce w.ui (.setComposer buf) }, full)
   | _ => (w, none)
 
 -- =============================================================================
@@ -708,7 +700,7 @@ def renderGoldenSuite (outDir : System.FilePath) : IO Unit := do
 
       -- 2. Razr Standby mode with queued outgoing SMS (`Queued · Razr` + `Queue SMS` CTA)
       let stQueued := { (demoRelayState isDark (mobileConnected := false)) with
-        composerText := "Code portail hangar Nord: 4821#"
+        composer := relayComposer.insertText "Code portail hangar Nord: 4821#"
         hoveredHitId := some (Ui.widMsgRowBase + 104) }
       renderStatePng fonts stQueued (outDir / s!"relay_sms_queued_{suffix}.png")
 
