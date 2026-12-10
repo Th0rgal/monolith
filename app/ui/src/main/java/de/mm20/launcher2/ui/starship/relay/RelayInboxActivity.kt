@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,6 +74,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -83,9 +86,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -496,9 +502,16 @@ private fun RelayInboxRoot(
                 onRequestMerge = { showMergeDialogFor = selectedContact },
                 onRequestUnmerge = { showUnmergeDialogFor = selectedContact },
                 onRequestDelete = { showDeleteDialogFor = selectedContact },
-                onSend = { identity, text ->
+                onSend = { identity, text, replyToSender, replyToText ->
                     val (ok, err) = withContext(Dispatchers.IO) {
-                        RelayNotificationIngestor.sendReplyBlocking(context, selectedContact.id, identity, text)
+                        RelayNotificationIngestor.sendReplyBlocking(
+                            context = context,
+                            contactId = selectedContact.id,
+                            identity = identity,
+                            text = text,
+                            replyToSender = replyToSender,
+                            replyToText = replyToText,
+                        )
                     }
                     if (ok) unreadOnEntryIds = emptySet()
                     ok to err
@@ -1620,14 +1633,22 @@ private fun RelayThreadView(
     onRequestMerge: () -> Unit,
     onRequestUnmerge: () -> Unit,
     onRequestDelete: () -> Unit,
-    onSend: suspend (RelayIdentity, String) -> Pair<Boolean, String?>,
+    onSend: suspend (RelayIdentity, String, String, String) -> Pair<Boolean, String?>,
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val hideKeyboard: () -> Unit = {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
     val fullDateTimeFmt = remember { SimpleDateFormat("MMM d, yyyy · HH:mm:ss", Locale.US) }
     var draft by remember { mutableStateOf("") }
+    var replyTarget by remember(contact.id) { mutableStateOf<RelayMessage?>(null) }
+    val composerFocusRequester = remember { FocusRequester() }
     var isSending by remember { mutableStateOf(false) }
     var showLocationPicker by remember { mutableStateOf(false) }
     var isSharingLocation by remember { mutableStateOf(false) }
@@ -1657,12 +1678,27 @@ private fun RelayThreadView(
         }
     }
 
+    val channelIdentities = remember(contact.identities, contact.lastMessage) {
+        RelayStore.canonicalIdentitiesByChannel(contact.identities, contact.lastMessage)
+    }
+
     var selectedIdentity by remember(contact.id) {
         mutableStateOf(
             contact.lastMessage?.let { lm ->
-                contact.identities.firstOrNull { it.channel == lm.channel && it.conversationKey == lm.conversationKey }
-            } ?: contact.identities.firstOrNull(),
+                channelIdentities.firstOrNull { it.channel == lm.channel }
+            } ?: channelIdentities.firstOrNull(),
         )
+    }
+
+    LaunchedEffect(channelIdentities) {
+        val current = selectedIdentity
+        if (current == null || channelIdentities.none { it.id == current.id }) {
+            selectedIdentity = current?.let { cur ->
+                channelIdentities.firstOrNull { it.channel == cur.channel }
+            } ?: contact.lastMessage?.let { lm ->
+                channelIdentities.firstOrNull { it.channel == lm.channel }
+            } ?: channelIdentities.firstOrNull()
+        }
     }
 
     val distinctChannels = remember(contact.identities) {
@@ -1884,6 +1920,9 @@ private fun RelayThreadView(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onDoubleTap = { hideKeyboard() })
+                    }
                     .padding(horizontal = 14.dp),
             ) {
                 item(key = "top_pad") { Spacer(modifier = Modifier.height(12.dp)) }
@@ -2098,6 +2137,7 @@ private fun RelayThreadView(
                         }
                         .combinedClickable(
                             onClick = toggleEditExpanded,
+                            onDoubleClick = hideKeyboard,
                             onLongClick = { showBubbleMenu = true },
                         )
                         .padding(horizontal = 14.dp, vertical = 9.5.dp)
@@ -2315,6 +2355,25 @@ private fun RelayThreadView(
                                                 .background(palette.border),
                                         )
                                     }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Reply",
+                                                fontFamily = OrbBodyFontFamily,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = palette.fgStrong,
+                                            )
+                                        },
+                                        onClick = {
+                                            showBubbleMenu = false
+                                            replyTarget = m
+                                            channelIdentities.firstOrNull { it.channel == m.channel }?.let {
+                                                selectedIdentity = it
+                                            }
+                                            runCatching { composerFocusRequester.requestFocus() }
+                                        },
+                                    )
                                     if (m.body.isNotBlank()) {
                                         DropdownMenuItem(
                                             text = {
@@ -2486,9 +2545,9 @@ private fun RelayThreadView(
                 .padding(horizontal = 14.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (contact.identities.size > 1) {
+            if (channelIdentities.size > 1) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    contact.identities.forEach { id ->
+                    channelIdentities.forEach { id ->
                         val active = selectedIdentity?.id == id.id
                         Text(
                             text = id.channel.label,
@@ -2504,6 +2563,70 @@ private fun RelayThreadView(
                                 .padding(horizontal = 10.dp, vertical = 3.dp),
                         )
                     }
+                }
+            }
+            val activeReply = replyTarget
+            if (activeReply != null) {
+                val replySender = if (activeReply.isOutgoing) {
+                    "You"
+                } else {
+                    activeReply.sender.ifBlank { contact.displayName }
+                }
+                val replyPreview = activeReply.body.trim().ifBlank {
+                    when (activeReply.kind) {
+                        RelayAttachments.Kind.IMAGE -> "Photo"
+                        RelayAttachments.Kind.VIDEO -> "Video"
+                        RelayAttachments.Kind.AUDIO -> "Voice message"
+                        RelayAttachments.Kind.DOCUMENT -> "Attachment"
+                        else -> "Message"
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.surface)
+                        .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
+                        .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.5.dp)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(palette.blue),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Replying to $replySender",
+                            fontFamily = OrbBodyFontFamily,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.fgStrong,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = replyPreview,
+                            fontFamily = OrbBodyFontFamily,
+                            fontSize = 12.sp,
+                            color = palette.fgMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = "✕",
+                        fontFamily = OrbBodyFontFamily,
+                        fontSize = 13.sp,
+                        color = palette.fgMuted,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { replyTarget = null }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
                 }
             }
             val currentLive = activeLiveShare?.takeIf { it.contactId == contact.id }
@@ -2674,7 +2797,9 @@ private fun RelayThreadView(
                         ),
                         maxLines = 4,
                         cursorBrush = SolidColor(palette.fgStrong),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(composerFocusRequester),
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
@@ -2687,12 +2812,28 @@ private fun RelayThreadView(
                         .clickable(enabled = canSend) {
                             val target = selectedIdentity ?: return@clickable
                             val textToSend = draft
+                            val replyingTo = replyTarget
+                            val replySender = replyingTo?.let { rt ->
+                                if (rt.isOutgoing) "You" else rt.sender.ifBlank { contact.displayName }
+                            }.orEmpty()
+                            val replySnippet = replyingTo?.let { rt ->
+                                rt.body.trim().ifBlank {
+                                    when (rt.kind) {
+                                        RelayAttachments.Kind.IMAGE -> "Photo"
+                                        RelayAttachments.Kind.VIDEO -> "Video"
+                                        RelayAttachments.Kind.AUDIO -> "Voice message"
+                                        RelayAttachments.Kind.DOCUMENT -> "Attachment"
+                                        else -> "Message"
+                                    }
+                                }
+                            }.orEmpty()
                             isSending = true
                             coroutineScope.launch {
-                                val (ok, err) = onSend(target, textToSend)
+                                val (ok, err) = onSend(target, textToSend, replySender, replySnippet)
                                 isSending = false
                                 if (ok) {
                                     draft = ""
+                                    replyTarget = null
                                 } else {
                                     Toast.makeText(
                                         context,
@@ -3522,6 +3663,21 @@ private fun RelayBridgesDialog(
         errorMessage = null
         statusNotice = null
         scope.launch {
+            if (channel.equals("SMS", ignoreCase = true)) {
+                val fresh = withContext(Dispatchers.IO) {
+                    runCatching { RelayMobilePeerServer.refreshMeshListener() }
+                    runCatching { RelaySmsSync.syncBlocking(context, pushGateway = true) }
+                    RelayBridgeClient.fetchStatusBlocking(context).orEmpty()
+                }
+                busyChannel = null
+                val sms = fresh.firstOrNull { it.channel.equals("SMS", ignoreCase = true) }
+                if (sms != null && sms.connected) {
+                    statusNotice = "Mobile SMS connected"
+                } else {
+                    statusNotice = "Mobile SMS sync triggered"
+                }
+                return@launch
+            }
             val res = withContext(Dispatchers.IO) {
                 RelayBridgeClient.triggerReconnectBlocking(
                     context = context,
@@ -3735,25 +3891,29 @@ private fun RelayBridgesDialog(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            text = when {
-                                isBusy -> "…"
-                                bridge.connected -> "Relink"
-                                else -> "Reconnect"
-                            },
-                            fontFamily = OrbBodyFontFamily,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (bridge.connected) palette.fgMuted else palette.bg,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (bridge.connected) palette.surface else palette.fgStrong)
-                                .border(0.75.dp, if (bridge.connected) palette.border else palette.fgStrong, RoundedCornerShape(999.dp))
-                                .clickable(enabled = busyChannel == null) {
-                                    startReconnect(bridge.channel, forceRelink = bridge.connected || bridge.status == "needs_link")
-                                }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
+                        val isSmsBridge = bridge.channel.equals("SMS", ignoreCase = true)
+                        if (isSmsBridge || bridge.canReconnect) {
+                            Text(
+                                text = when {
+                                    isBusy -> "…"
+                                    isSmsBridge && bridge.connected -> "Sync"
+                                    bridge.connected -> "Relink"
+                                    else -> "Reconnect"
+                                },
+                                fontFamily = OrbBodyFontFamily,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (bridge.connected) palette.fgMuted else palette.bg,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (bridge.connected) palette.surface else palette.fgStrong)
+                                    .border(0.75.dp, if (bridge.connected) palette.border else palette.fgStrong, RoundedCornerShape(999.dp))
+                                    .clickable(enabled = busyChannel == null) {
+                                        startReconnect(bridge.channel, forceRelink = !isSmsBridge && (bridge.connected || bridge.status == "needs_link"))
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
 

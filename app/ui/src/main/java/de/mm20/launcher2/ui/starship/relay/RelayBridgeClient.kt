@@ -235,6 +235,8 @@ object RelayBridgeClient {
         phoneOrHandle: String = "",
         rawTitle: String = "",
         text: String,
+        replyToSender: String = "",
+        replyToText: String = "",
     ): RelaySendResult {
         val config = RelayGateway.loadConfig(context)
             ?: return RelaySendResult(ok = false, channel = channelCode, error = "Gateway not configured")
@@ -256,6 +258,8 @@ object RelayBridgeClient {
                 put("phone_or_handle", phoneOrHandle.trim())
                 put("raw_title", rawTitle.trim())
                 put("text", text)
+                if (replyToSender.isNotBlank()) put("reply_to_sender", replyToSender.trim())
+                if (replyToText.isNotBlank()) put("reply_to_text", replyToText.trim().take(240))
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
             val code = conn.responseCode

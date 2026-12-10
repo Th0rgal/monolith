@@ -376,6 +376,8 @@ object RelayStore {
         channel: RelayChannel,
         conversationKey: String,
         body: String,
+        replyToSender: String = "",
+        replyToText: String = "",
     ) {
         val database = db(context)
         val now = System.currentTimeMillis()
@@ -395,6 +397,8 @@ object RelayStore {
             putNull("media_sha256")
             putNull("media_path")
             putNull("media_msg_id")
+            if (replyToSender.isNotBlank()) put("reply_to_sender", replyToSender.trim()) else putNull("reply_to_sender")
+            if (replyToText.isNotBlank()) put("reply_to_text", replyToText.trim().take(240)) else putNull("reply_to_text")
         }
         database.insert("messages", null, cv)
         // Mark incoming messages on this channel as read locally and remotely
@@ -403,6 +407,69 @@ object RelayStore {
             arrayOf(contactId.toString(), channel.code),
         )
         notifyMessagesChanged()
+    }
+
+    /**
+     * Deduplicates a contact's identities to at most one canonical identity per [RelayChannel].
+     * A single contact can accumulate multiple rows for the same channel (e.g. a notification-ingested
+     * row with a display-title key plus a Spark-synced row with a canonical JID/UUID/phone).
+     */
+    fun canonicalIdentitiesByChannel(
+        identities: List<RelayIdentity>,
+        lastMessage: RelayMessage? = null,
+    ): List<RelayIdentity> {
+        if (identities.size <= 1) return identities
+        fun score(id: RelayIdentity): Int {
+            var s = 0
+            val ext = id.externalKey.trim()
+            val conv = id.conversationKey.trim()
+            val phone = id.phoneOrHandle.trim()
+            when (id.channel) {
+                RelayChannel.WHATSAPP -> {
+                    when {
+                        ext.endsWith("@s.whatsapp.net", ignoreCase = true) -> s += 100
+                        ext.endsWith("@g.us", ignoreCase = true) -> s += 95
+                        ext.endsWith("@lid", ignoreCase = true) -> s += 90
+                        ext.isNotBlank() -> s += 30
+                    }
+                    if (phone.isNotBlank()) s += 20
+                }
+                RelayChannel.SIGNAL -> {
+                    when {
+                        ext.startsWith("group:", ignoreCase = true) -> s += 100
+                        ext.contains("-") && ext.length >= 20 -> s += 95 // Signal UUID
+                        ext.startsWith("+") || ext.count(Char::isDigit) >= 9 -> s += 90
+                        ext.isNotBlank() -> s += 10
+                    }
+                    if (phone.isNotBlank()) s += 20
+                }
+                RelayChannel.TELEGRAM -> {
+                    when {
+                        ext.startsWith("tg:100", ignoreCase = true) -> s += 100
+                        ext.startsWith("tg:", ignoreCase = true) -> s += 85
+                        ext.isNotBlank() -> s += 20
+                    }
+                    if (conv.equals(ext, ignoreCase = true) && ext.isNotBlank()) s += 10
+                    if (phone.isNotBlank()) s += 10
+                }
+                RelayChannel.SMS -> {
+                    if (phone.isNotBlank()) s += 50
+                    if (!conv.startsWith("com.google.android.apps.messaging:", ignoreCase = true)) s += 40
+                    if (ext.isNotBlank() && ext.any { !it.isDigit() || ext.length >= 4 }) s += 15
+                }
+            }
+            if (lastMessage != null && lastMessage.channel == id.channel && lastMessage.conversationKey == id.conversationKey) {
+                s += 2
+            }
+            return s
+        }
+        val grouped = LinkedHashMap<RelayChannel, MutableList<RelayIdentity>>()
+        for (id in identities) {
+            grouped.getOrPut(id.channel) { mutableListOf() }.add(id)
+        }
+        return grouped.values.map { list ->
+            list.maxWith(compareBy<RelayIdentity> { score(it) }.thenBy { it.id })
+        }
     }
 
     /**

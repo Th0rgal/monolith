@@ -462,6 +462,8 @@ object RelayNotificationIngestor {
         contactId: Long,
         identity: RelayIdentity,
         text: String,
+        replyToSender: String = "",
+        replyToText: String = "",
     ): Pair<Boolean, String?> {
         val clean = text.trim()
         if (clean.isEmpty()) return false to "Empty message"
@@ -475,7 +477,15 @@ object RelayNotificationIngestor {
                 }
                 RemoteInput.addResultsToIntent(arrayOf(cached.replyRemoteInput), fillIn, bundle)
                 cached.replyAction.actionIntent.send(context, 0, fillIn)
-                RelayStore.recordOutgoingMessage(context, contactId, identity.channel, identity.conversationKey, clean)
+                RelayStore.recordOutgoingMessage(
+                    context = context,
+                    contactId = contactId,
+                    channel = identity.channel,
+                    conversationKey = identity.conversationKey,
+                    body = clean,
+                    replyToSender = replyToSender,
+                    replyToText = replyToText,
+                )
                 return true to null
             } catch (t: Throwable) {
                 Log.w(TAG, "RemoteInput reply failed, falling through to gateway: ${t.message}")
@@ -487,7 +497,15 @@ object RelayNotificationIngestor {
                 val phone = identity.phoneOrHandle.ifBlank { identity.rawTitle }
                 @Suppress("DEPRECATION")
                 SmsManager.getDefault().sendTextMessage(phone, null, clean, null, null)
-                RelayStore.recordOutgoingMessage(context, contactId, identity.channel, identity.conversationKey, clean)
+                RelayStore.recordOutgoingMessage(
+                    context = context,
+                    contactId = contactId,
+                    channel = identity.channel,
+                    conversationKey = identity.conversationKey,
+                    body = clean,
+                    replyToSender = replyToSender,
+                    replyToText = replyToText,
+                )
                 RelaySmsSync.syncAsync(context)
                 true to null
             } catch (t: Throwable) {
@@ -504,9 +522,19 @@ object RelayNotificationIngestor {
             phoneOrHandle = identity.phoneOrHandle,
             rawTitle = identity.rawTitle,
             text = clean,
+            replyToSender = replyToSender,
+            replyToText = replyToText,
         )
         return if (res.ok) {
-            RelayStore.recordOutgoingMessage(context, contactId, identity.channel, identity.conversationKey, clean)
+            RelayStore.recordOutgoingMessage(
+                context = context,
+                contactId = contactId,
+                channel = identity.channel,
+                conversationKey = identity.conversationKey,
+                body = clean,
+                replyToSender = replyToSender,
+                replyToText = replyToText,
+            )
             true to null
         } else {
             val err = res.error.ifBlank { "Failed to send via ${identity.channel.label}" }
