@@ -146,6 +146,9 @@ structure ChatMessage where
   replyToSender : String := ""
   replyToText : String := ""
   edited : Bool := false
+  mediaPath : String := ""
+  mediaW : Nat := 0
+  mediaH : Nat := 0
   reactions : List ReactionChip := []
   deriving DecidableEq, Repr, Inhabited
 
@@ -153,6 +156,7 @@ structure ContactSummary where
   id : Nat
   displayName : String
   isGroup : Bool := false
+  avatarPath : String := ""
   channels : List Channel := [.whatsapp]
   phoneOrHandle : String := ""
   isPinned : Bool := false
@@ -170,9 +174,9 @@ structure ContactSummary where
   deriving DecidableEq, Repr, Inhabited
 
 /-- Relay's composer: the shared lean-ui editor buffer on text-input entity `1` (so the runtime
-routes committed text and IME to it), send button `2`, no attach button. -/
+routes committed text and IME to it), send button `2`, attach button `305`. -/
 def relayComposer : LeanUI.Widgets.ComposerBuffer :=
-  { composerWidgetId := 1, sendButtonId := some 2, attachButtonId := none, placeholder := "Message…" }
+  { composerWidgetId := 1, sendButtonId := some 2, attachButtonId := some 305, placeholder := "Message…" }
 
 /-- Empty the composer after a send, keeping its ids, placeholder and undo history. -/
 @[simp] def clearedComposer (buf : LeanUI.Widgets.ComposerBuffer) : LeanUI.Widgets.ComposerBuffer :=

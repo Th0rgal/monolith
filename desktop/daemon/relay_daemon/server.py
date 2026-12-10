@@ -175,6 +175,16 @@ class RelayDaemonApp:
                 snap = self.store.get_snapshot(active_contact_id=self._active_contact_id)
                 return {**res, **snap, "bridges": self.engine.bridges}
 
+            if op == "send_media":
+                res = self.engine.send_media(
+                    contact_id=int(req.get("contact_id") or self._active_contact_id or 0),
+                    channel=str(req.get("channel") or "SG"),
+                    file_path=str(req.get("file_path") or ""),
+                    caption=str(req.get("caption") or ""),
+                )
+                snap = self.store.get_snapshot(active_contact_id=self._active_contact_id)
+                return {**res, **snap, "bridges": self.engine.bridges}
+
             if op == "react":
                 res = self.engine.send_reaction(
                     message_id=int(req.get("message_id") or 0),

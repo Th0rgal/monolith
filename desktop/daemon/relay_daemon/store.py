@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS contacts (
   display_name TEXT NOT NULL,
   is_pinned INTEGER NOT NULL DEFAULT 0,
   is_archived INTEGER NOT NULL DEFAULT 0,
+  avatar_path TEXT NOT NULL DEFAULT '',
   created_ms INTEGER NOT NULL
 );
 
@@ -77,7 +78,10 @@ CREATE TABLE IF NOT EXISTS messages (
   delivery_status TEXT NOT NULL DEFAULT 'sent',
   reply_to_sender TEXT NOT NULL DEFAULT '',
   reply_to_text TEXT NOT NULL DEFAULT '',
-  edited_at_ms INTEGER NOT NULL DEFAULT 0
+  edited_at_ms INTEGER NOT NULL DEFAULT 0,
+  media_path TEXT NOT NULL DEFAULT '',
+  media_w INTEGER NOT NULL DEFAULT 0,
+  media_h INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_messages_contact_ts ON messages(contact_id, timestamp_ms);
 CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages(timestamp_ms);
@@ -244,6 +248,17 @@ class RelayDesktopStore:
         self._lock = threading.RLock()
         with self._connect() as conn:
             conn.executescript(_SCHEMA_SQL)
+            c_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(contacts)").fetchall()}
+            if "avatar_path" not in c_cols:
+                conn.execute("ALTER TABLE contacts ADD COLUMN avatar_path TEXT NOT NULL DEFAULT ''")
+            m_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(messages)").fetchall()}
+            if "media_path" not in m_cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN media_path TEXT NOT NULL DEFAULT ''")
+            if "media_w" not in m_cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN media_w INTEGER NOT NULL DEFAULT 0")
+            if "media_h" not in m_cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN media_h INTEGER NOT NULL DEFAULT 0")
+            conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=8.0)
@@ -959,6 +974,87 @@ class RelayDesktopStore:
                 conn.commit()
         return updated
 
+    def set_contact_avatar(self, contact_id: int, avatar_path: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE contacts SET avatar_path = ? WHERE id = ?", (str(avatar_path or ""), contact_id))
+            conn.commit()
+
+    def set_message_media(self, message_id: int, media_path: str, width: int, height: int) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE messages SET media_path = ?, media_w = ?, media_h = ? WHERE id = ?",
+                (str(media_path or ""), int(width), int(height), message_id),
+            )
+            conn.commit()
+
+    def list_contacts_needing_avatars(self, limit: int = 40) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT c.id, c.display_name, c.avatar_path,
+                       COALESCE(MAX(m.timestamp_ms), c.created_ms) AS last_ts
+                FROM contacts c
+                LEFT JOIN messages m ON m.contact_id = c.id
+                WHERE c.is_archived = 0
+                GROUP BY c.id
+                ORDER BY c.is_pinned DESC, last_ts DESC
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                cid = int(r["id"])
+                ap = str(r["avatar_path"] or "").strip()
+                if ap and Path(ap).is_file():
+                    continue
+                ids = conn.execute(
+                    "SELECT channel, external_key, conversation_key FROM identities WHERE contact_id = ? ORDER BY id ASC",
+                    (cid,),
+                ).fetchall()
+                out.append(
+                    {
+                        "id": cid,
+                        "display_name": str(r["display_name"]),
+                        "identities": [dict(i) for i in ids],
+                    }
+                )
+            return out
+
+    def list_messages_needing_media(self, contact_id: int = 0, limit: int = 30) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if contact_id > 0:
+                rows = conn.execute(
+                    """
+                    SELECT id, contact_id, channel, conversation_key, sender, body, timestamp_ms
+                    FROM messages
+                    WHERE contact_id = ? AND (media_path IS NULL OR media_path = '')
+                    ORDER BY timestamp_ms DESC LIMIT ?
+                    """,
+                    (contact_id, max(1, int(limit))),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, contact_id, channel, conversation_key, sender, body, timestamp_ms
+                    FROM messages
+                    WHERE (media_path IS NULL OR media_path = '')
+                    ORDER BY timestamp_ms DESC LIMIT ?
+                    """,
+                    (max(1, int(limit)),),
+                ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                b = str(r["body"] or "").strip()
+                bl = b.lower()
+                if any(tok in bl for tok in ("[image]", "photo", "sticker", "🖼", "📷", "💌")):
+                    ids = conn.execute(
+                        "SELECT channel, external_key, conversation_key, phone_or_handle FROM identities WHERE contact_id = ?",
+                        (int(r["contact_id"]),),
+                    ).fetchall()
+                    out.append({**dict(r), "identities": [dict(i) for i in ids]})
+            return out
+
     def get_snapshot(self, *, active_contact_id: int = 0, thread_limit: int = 120) -> dict[str, Any]:
         """Return compact full UI snapshot (contacts + active thread + counts) in a single SQLite read."""
         with self._lock, self._connect() as conn:
@@ -1010,6 +1106,18 @@ class RelayDesktopStore:
                 last_by_cid[int(r["contact_id"])] = r
 
             contacts: list[dict[str, Any]] = []
+            multi_sender_cids = {
+                int(r["contact_id"])
+                for r in conn.execute(
+                    """
+                    SELECT contact_id
+                    FROM messages
+                    WHERE is_outgoing = 0 AND TRIM(sender) != ''
+                    GROUP BY contact_id
+                    HAVING COUNT(DISTINCT LOWER(TRIM(sender))) >= 2
+                    """
+                ).fetchall()
+            }
             for c in c_rows:
                 cid = int(c["id"])
                 ids = identities_by_cid.get(cid, [])
@@ -1030,22 +1138,24 @@ class RelayDesktopStore:
                 is_alert = is_transactional_sms_sender(disp, ids, last_body)
                 last_sender_s = str(last_m["sender"]) if last_m is not None else ""
                 last_out_b = bool(last_m["is_outgoing"]) if last_m is not None else False
-                is_group = any(
-                    str(i.get("external_key") or "").lower().endswith("@g.us")
-                    or str(i.get("external_key") or "").lower().startswith(("group:", "tg:100"))
-                    or str(i.get("conversation_key") or "").lower().startswith(("group:", "tg:100"))
-                    for i in ids
-                ) or (
-                    not last_out_b
-                    and bool(last_sender_s.strip())
-                    and last_sender_s.strip().lower() != disp.strip().lower()
-                    and not is_alert
+                is_group = (
+                    any(
+                        str(i.get("external_key") or "").lower().endswith("@g.us")
+                        or str(i.get("external_key") or "").lower().startswith(("group:", "tg:100"))
+                        or str(i.get("conversation_key") or "").lower().startswith(("group:", "tg:100"))
+                        for i in ids
+                    )
+                    or (cid in multi_sender_cids and not is_alert)
                 )
+                ap = str(c["avatar_path"] or "").strip()
+                if ap and not Path(ap).is_file():
+                    ap = ""
                 contacts.append(
                     {
                         "id": cid,
                         "display_name": disp,
                         "is_group": is_group,
+                        "avatar_path": ap,
                         "is_pinned": bool(c["is_pinned"]),
                         "is_archived": bool(c["is_archived"]),
                         "is_alert": is_alert,
@@ -1125,6 +1235,9 @@ class RelayDesktopStore:
                             "reply_to_sender": str(r["reply_to_sender"]),
                             "reply_to_text": str(r["reply_to_text"]),
                             "edited_at_ms": int(r["edited_at_ms"]),
+                            "media_path": str(r["media_path"] or ""),
+                            "media_w": int(r["media_w"] or 0),
+                            "media_h": int(r["media_h"] or 0),
                             "reactions": reactions_by_mid.get(mid, []),
                         }
                     )

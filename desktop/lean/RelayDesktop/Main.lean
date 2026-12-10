@@ -142,6 +142,7 @@ private def parseContactSummary (nowMs : Nat) (j : Json) : Option ContactSummary
       id := cid
       displayName := jStr j "display_name" s!"Contact #{cid}"
       isGroup := jBool j "is_group" false
+      avatarPath := jStr j "avatar_path" ""
       channels := channels
       phoneOrHandle := phone
       isPinned := jBool j "is_pinned" false
@@ -179,6 +180,9 @@ private def parseChatMessage (nowMs : Nat) (j : Json) : Option ChatMessage :=
       replyToSender := jStr j "reply_to_sender" ""
       replyToText := jStr j "reply_to_text" ""
       edited := jNat j "edited_at_ms" 0 > 0
+      mediaPath := jStr j "media_path" ""
+      mediaW := jNat j "media_w" 0
+      mediaH := jNat j "media_h" 0
       reactions := chips
     }
 
@@ -302,6 +306,29 @@ def mkRpcReact (msgId : Nat) (emoji : String) (remove : Bool := false) : Json :=
     ("remove", .bool remove)
   ]
 
+def mkRpcSendMedia (cid : Nat) (ch : Channel) (filePath caption : String) : Json :=
+  Json.mkObj [
+    ("op", .str "send_media"),
+    ("contact_id", jNum cid),
+    ("channel", .str ch.code),
+    ("file_path", .str filePath),
+    ("caption", .str caption)
+  ]
+
+/-- Load a 4-byte LE `(w: u16, h: u16)` + premultiplied RGBA8 cache file written by `relay-locald`. -/
+def loadRgbaFile (path : String) : IO (Option RasterImage) := do
+  if path.isEmpty then return none
+  try
+    let bytes ← IO.FS.readBinFile (System.FilePath.mk path)
+    if bytes.size < 8 then return none
+    let w : Nat := bytes[0]!.toNat + bytes[1]!.toNat * 256
+    let h : Nat := bytes[2]!.toNat + bytes[3]!.toNat * 256
+    let needed := w * h * 4
+    if w == 0 || h == 0 || bytes.size < 4 + needed then return none
+    return some { width := w, height := h, rgba := bytes.extract 4 (4 + needed), generation := 1 }
+  catch _ =>
+    return none
+
 def callLocald (sockPath : String) (req : Json) (timeoutMs : UInt32 := 8000) : IO String := do
   let line := Json.compress req ++ "\n"
   localdRequestRaw sockPath line timeoutMs
@@ -349,10 +376,40 @@ structure WindowApp where
   lastDivClickMs : Nat := 0
   lastSyncPollMs : Nat := 0
   pendingRpcs : List Json := []
+  pendingOpenUrl : Option String := none
+  pendingAttachPick : Bool := false
+  imageStore : ImageStore := #[]
+  texEntries : List (String × Nat × Nat × Nat) := []
   /-- Last logical pointer position, used to anchor the `•••` thread menu. -/
   pointerX : Int := 0
   pointerY : Int := 0
-  deriving Repr, Inhabited
+  deriving Inhabited
+
+private def lookupTex (entries : List (String × Nat × Nat × Nat)) (path : String) : Option (Nat × Nat × Nat) :=
+  if path.isEmpty then none
+  else (entries.find? (fun e => e.1 == path)).map (·.2)
+
+/-- Incrementally load any newly-synced avatar or media `.rgba` files into `WindowApp.imageStore`. -/
+private def syncImageCache (w : WindowApp) : IO (WindowApp × Bool) := do
+  let mut paths : List String := []
+  for c in w.ui.contacts do
+    if !c.avatarPath.isEmpty && (lookupTex w.texEntries c.avatarPath).isNone then
+      paths := c.avatarPath :: paths
+  for m in w.ui.messages do
+    if !m.mediaPath.isEmpty && (lookupTex w.texEntries m.mediaPath).isNone then
+      paths := m.mediaPath :: paths
+  if paths.isEmpty then return (w, false)
+  let mut store := w.imageStore
+  let mut entries := w.texEntries
+  let mut loadedAny := false
+  for p in paths do
+    if (lookupTex entries p).isNone then
+      if let some img ← loadRgbaFile p then
+        let texId := store.size
+        store := store.push img
+        entries := (p, texId, img.width, img.height) :: entries
+        loadedAny := true
+  return ({ w with imageStore := store, texEntries := entries }, loadedAny)
 
 private def enqueueRpc (w : WindowApp) (req : Json) : WindowApp :=
   { w with pendingRpcs := w.pendingRpcs ++ [req] }
@@ -508,6 +565,13 @@ private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
     triggerComposerSend w
   else if hid == Ui.widCancelReply then
     { w with ui := reduce st .cancelReply }
+  else if hid == Ui.widAttachFile then
+    { w with pendingAttachPick := true }
+  else if hid >= Ui.widMsgLinkBase then
+    let mid := hid - Ui.widMsgLinkBase
+    match st.messages.find? (·.id == mid) with
+    | some m => { w with pendingOpenUrl := Ui.extractFirstUrl? m.body }
+    | none => w
   else if hid >= Ui.widMsgHeartBase then
     let mid := hid - Ui.widMsgHeartBase
     enqueueRpc w (mkRpcReact mid "❤️" false)
@@ -848,7 +912,7 @@ def runInteractive : IO Unit := do
     if ok then initUi := loaded
 
   let now0 ← IO.monoMsNow
-  let initApp : WindowApp := { ui := initUi, lastSyncPollMs := now0 }
+  let (initApp, _) ← syncImageCache { ui := initUi, lastSyncPollMs := now0 }
   let fonts ← KitFontBank.openDefault
   try
     let rcfg : Runtime.RuntimeConfig := { width := 1280, height := 800, title := "Relay" }
@@ -857,6 +921,29 @@ def runInteractive : IO Unit := do
     let pollFrame (rt : Runtime.RuntimeState WindowApp) : IO (WindowApp × Damage) := do
       let mut w := rt.app
       let mut dirty := false
+      if let some url := w.pendingOpenUrl then
+        w := { w with pendingOpenUrl := none }
+        try
+          let _ ← IO.Process.spawn { cmd := "xdg-open", args := #[url], stdin := .null, stdout := .null, stderr := .null }
+        catch _ => pure ()
+      if w.pendingAttachPick then
+        w := { w with pendingAttachPick := false }
+        if w.ui.activeContactId > 0 then
+          try
+            let pick ← IO.Process.output {
+              cmd := "zenity"
+              args := #["--file-selection", "--title=Send photo or file via Relay"]
+            }
+            let chosen := pick.stdout.trimAscii.toString
+            if pick.exitCode == 0 && !chosen.isEmpty then
+              let cap := w.ui.composer.text.trimAscii.toString
+              let resp ← callLocald sockPath (mkRpcSendMedia w.ui.activeContactId w.ui.composerChannel chosen cap) 30000
+              let (ui', ok) := applySnapshotJson w.ui resp 0
+              if ok then
+                let ui'' := if cap.isEmpty then ui' else { ui' with composer := clearedComposer ui'.composer }
+                w := { w with ui := ui'' }
+                dirty := true
+          catch _ => pure ()
       if !w.pendingRpcs.isEmpty then
         let queue := w.pendingRpcs
         w := { w with pendingRpcs := [] }
@@ -874,9 +961,14 @@ def runInteractive : IO Unit := do
         if ok && (ui'.contacts.length != w.ui.contacts.length ||
                   ui'.messages.length != w.ui.messages.length ||
                   ui'.mobileSmsConnected != w.ui.mobileSmsConnected ||
-                  ui'.pendingSmsCount != w.ui.pendingSmsCount) then
+                  ui'.pendingSmsCount != w.ui.pendingSmsCount ||
+                  ui'.contacts.any (fun c => !c.avatarPath.isEmpty && (lookupTex w.texEntries c.avatarPath).isNone) ||
+                  ui'.messages.any (fun m => !m.mediaPath.isEmpty && (lookupTex w.texEntries m.mediaPath).isNone)) then
           w := { w with ui := ui' }
           dirty := true
+      let (wImg, imgLoaded) ← syncImageCache w
+      w := wImg
+      if imgLoaded then dirty := true
       if w.ui.syncing then
         w := { w with ui := { w.ui with spinnerPhase := (w.ui.spinnerPhase + 1) % 12 } }
         dirty := true
@@ -887,10 +979,11 @@ def runInteractive : IO Unit := do
       let sc := max 1 rt.wayland.scale120
       let devW := rt.vulkan.width
       let devH := rt.vulkan.height
-      let fv ← Ui.composeRelayScene shaper rt.atlas devW devH sc rt.app.ui
+      let fv ← Ui.composeRelayScene shaper rt.atlas devW devH sc rt.app.ui (lookupTex rt.app.texEntries)
       return (fv, [])
 
-    let rtFinal ← Runtime.runWindow rt0 stepWindowEvent viewFrame (pollFrame := pollFrame)
+    let rtFinal ← Runtime.runWindow rt0 stepWindowEvent viewFrame
+      (pollFrame := pollFrame) (images := fun w => w.imageStore)
     Runtime.shutdownRuntime rtFinal
   finally
     fonts.close

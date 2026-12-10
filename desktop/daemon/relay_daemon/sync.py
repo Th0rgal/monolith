@@ -12,18 +12,74 @@ Synchronizes:
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
+import mimetypes
 import os
 import shutil
+import struct
 import subprocess
 import threading
 import time
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
-from .store import RelayDesktopStore, normalize_channel, normalize_phone_digits
+from .store import RelayDesktopStore, default_data_dir, normalize_channel, normalize_phone_digits
+
+try:
+    from PIL import Image as _PILImage
+except Exception:
+    _PILImage = None
+
+
+def _encode_premul_rgba(
+    raw_bytes: bytes,
+    max_w: int,
+    max_h: int,
+    *,
+    square_crop: bool = False,
+) -> Optional[tuple[bytes, int, int]]:
+    """Decode JPEG/PNG/WebP bytes into a 4-byte (u16 w, u16 h) + premultiplied RGBA8 blob."""
+    if _PILImage is None or not raw_bytes:
+        return None
+    try:
+        im = _PILImage.open(io.BytesIO(raw_bytes)).convert("RGBA")
+        w, h = im.size
+        if w <= 0 or h <= 0:
+            return None
+        if square_crop:
+            side = min(w, h)
+            x0 = (w - side) // 2
+            y0 = (h - side) // 2
+            im = im.crop((x0, y0, x0 + side, y0 + side))
+            im = im.resize((max_w, max_h), _PILImage.Resampling.LANCZOS)
+        else:
+            scale = min(max_w / w, max_h / h, 1.0)
+            nw = max(1, int(round(w * scale)))
+            nh = max(1, int(round(h * scale)))
+            if nw != w or nh != h:
+                im = im.resize((nw, nh), _PILImage.Resampling.LANCZOS)
+        rw, rh = im.size
+        raw = bytearray(im.tobytes())
+        # Premultiply RGB by A for LeanUI Prim.image
+        for i in range(0, len(raw), 4):
+            a = raw[i + 3]
+            if a == 0:
+                raw[i] = 0
+                raw[i + 1] = 0
+                raw[i + 2] = 0
+            elif a < 255:
+                raw[i] = (raw[i] * a + 127) // 255
+                raw[i + 1] = (raw[i + 1] * a + 127) // 255
+                raw[i + 2] = (raw[i + 2] * a + 127) // 255
+        header = struct.pack("<HH", rw, rh)
+        return header + bytes(raw), rw, rh
+    except Exception:
+        return None
 
 DEFAULT_GATEWAY_URL = "https://memory.thomas.md"
 DEFAULT_PEER_URLS = (
@@ -397,6 +453,10 @@ class RelaySyncEngine:
                 )
                 if f_code == 200 and isinstance(f_data, dict) and isinstance(f_data.get("favorites"), list):
                     self.store.apply_remote_favorites(f_data["favorites"])
+
+                # Background avatar & inline media thumbnail sync (non-fatal)
+                self._sync_avatars(tok)
+                self._sync_media_thumbnails(tok)
             else:
                 core_bridges = [b for b in self.bridges if b.get("channel") != "SMS"]
 
@@ -712,6 +772,182 @@ class RelaySyncEngine:
             "message_row_id": rec["message_row_id"],
             "client_msg_id": client_msg_id,
         }
+
+    def _http_bytes(self, url: str, token: str, timeout_sec: float = 6.0) -> Optional[bytes]:
+        if self._http is not curl_json:
+            return None
+        try:
+            req = urllib.request.Request(url, method="GET")
+            if token:
+                req.add_header("Authorization", f"Bearer {token}")
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                if 200 <= resp.status < 300:
+                    return resp.read()
+        except Exception:
+            return None
+        return None
+
+    def _sync_avatars(self, tok: str) -> None:
+        if _PILImage is None or not tok or self._http is not curl_json:
+            return
+        if not hasattr(self, "_avatar_miss_until"):
+            self._avatar_miss_until: dict[int, float] = {}
+        now = time.time()
+        avatar_dir = default_data_dir() / "avatars"
+        avatar_dir.mkdir(parents=True, exist_ok=True)
+        fetched = 0
+        for c in self.store.list_contacts_needing_avatars(limit=30):
+            if fetched >= 10:
+                break
+            cid = int(c["id"])
+            if self._avatar_miss_until.get(cid, 0.0) > now:
+                continue
+            name = str(c["display_name"] or "").strip()
+            ids = c.get("identities") or []
+            # Prefer TG / SG / WA identity for Spark avatar lookup
+            ch = ""
+            jid = ""
+            for pref in ("TG", "SG", "WA"):
+                m = next((i for i in ids if str(i.get("channel") or "").upper() == pref), None)
+                if m:
+                    ch = pref
+                    jid = str(m.get("external_key") or m.get("conversation_key") or "").strip()
+                    break
+            q = urllib.parse.urlencode({"channel": ch, "chat_jid": jid, "name": name})
+            raw = self._http_bytes(f"{self.gateway_url}/api/relay/avatar?{q}", tok, timeout_sec=5.0)
+            if raw:
+                enc = _encode_premul_rgba(raw, 76, 76, square_crop=True)
+                if enc:
+                    blob, _, _ = enc
+                    out_p = avatar_dir / f"contact_{cid}.rgba"
+                    out_p.write_bytes(blob)
+                    self.store.set_contact_avatar(cid, str(out_p))
+                    fetched += 1
+                    continue
+            self._avatar_miss_until[cid] = now + 600.0
+
+    def _sync_media_thumbnails(self, tok: str) -> None:
+        if _PILImage is None or not tok or self._http is not curl_json:
+            return
+        pending = self.store.list_messages_needing_media(limit=25)
+        if not pending:
+            return
+        oldest_ms = min(int(m["timestamp_ms"]) for m in pending)
+        since_u = max(0, oldest_ms // 1000 - 120)
+        code, items, _ = self._http(
+            f"{self.gateway_url}/api/media-archive/items?since={since_u}&limit=50",
+            token=tok,
+            method="GET",
+            timeout_sec=6.0,
+        )
+        if code != 200 or not isinstance(items, list) or not items:
+            return
+        avail = [it for it in items if isinstance(it, dict) and it.get("state") == "available" and str(it.get("mime") or "").startswith("image/")]
+        if not avail:
+            return
+        media_dir = default_data_dir() / "media"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        fetched = 0
+        for m in pending:
+            if fetched >= 8:
+                break
+            mid = int(m["id"])
+            m_ts = int(m["timestamp_ms"]) // 1000
+            keys = {str(m.get("conversation_key") or "").lower(), str(m.get("sender") or "").lower()}
+            for ident in m.get("identities") or []:
+                for k in ("external_key", "conversation_key", "phone_or_handle"):
+                    v = str(ident.get(k) or "").strip().lower()
+                    if v:
+                        keys.add(v)
+            matched = None
+            best_dt = 90
+            for it in avail:
+                it_ts = int(it.get("ts_unix") or 0)
+                dt = abs(it_ts - m_ts)
+                if dt > best_dt:
+                    continue
+                cj = str(it.get("chat_jid") or "").strip().lower()
+                if cj in keys or any(cj and (cj in k or k in cj) for k in keys if len(k) >= 4):
+                    matched = it
+                    best_dt = dt
+            if not matched:
+                continue
+            arc_id = urllib.parse.quote(str(matched["msg_id"]), safe="")
+            raw = self._http_bytes(f"{self.gateway_url}/api/media-archive/items/{arc_id}/bytes", tok, timeout_sec=8.0)
+            if not raw:
+                continue
+            enc = _encode_premul_rgba(raw, 260, 180, square_crop=False)
+            if not enc:
+                continue
+            blob, rw, rh = enc
+            out_p = media_dir / f"msg_{mid}.rgba"
+            out_p.write_bytes(blob)
+            self.store.set_message_media(mid, str(out_p), rw, rh)
+            fetched += 1
+
+    def send_media(
+        self,
+        *,
+        contact_id: int,
+        channel: str,
+        file_path: str,
+        caption: str = "",
+    ) -> dict[str, Any]:
+        p = Path(file_path)
+        if not p.is_file() or p.stat().st_size <= 0:
+            return {"ok": False, "error": "Selected file is missing or empty"}
+        if p.stat().st_size > 15 * 1024 * 1024:
+            return {"ok": False, "error": "File exceeds 15 MB limit"}
+        ch = normalize_channel(channel)
+        tok = self.token
+        if not tok:
+            return {"ok": False, "error": "Relay gateway token not configured"}
+        snap = self.store.get_snapshot(active_contact_id=contact_id) if contact_id > 0 else {"contacts": []}
+        contact = next((c for c in snap["contacts"] if int(c["id"]) == contact_id), None)
+        id_entry = next((i for i in (contact.get("identities") or []) if i["channel"] == ch), None) if contact else None
+        chat_jid = str(id_entry.get("external_key") or id_entry.get("conversation_key")) if id_entry else ""
+        phone_or_handle = str(id_entry.get("phone_or_handle") or "") if id_entry else ""
+        raw_title = str(contact["display_name"]) if contact else ""
+        mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        raw_bytes = p.read_bytes()
+        code, data, err = self._http(
+            f"{self.gateway_url}/api/relay/send_media",
+            token=tok,
+            method="POST",
+            payload={
+                "channel": ch,
+                "chat_jid": chat_jid,
+                "phone_or_handle": phone_or_handle,
+                "raw_title": raw_title,
+                "filename": p.name,
+                "mime": mime,
+                "caption": caption.strip(),
+                "data_b64": base64.b64encode(raw_bytes).decode("ascii"),
+            },
+            timeout_sec=30.0,
+        )
+        if code != 200 or not isinstance(data, dict) or not data.get("ok"):
+            return {"ok": False, "error": err or f"Gateway {ch} send_media failed"}
+        summary = caption.strip() or (f"📷 {p.name}" if mime.startswith("image/") else f"📄 {p.name}")
+        rec = self.store.record_local_outgoing(
+            contact_id=contact_id if contact_id > 0 else None,
+            channel=ch,
+            to_target=str(data.get("chat_jid") or chat_jid or raw_title),
+            chat_name=raw_title,
+            body=summary,
+            delivery_status="sent",
+            remote_msg_id=f"{ch.lower()}:out:{data.get('msg_id', '')}",
+        )
+        if mime.startswith("image/"):
+            enc = _encode_premul_rgba(raw_bytes, 260, 180, square_crop=False)
+            if enc:
+                blob, rw, rh = enc
+                media_dir = default_data_dir() / "media"
+                media_dir.mkdir(parents=True, exist_ok=True)
+                out_p = media_dir / f"msg_{rec['message_row_id']}.rgba"
+                out_p.write_bytes(blob)
+                self.store.set_message_media(rec["message_row_id"], str(out_p), rw, rh)
+        return {"ok": True, "channel": ch, "contact_id": rec["contact_id"], "message_row_id": rec["message_row_id"]}
 
     def push_favorites(self, contact_ids: list[int], pinned: bool) -> None:
         tok = self.token

@@ -69,19 +69,21 @@ let
     fontDirectories = [ ibm-plex lilex dejavu_fonts ];
   };
 
+  pythonEnv = python3.withPackages (ps: [ ps.pillow ]);
+
   relayLocald = stdenv.mkDerivation {
     pname = "relay-locald";
     version = "0.2.0";
     src = ../desktop/daemon;
     nativeBuildInputs = [ makeWrapper ];
-    buildInputs = [ python3 curl ];
+    buildInputs = [ pythonEnv curl ];
     dontConfigure = true;
     dontBuild = true;
 
     doCheck = true;
     checkPhase = ''
       runHook preCheck
-      PYTHONPATH=. ${python3}/bin/python3 -m relay_daemon.server --self-test
+      PYTHONPATH=. ${pythonEnv}/bin/python3 -m relay_daemon.server --self-test
       runHook postCheck
     '';
 
@@ -89,7 +91,7 @@ let
       runHook preInstall
       mkdir -p "$out/lib/relay-locald" "$out/bin"
       cp -R relay_daemon "$out/lib/relay-locald/"
-      makeWrapper "${python3}/bin/python3" "$out/bin/relay-locald" \
+      makeWrapper "${pythonEnv}/bin/python3" "$out/bin/relay-locald" \
         --set PYTHONPATH "$out/lib/relay-locald" \
         --prefix PATH : "${lib.makeBinPath [ curl android-tools ]}" \
         --add-flags "-m relay_daemon.server"
