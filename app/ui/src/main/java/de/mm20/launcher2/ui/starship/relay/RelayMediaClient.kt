@@ -306,6 +306,9 @@ object RelayMediaClient {
                             kind = mimeToAttachmentKind(matched.mime),
                         )
                         clearAttempts(row.id, matched.msgId)
+                        if (!row.isOutgoing && !row.isReadLocally && row.ephemeral != RelayAttachments.Ephemeral.VIEW_ONCE) {
+                            RelayNotificationPoster.refreshIfActive(context, row.contactId)
+                        }
                     }
                 } finally {
                     inFlightArchiveIds.remove(matched.msgId)

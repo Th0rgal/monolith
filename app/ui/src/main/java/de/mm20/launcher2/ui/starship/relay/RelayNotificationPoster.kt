@@ -11,11 +11,13 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
+import androidx.core.content.FileProvider
 import androidx.core.content.LocusIdCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
@@ -45,6 +47,7 @@ object RelayNotificationPoster {
     const val ACTION_MARK_READ = "de.mm20.launcher2.relay.ACTION_MARK_READ"
     const val REMOTE_INPUT_KEY = "relay_reply_text"
 
+    private const val NOTIF_ID_SUMMARY = 83999
     private const val NOTIF_ID_BASE = 84000
     private val lastPostedTsByContact = ConcurrentHashMap<Long, Long>()
 
@@ -201,9 +204,131 @@ object RelayNotificationPoster {
         return fallbackIcon
     }
 
+    private fun guessImageMime(file: File): String {
+        val lower = file.name.lowercase()
+        return when {
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".webp") -> "image/webp"
+            lower.endsWith(".gif") -> "image/gif"
+            else -> "image/jpeg"
+        }
+    }
+
+    private fun contentUriForNotificationImage(context: Context, mediaPath: String?): Pair<String, Uri>? {
+        val path = mediaPath?.trim().orEmpty()
+        if (path.isEmpty()) return null
+        val src = File(path)
+        if (!src.isFile || src.length() <= 0L) return null
+        val authority = "${context.packageName}.fileprovider"
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, authority, src)
+        }.getOrElse {
+            // Fallback: mirror into cacheDir (always exposed by GenericFileProvider)
+            runCatching {
+                val previewDir = File(context.cacheDir, "relay_notif_previews").apply { mkdirs() }
+                val dst = File(previewDir, src.name)
+                if (!dst.isFile || dst.length() != src.length()) {
+                    src.copyTo(dst, overwrite = true)
+                }
+                FileProvider.getUriForFile(context, authority, dst)
+            }.getOrNull()
+        } ?: return null
+        runCatching {
+            context.grantUriPermission(
+                "com.android.systemui",
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+        return guessImageMime(src) to uri
+    }
+
+    private fun formatNotificationBody(m: RelayMessage): String {
+        if (m.ephemeral == RelayAttachments.Ephemeral.VIEW_ONCE) {
+            return "🔒 View-once photo"
+        }
+        val raw = m.body.trim()
+        val base = when {
+            raw.isNotEmpty() && !raw.equals("null", ignoreCase = true) && !raw.equals("none", ignoreCase = true) -> raw
+            m.kind == RelayAttachments.Kind.IMAGE -> "📷 Photo"
+            m.kind == RelayAttachments.Kind.VIDEO -> "🎬 Video"
+            m.kind == RelayAttachments.Kind.AUDIO -> "🎤 Voice message"
+            m.kind == RelayAttachments.Kind.DOCUMENT -> "📄 Document"
+            else -> "New message"
+        }
+        val quote = m.replyToText?.trim().orEmpty()
+        return if (quote.isNotEmpty()) {
+            val clipped = if (quote.length > 36) quote.take(35) + "…" else quote
+            "↩ “$clipped” — $base"
+        } else {
+            base
+        }
+    }
+
+    private fun updateGroupSummary(context: Context, nm: NotificationManager) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val activeRelay = runCatching {
+            nm.activeNotifications.filter {
+                it.id >= NOTIF_ID_BASE && it.id != NOTIF_ID_SUMMARY && it.notification.group == GROUP_KEY
+            }
+        }.getOrDefault(emptyList())
+        if (activeRelay.size < 2) {
+            nm.cancel(NOTIF_ID_SUMMARY)
+            return
+        }
+        val openInbox = Intent(context, RelayInboxActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openInboxPi = PendingIntent.getActivity(
+            context,
+            NOTIF_ID_SUMMARY,
+            openInbox,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val summary = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_relay_notif_signal)
+            .setContentTitle("Relay")
+            .setContentText("${activeRelay.size} conversations")
+            .setGroup(GROUP_KEY)
+            .setGroupSummary(true)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setContentIntent(openInboxPi)
+            .build()
+        nm.notify(NOTIF_ID_SUMMARY, summary)
+    }
+
     fun cancelForContact(context: Context, contactId: Long) {
         val nm = context.applicationContext.getSystemService(NotificationManager::class.java) ?: return
         nm.cancel(notificationIdFor(contactId))
+        updateGroupSummary(context.applicationContext, nm)
+    }
+
+    /** Silently refreshes an already-visible notification (e.g. once an image finishes downloading). */
+    fun refreshIfActive(context: Context, contactId: Long) {
+        val appContext = context.applicationContext
+        if (contactId <= 0L || !isEnabled(appContext) || activeVisibleContactId == contactId) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
+        val targetId = notificationIdFor(contactId)
+        val isActive = runCatching { nm.activeNotifications.any { it.id == targetId } }.getOrDefault(false)
+        if (!isActive) return
+        val contact = RelayStore.contacts.value.firstOrNull { it.id == contactId } ?: return
+        val latest = RelayStore.getMessagesForContact(appContext, contactId)
+            .lastOrNull { !it.isOutgoing && !it.isReadLocally }
+            ?: return
+        notifyIncomingMessage(
+            context = appContext,
+            contactId = contactId,
+            channel = latest.channel,
+            contactTitle = contact.displayName,
+            sender = latest.sender.ifBlank { contact.displayName },
+            body = formatNotificationBody(latest),
+            timestamp = latest.timestamp,
+            silentRefresh = true,
+        )
     }
 
     fun notifyIncomingMessage(
@@ -291,9 +416,9 @@ object RelayNotificationPoster {
                 style.setConversationTitle(displayName)
             }
 
-            // Include up to the last 4 unread messages in this thread for rich context
+            // Include up to the last 4 unread messages in this thread for rich context (with inline image previews!)
             val recentUnread = RelayStore.getMessagesForContact(appContext, contactId)
-                .filter { !it.isOutgoing && !it.isReadLocally && !it.body.equals("null", ignoreCase = true) }
+                .filter { !it.isOutgoing && !it.isReadLocally }
                 .takeLast(4)
 
             if (recentUnread.isNotEmpty()) {
@@ -309,7 +434,18 @@ object RelayNotificationPoster {
                         .setName(mSender)
                         .apply { if (mIcon != null) setIcon(mIcon) }
                         .build()
-                    style.addMessage(m.body, m.timestamp, p)
+                    val msgObj = NotificationCompat.MessagingStyle.Message(
+                        formatNotificationBody(m),
+                        m.timestamp,
+                        p,
+                    )
+                    if (m.kind == RelayAttachments.Kind.IMAGE && m.ephemeral != RelayAttachments.Ephemeral.VIEW_ONCE) {
+                        val mediaData = contentUriForNotificationImage(appContext, m.mediaPath)
+                        if (mediaData != null) {
+                            msgObj.setData(mediaData.first, mediaData.second)
+                        }
+                    }
+                    style.addMessage(msgObj)
                 }
             } else {
                 style.addMessage(cleanBody, if (timestamp > 0L) timestamp else System.currentTimeMillis(), senderPerson)
@@ -378,6 +514,7 @@ object RelayNotificationPoster {
                 .build()
 
             nm.notify(notificationIdFor(contactId), notif)
+            updateGroupSummary(appContext, nm)
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to post Relay notification: ${t.message}")
         }
@@ -419,8 +556,9 @@ class RelayNotificationActionReceiver : BroadcastReceiver() {
                 RelayNotificationPoster.cancelForContact(appContext, contactId)
                 scope.launch {
                     val contact = RelayStore.contacts.value.firstOrNull { it.id == contactId } ?: return@launch
-                    val identity = contact.identities.firstOrNull { it.channel.code.equals(channelCode, ignoreCase = true) }
-                        ?: contact.identities.firstOrNull()
+                    val canonical = RelayStore.canonicalIdentitiesByChannel(contact.identities, contact.lastMessage)
+                    val identity = canonical.firstOrNull { it.channel.code.equals(channelCode, ignoreCase = true) }
+                        ?: canonical.firstOrNull()
                         ?: return@launch
                     RelayNotificationIngestor.sendReply(appContext, contactId, identity, replyText)
                 }
