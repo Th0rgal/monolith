@@ -304,15 +304,16 @@ abstract class SharedLauncherActivity(
                                         backgroundColor = backgroundColor,
                                     )
                                 } else {
-                                    // Spotlight / search gestures always focus the search bar and
-                                    // open the IME so typing can start immediately.
+                                    // Spotlight / search gestures (swipe-up drawer included) focus
+                                    // the search bar and open the IME only when Settings → Search →
+                                    // "Open keyboard" is on.
                                     val searchComponent = SearchComponent(
                                         reverse = reverseSearchResults,
-                                        openKeyboard = true,
+                                        openKeyboard = searchBarAutofocus,
                                     )
                                     val swipeUpSpotlightComponent = SearchComponent(
                                         reverse = reverseSearchResults,
-                                        openKeyboard = true,
+                                        openKeyboard = searchBarAutofocus,
                                     )
 
                                     fun getScaffoldGesture(
