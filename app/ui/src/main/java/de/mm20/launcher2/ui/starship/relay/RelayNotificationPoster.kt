@@ -70,7 +70,9 @@ object RelayNotificationPoster {
     fun isSuppressSourceEnabled(context: Context): Boolean =
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_SUPPRESS_SOURCE, false)
+            // Default on: Relay is the single inbox, so the source app's copy of the same
+            // message would only be a duplicate alert. Still toggleable in Relay settings.
+            .getBoolean(KEY_SUPPRESS_SOURCE, true)
 
     fun setSuppressSourceEnabled(context: Context, suppress: Boolean) {
         context.applicationContext

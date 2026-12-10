@@ -277,7 +277,10 @@ object RelayNotificationIngestor {
             if (notifBmpForPoster != null && !notifBmpForPoster.isRecycled) {
                 notifBmpForPoster.recycle()
             }
-            if (RelayNotificationPoster.isSuppressSourceEnabled(context)) {
+            // Only hide the source copy when Relay actually posts its own notification.
+            if (RelayNotificationPoster.isEnabled(context) &&
+                RelayNotificationPoster.isSuppressSourceEnabled(context)
+            ) {
                 runCatching {
                     de.mm20.launcher2.notifications.NotificationService.cancelNotificationByKey(sbn.key)
                 }

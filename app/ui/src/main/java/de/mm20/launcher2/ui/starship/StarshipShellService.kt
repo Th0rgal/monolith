@@ -505,12 +505,19 @@ class StarshipShellService : Service() {
 
     private fun startForegroundNotification() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        // Channel importance is frozen once created, and the first version of this
+        // channel ended up visible in the status bar. Drop it and use a fresh id so
+        // IMPORTANCE_MIN actually applies (collapsed at the bottom, no status-bar icon).
+        LEGACY_CHANNEL_IDS.forEach { nm.deleteNotificationChannel(it) }
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Starship Shell",
+            "Monolith background service",
             NotificationManager.IMPORTANCE_MIN,
         ).apply {
+            description = "Keeps the island, voice agent and wallpaper sync running. Silent."
             setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
         }
         nm.createNotificationChannel(channel)
 
@@ -526,6 +533,8 @@ class StarshipShellService : Service() {
             .setContentTitle("Monolith")
             .setContentText("Island, Voice Agent & Dark/Light wallpaper sync")
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setContentIntent(openIntent)
             .build()
 
@@ -980,7 +989,8 @@ class StarshipShellService : Service() {
         const val ACTION_SYNC_WALLPAPER = "de.mm20.launcher2.STARSHIP_SYNC_WALLPAPER"
         const val ACTION_VOICE_AGENT = "de.mm20.launcher2.MONOLITH_VOICE_AGENT"
         const val ACTION_PALOMA_PREWARM = "de.mm20.launcher2.PALOMA_PREWARM"
-        private const val CHANNEL_ID = "starship_shell"
+        private const val CHANNEL_ID = "monolith_background"
+        private val LEGACY_CHANNEL_IDS = listOf("starship_shell")
         private const val NOTIF_ID = 4301
     }
 }
