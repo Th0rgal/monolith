@@ -189,6 +189,18 @@ class StarshipShellService : Service() {
             de.mm20.launcher2.ui.starship.relay.RelayNotificationIngestor.onNotificationPosted(ctx, sbn)
         }
         startForegroundNotification()
+        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.loadPrefs(this)
+        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.onRequestAutoListen = {
+            mainHandler.post {
+                val st = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value
+                if (st.autoListenEnabled && !st.isMuted && !st.externalAgent &&
+                    st.overlayVisible && !st.isSpeaking &&
+                    st.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Idle
+                ) {
+                    startPalomaVoiceCapture(isAutoListen = true)
+                }
+            }
+        }
         de.mm20.launcher2.ui.starship.paloma.PalomaAgentMcpServer.ensureStarted(this)
         runCatching { de.mm20.launcher2.ui.starship.relay.RelayMobilePeerServer.ensureStarted(this) }
             .onFailure { android.util.Log.e("StarshipShell", "RelayMobilePeerServer.ensureStarted failed", it) }
@@ -226,12 +238,14 @@ class StarshipShellService : Service() {
                     de.mm20.launcher2.ui.starship.paloma.PalomaHarness.prepareQuickModeSession(this)
                     de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(this, injected, showOverlay = true, speak = true)
                 } else {
-                    val curPhase = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value.phase
+                    val pState = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value
+                    val curPhase = pState.phase
                     val runActive = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.isRunActive()
                     val nowMs = android.os.SystemClock.elapsedRealtime()
                     if (curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening && nowMs - lastVoiceStartMs < 500L) {
                         // Ignore hardware key bounce within 500ms of starting voice capture
                     } else if (runActive ||
+                        pState.isSpeaking ||
                         curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening ||
                         curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Thinking ||
                         curPhase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Streaming ||
@@ -249,7 +263,7 @@ class StarshipShellService : Service() {
                         de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopActiveRun()
                     } else {
                         lastVoiceStartMs = nowMs
-                        startPalomaVoiceCapture()
+                        startPalomaVoiceCapture(isAutoListen = false)
                     }
                 }
             }
@@ -257,30 +271,45 @@ class StarshipShellService : Service() {
         return START_STICKY
     }
 
-    private fun startPalomaVoiceCapture() {
+    private fun startPalomaVoiceCapture(isAutoListen: Boolean = false) {
         de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopSpeaking()
-        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.prepareQuickModeSession(this)
+        if (!isAutoListen) {
+            de.mm20.launcher2.ui.starship.paloma.PalomaHarness.prepareQuickModeSession(this)
+        }
         de.mm20.launcher2.ui.starship.paloma.PalomaConfig.prewarmConnections(this)
-        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening("Listening…", 0.08f)
+        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening(
+            transcript = "Listening…",
+            amplitude = 0.08f,
+            preserveReply = isAutoListen,
+        )
         de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.captureAndTranscribe(
             context = this,
             onAmplitude = { amp ->
+                val cur = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value
+                val hasPartial = cur.liveTranscript.isNotBlank() && cur.liveTranscript != "Listening…"
                 de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening(
-                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value.liveTranscript.ifBlank { "Listening…" },
-                    amp,
+                    transcript = cur.liveTranscript.ifBlank { "Listening…" },
+                    amplitude = amp,
+                    preserveReply = isAutoListen && !hasPartial,
                 )
             },
             onPartialTranscript = { partial ->
                 val amp = de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.value.micAmplitude
-                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening(partial, amp)
+                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.updateListening(
+                    transcript = partial,
+                    amplitude = amp,
+                    preserveReply = false,
+                )
             },
             onFinalTranscript = { text ->
                 android.util.Log.d("StarshipShell", "Paloma transcript: $text")
                 de.mm20.launcher2.ui.starship.paloma.PalomaHarness.submitPrompt(this, text, showOverlay = true, speak = true)
             },
             onError = { err ->
-                android.util.Log.w("StarshipShell", "Paloma STT error: $err")
-                if (err.isBlank()) {
+                android.util.Log.w("StarshipShell", "Paloma STT error (auto=$isAutoListen): $err")
+                if (isAutoListen && (err.isBlank() || err.contains("Didn't hear", ignoreCase = true))) {
+                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.finishAutoListenTimeout()
+                } else if (err.isBlank()) {
                     de.mm20.launcher2.ui.starship.paloma.PalomaHarness.dismissOverlay(this)
                 } else {
                     de.mm20.launcher2.ui.starship.paloma.PalomaHarness.showError(err)
@@ -357,6 +386,7 @@ class StarshipShellService : Service() {
     }
 
     override fun onDestroy() {
+        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.onRequestAutoListen = null
         mainHandler.post { speechRecognizer?.destroy() }
         serviceScope.cancel()
         try {
@@ -615,20 +645,33 @@ class StarshipShellService : Service() {
         val owner = StarshipOverlayOwner().also { it.start() }
         overlayOwner = owner
 
+        val islandCollapseSignal = kotlinx.coroutines.flow.MutableStateFlow(0L)
         val view = ComposeView(mainOverlayCtx).apply {
             setViewTreeLifecycleOwner(owner)
             setViewTreeViewModelStoreOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
+            setOnTouchListener { _, ev ->
+                if (ev.action == android.view.MotionEvent.ACTION_OUTSIDE) {
+                    islandCollapseSignal.value = System.nanoTime()
+                }
+                false
+            }
             setContent {
                 StarshipDynamicIsland(
                     cutoutWidthDp = cutoutWidthDp,
                     pillHeightDp = activePillHeightDp,
+                    collapseSignal = islandCollapseSignal,
                     onVisibilityChange = { visible ->
                         val target = if (visible) View.VISIBLE else View.GONE
                         if (this.visibility != target) this.visibility = target
                     },
                     onLaunch = { pkg -> launchPackage(pkg) },
                     onStartVoice = { startVoiceCapture() },
+                    onStartPalomaVoice = {
+                        de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
+                        de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopSpeaking()
+                        startPalomaVoiceCapture(isAutoListen = false)
+                    },
                 )
             }
         }
@@ -639,6 +682,7 @@ class StarshipShellService : Service() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
@@ -1107,13 +1151,16 @@ class StarshipShellService : Service() {
 private fun StarshipDynamicIsland(
     cutoutWidthDp: Float,
     pillHeightDp: Float,
+    collapseSignal: kotlinx.coroutines.flow.StateFlow<Long>,
     onVisibilityChange: (Boolean) -> Unit,
     onLaunch: (String) -> Unit,
     onStartVoice: () -> Unit,
+    onStartPalomaVoice: () -> Unit,
 ) {
     val media by StarshipLiveState.media.collectAsState()
     val agent by StarshipLiveState.agent.collectAsState()
     val palomaUi by de.mm20.launcher2.ui.starship.paloma.PalomaHarness.state.collectAsState()
+    val collapseTick by collapseSignal.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
     val notifRepo = remember {
         try {
@@ -1150,20 +1197,32 @@ private fun StarshipDynamicIsland(
         MonolithIslandRegistry.resolveTopActivity(broadcastIslandItems, activeNotifs)
     }
     var expanded by remember { mutableStateOf(false) }
+    var palomaExpanded by remember { mutableStateOf(false) }
 
-    val palomaControlling = palomaUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.ControllingPhone
+    val palomaActive = palomaUi.overlayVisible ||
+        palomaUi.phase != de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Idle ||
+        palomaUi.isSpeaking
     val agentActive = agent.phase != AgentPhase.Idle
     val isExpanded = expanded || agentActive
     // Stay completely invisible (camera-only) at rest and during passive media playback;
-    // only appear for active live activities (Paloma phone control, Orb approval, Island API, Fuji import, or agent).
-    val visible = palomaControlling || orbApprovalNotif != null || apiIslandItem != null || fujiNotif != null || isExpanded
+    // appear across the entire Paloma voice session, Orb approval, Island API, Fuji import, or agent.
+    val visible = palomaActive || orbApprovalNotif != null || apiIslandItem != null || fujiNotif != null || isExpanded
     LaunchedEffect(visible) { onVisibilityChange(visible) }
     LaunchedEffect(apiIslandItem?.id) {
         if (apiIslandItem == null) expanded = false
     }
+    LaunchedEffect(palomaActive) {
+        if (!palomaActive) palomaExpanded = false
+    }
+    LaunchedEffect(collapseTick) {
+        if (collapseTick != 0L) {
+            palomaExpanded = false
+            expanded = false
+        }
+    }
     if (!visible) return
 
-    if (orbApprovalNotif != null && !palomaControlling) {
+    if (orbApprovalNotif != null && !palomaActive) {
         Row(
             modifier = Modifier
                 .height(pillHeightDp.dp)
@@ -1233,15 +1292,37 @@ private fun StarshipDynamicIsland(
         return
     }
 
-    if (palomaControlling) {
+    if (palomaActive) {
         de.mm20.launcher2.ui.starship.paloma.PalomaDynamicIslandPill(
             ui = palomaUi,
-            onToggleMute = { de.mm20.launcher2.ui.starship.paloma.PalomaHarness.toggleMute() },
-            onStop = {
-                de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
-                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopActiveRun()
+            cutoutWidthDp = cutoutWidthDp,
+            pillHeightDp = pillHeightDp,
+            expanded = palomaExpanded,
+            onToggleExpand = { palomaExpanded = !palomaExpanded },
+            onCollapse = { palomaExpanded = false },
+            onListenNow = {
+                palomaExpanded = false
+                if (palomaUi.phase == de.mm20.launcher2.ui.starship.paloma.PalomaPhase.Listening) {
+                    de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
+                    de.mm20.launcher2.ui.starship.paloma.PalomaHarness.finishAutoListenTimeout()
+                } else {
+                    onStartPalomaVoice()
+                }
             },
-            onExpand = {
+            onToggleAutoListen = {
+                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.toggleAutoListen(context)
+            },
+            onCycleVerbosity = {
+                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.cycleVerbosity(context)
+            },
+            onToggleMute = {
+                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.toggleMute()
+            },
+            onToggleNarration = {
+                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.toggleNarration(context)
+            },
+            onOpenChat = {
+                palomaExpanded = false
                 try {
                     val chatIntent = Intent(
                         context,
@@ -1250,6 +1331,11 @@ private fun StarshipDynamicIsland(
                     context.startActivity(chatIntent)
                 } catch (_: Throwable) {
                 }
+            },
+            onStop = {
+                palomaExpanded = false
+                de.mm20.launcher2.ui.starship.paloma.MonolithSpeechService.stopCapture()
+                de.mm20.launcher2.ui.starship.paloma.PalomaHarness.stopActiveRun()
             },
         )
         return

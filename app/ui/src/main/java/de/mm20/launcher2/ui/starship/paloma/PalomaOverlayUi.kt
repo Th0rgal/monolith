@@ -16,6 +16,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +51,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -501,16 +504,28 @@ fun parsePalomaMarkdown(
 }
 
 /**
- * Dynamic Island Phone-Control Pill:
- * - Left of camera punch-hole: animated breathing agent dot/bars.
- * - Right of camera punch-hole: compact Mute/Unmute + Stop controls.
+ * Interactive Dynamic Island for Paloma across the entire voice session:
+ * - Compact pill around the punch-hole camera: animated Orb + live state dot on the left
+ *   (tap to expand control deck), generous Stop target on the right.
+ * - Expanded obsidian control deck below the camera cutout: live status + Chat shortcut,
+ *   persisted quick-toggle chips (Auto-Listen, Speech Verbosity, Voice Mute, Step Narration),
+ *   and Listen / Stop actions. Swipe up or tap outside to collapse without stopping Paloma.
  */
 @Composable
 fun PalomaDynamicIslandPill(
     ui: PalomaUiState,
+    cutoutWidthDp: Float,
+    pillHeightDp: Float,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onCollapse: () -> Unit,
+    onListenNow: () -> Unit,
+    onToggleAutoListen: () -> Unit,
+    onCycleVerbosity: () -> Unit,
     onToggleMute: () -> Unit,
+    onToggleNarration: () -> Unit,
+    onOpenChat: () -> Unit,
     onStop: () -> Unit,
-    onExpand: () -> Unit,
 ) {
     // Continuous monotonic clock so the Orb shader flows smoothly forever without ever resetting.
     var timeSec by remember { mutableFloatStateOf(0f) }
@@ -523,75 +538,353 @@ fun PalomaDynamicIslandPill(
         }
     }
 
-    // Expand briefly when phone control starts, then retract smoothly to a minimal pill.
-    var expandedIntro by remember { androidx.compose.runtime.mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(1800L)
-        expandedIntro = false
+    val isListening = ui.phase == PalomaPhase.Listening
+    val isThinking = ui.phase == PalomaPhase.Thinking
+    val isStreaming = ui.phase == PalomaPhase.Streaming
+    val isControlling = ui.phase == PalomaPhase.ControllingPhone
+    val isBusy = isListening || isThinking || isStreaming || isControlling || ui.isSpeaking
+
+    val stateAccent = when {
+        isListening -> Color(0xFF86AEE4)
+        isThinking -> Color(0xFFC98500)
+        isControlling -> Color(0xFFE0A96D)
+        ui.isSpeaking || isStreaming -> Color(0xFF199E70)
+        ui.autoListenEnabled -> Color(0xFF199E70)
+        else -> Color(0xFF8E8E93)
     }
-    val wingWidth by androidx.compose.animation.core.animateDpAsState(
-        targetValue = if (expandedIntro) 52.dp else 32.dp,
-        animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = 0.78f,
-            stiffness = 260f,
-        ),
-        label = "islandWingWidth",
-    )
-    val orbSize by androidx.compose.animation.core.animateDpAsState(
-        targetValue = if (expandedIntro) 25.dp else 22.dp,
-        animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = 0.78f,
-            stiffness = 260f,
-        ),
-        label = "islandOrbSize",
-    )
 
-    Row(
+    val statusLabel = when {
+        isControlling && ui.activeStepLabel.isNotBlank() -> ui.activeStepLabel
+        isControlling -> "Controlling phone…"
+        isListening -> "Listening…"
+        isThinking -> "Thinking…"
+        ui.isSpeaking -> "Speaking…"
+        isStreaming -> "Replying…"
+        ui.autoListenEnabled -> "Auto-listen ready"
+        else -> "Paloma ready"
+    }
+
+    val shape = RoundedCornerShape(if (expanded) 26.dp else 999.dp)
+    val bgColor = if (expanded) Color(0xFF0A0A0C) else Color(0xFF000000)
+    val borderColor = if (expanded) Color(0xFF262626) else Color.White.copy(alpha = 0.12f)
+
+    Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(Color(0xFF000000))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(999.dp))
-            .padding(horizontal = 7.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clip(shape)
+            .background(bgColor)
+            .border(1.dp, borderColor, shape)
+            .animateContentSize(
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = 0.82f,
+                    stiffness = 340f,
+                ),
+            )
+            .then(
+                if (expanded) {
+                    Modifier.pointerInput(Unit) {
+                        var totalDragY = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { totalDragY = 0f },
+                            onVerticalDrag = { _, dragAmount ->
+                                totalDragY += dragAmount
+                                if (totalDragY < -36f) {
+                                    totalDragY = 0f
+                                    onCollapse()
+                                }
+                            },
+                        )
+                    }
+                } else Modifier
+            ),
     ) {
-        // Left wing: larger pure circular Orb — tap to open Paloma chat
-        Box(
-            modifier = Modifier
-                .width(wingWidth)
-                .height(28.dp)
-                .clickable(onClick = onExpand),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            OrbShaderMini(timeSec = timeSec, size = orbSize)
-        }
-
-        // Camera punch-hole spacer (dead center)
-        Spacer(modifier = Modifier.width(30.dp))
-
-        // Right wing: entire right wing is a generous Stop target
-        Box(
-            modifier = Modifier
-                .width(wingWidth)
-                .height(28.dp)
-                .clickable(onClick = onStop),
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            Box(
+        if (!expanded) {
+            val dynamicOrbSize = (22f + if (isListening) 3f * ui.micAmplitude else 0f).dp
+            Row(
                 modifier = Modifier
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.14f))
-                    .border(0.75.dp, Color.White.copy(alpha = 0.20f), CircleShape),
-                contentAlignment = Alignment.Center,
+                    .height(pillHeightDp.coerceAtLeast(28f).dp)
+                    .padding(horizontal = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                // Left wing: Orb + tiny state dot — tap to expand the control deck
+                Row(
+                    modifier = Modifier
+                        .width(42.dp)
+                        .height(pillHeightDp.coerceAtLeast(28f).dp)
+                        .clickable(onClick = onToggleExpand),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    OrbShaderMini(timeSec = timeSec, size = dynamicOrbSize)
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(stateAccent),
+                    )
+                }
+
+                // Physical camera punch-hole spacer (tap also expands)
                 Box(
                     modifier = Modifier
-                        .size(6.5.dp)
-                        .clip(RoundedCornerShape(1.5.dp))
-                        .background(Color.White.copy(alpha = 0.85f)),
+                        .width(cutoutWidthDp.coerceAtLeast(28f).dp)
+                        .height(pillHeightDp.coerceAtLeast(28f).dp)
+                        .clickable(onClick = onToggleExpand),
                 )
+
+                // Right wing: generous Stop target
+                Box(
+                    modifier = Modifier
+                        .width(42.dp)
+                        .height(pillHeightDp.coerceAtLeast(28f).dp)
+                        .clickable(onClick = onStop),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(21.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isBusy) Color(0xFFE05D5D).copy(alpha = 0.20f)
+                                else Color.White.copy(alpha = 0.14f)
+                            )
+                            .border(
+                                0.75.dp,
+                                if (isBusy) Color(0xFFE05D5D).copy(alpha = 0.50f)
+                                else Color.White.copy(alpha = 0.20f),
+                                CircleShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.5.dp)
+                                .clip(RoundedCornerShape(1.5.dp))
+                                .background(
+                                    if (isBusy) Color(0xFFF28B82)
+                                    else Color.White.copy(alpha = 0.85f)
+                                ),
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 308.dp, max = 336.dp)
+                    .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Camera cutout clearance band (tap to collapse)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height((pillHeightDp - 4f).coerceAtLeast(24f).dp)
+                        .clickable(onClick = onCollapse),
+                )
+
+                // Row 1: Header (Orb + live status + Chat shortcut + Collapse)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    OrbShaderMini(timeSec = timeSec, size = 26.dp)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(stateAccent),
+                            )
+                            Text(
+                                text = statusLabel,
+                                color = Color(0xFFF4F4F5),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = if (ui.isMuted) "Audio muted · ${ui.verbosity.label}"
+                            else if (ui.autoListenEnabled) "Hands-free · ${ui.verbosity.label}"
+                            else "Push-to-talk · ${ui.verbosity.label}",
+                            color = Color(0xFF8E8E93),
+                            fontSize = 10.5.sp,
+                            fontFamily = OrbMonoFontFamily,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = "Chat ↗",
+                        color = Color(0xFFF4F4F5),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xFF181818))
+                            .border(1.dp, Color(0xFF262626), RoundedCornerShape(999.dp))
+                            .clickable(onClick = onOpenChat)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                    Text(
+                        text = "⌃",
+                        color = Color(0xFF8E8E93),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onCollapse)
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
+
+                // Row 2: Quick-toggle chips (2x2 grid)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IslandToggleChip(
+                        label = if (ui.autoListenEnabled) "Auto-listen · ON" else "Auto-listen",
+                        active = ui.autoListenEnabled,
+                        accentColor = Color(0xFF199E70),
+                        onClick = onToggleAutoListen,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IslandToggleChip(
+                        label = "Speak · ${ui.verbosity.label}",
+                        active = ui.verbosity != PalomaVerbosity.Normal,
+                        accentColor = Color(0xFF86AEE4),
+                        onClick = onCycleVerbosity,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IslandToggleChip(
+                        label = if (ui.isMuted) "Audio · Muted" else "Audio · ON",
+                        active = ui.isMuted,
+                        accentColor = Color(0xFFE05D5D),
+                        dotColor = if (ui.isMuted) Color(0xFFE05D5D) else Color(0xFF199E70),
+                        onClick = onToggleMute,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IslandToggleChip(
+                        label = if (ui.narrationEnabled) "Steps · Spoken" else "Steps · Silent",
+                        active = ui.narrationEnabled,
+                        accentColor = Color(0xFFE0A96D),
+                        onClick = onToggleNarration,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                // Row 3: Primary actions (Listen / Interrupt + Stop)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val listenLabel = when {
+                        isListening -> "Listening…"
+                        ui.isSpeaking || isStreaming || isThinking -> "Interrupt & Listen"
+                        else -> "Listen Now"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1.45f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (isListening) Color(0xFF86AEE4).copy(alpha = 0.22f)
+                                else Color(0xFFF4F4F5)
+                            )
+                            .border(
+                                1.dp,
+                                if (isListening) Color(0xFF86AEE4).copy(alpha = 0.55f)
+                                else Color.Transparent,
+                                RoundedCornerShape(12.dp),
+                            )
+                            .clickable(onClick = onListenNow),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = listenLabel,
+                            color = if (isListening) Color(0xFFBFD7F5) else Color(0xFF0A0A0C),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF261414))
+                            .border(1.dp, Color(0xFFE05D5D).copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .clickable(onClick = onStop),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Stop",
+                            color = Color(0xFFF28B82),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun IslandToggleChip(
+    label: String,
+    active: Boolean,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    dotColor: Color = if (active) accentColor else Color(0xFF636366),
+) {
+    val bg = if (active) accentColor.copy(alpha = 0.16f) else Color(0xFF161618)
+    val border = if (active) accentColor.copy(alpha = 0.50f) else Color(0xFF262626)
+    val fg = if (active) Color(0xFFF4F4F5) else Color(0xFF9A9AA0)
+    Row(
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(11.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

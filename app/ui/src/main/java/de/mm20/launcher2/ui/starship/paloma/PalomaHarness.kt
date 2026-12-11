@@ -25,6 +25,26 @@ enum class PalomaPhase {
     ControllingPhone,
 }
 
+enum class PalomaVerbosity(val prefKey: String, val label: String) {
+    Brief("brief", "Brief"),
+    Normal("normal", "Normal"),
+    Detailed("detailed", "Detailed");
+
+    fun next(): PalomaVerbosity = when (this) {
+        Brief -> Normal
+        Normal -> Detailed
+        Detailed -> Brief
+    }
+
+    companion object {
+        fun fromPref(raw: String?): PalomaVerbosity = when (raw) {
+            "brief" -> Brief
+            "detailed" -> Detailed
+            else -> Normal
+        }
+    }
+}
+
 data class PalomaToolTrace(
     val name: String,
     val summary: String,
@@ -48,6 +68,10 @@ data class PalomaUiState(
     val activeStepLabel: String = "",
     val micAmplitude: Float = 0f,
     val isMuted: Boolean = false,
+    val isSpeaking: Boolean = false,
+    val autoListenEnabled: Boolean = false,
+    val verbosity: PalomaVerbosity = PalomaVerbosity.Normal,
+    val narrationEnabled: Boolean = true,
     val backdropBlurEnabled: Boolean = true,
     val messages: List<PalomaMessage> = emptyList(),
     val activeSessionId: String = "",
@@ -80,6 +104,60 @@ object PalomaHarness {
     private var activeRunSpeaks: Boolean = true
     @Volatile
     private var sessionStore: PalomaSessionStore? = null
+    @Volatile
+    private var prefsLoaded: Boolean = false
+    /** Registered by StarshipShellService to re-open the mic when Auto-Listen is enabled. */
+    @Volatile
+    var onRequestAutoListen: (() -> Unit)? = null
+
+    private const val PREFS_NAME = "paloma_prefs"
+    private const val KEY_AUTO_LISTEN = "auto_listen"
+    private const val KEY_VERBOSITY = "voice_verbosity"
+    private const val KEY_NARRATION = "voice_narration"
+
+    fun loadPrefs(context: Context) {
+        if (prefsLoaded) return
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val autoListen = prefs.getBoolean(KEY_AUTO_LISTEN, false)
+        val verbosity = PalomaVerbosity.fromPref(prefs.getString(KEY_VERBOSITY, null))
+        val narration = prefs.getBoolean(KEY_NARRATION, true)
+        prefsLoaded = true
+        _state.update {
+            it.copy(
+                autoListenEnabled = autoListen,
+                verbosity = verbosity,
+                narrationEnabled = narration,
+            )
+        }
+    }
+
+    fun toggleAutoListen(context: Context) {
+        loadPrefs(context)
+        val next = !_state.value.autoListenEnabled
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_LISTEN, next).apply()
+        _state.update { it.copy(autoListenEnabled = next) }
+    }
+
+    fun cycleVerbosity(context: Context) {
+        loadPrefs(context)
+        setVerbosity(context, _state.value.verbosity.next())
+    }
+
+    fun setVerbosity(context: Context, verbosity: PalomaVerbosity) {
+        loadPrefs(context)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_VERBOSITY, verbosity.prefKey).apply()
+        _state.update { it.copy(verbosity = verbosity) }
+    }
+
+    fun toggleNarration(context: Context) {
+        loadPrefs(context)
+        val next = !_state.value.narrationEnabled
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_NARRATION, next).apply()
+        _state.update { it.copy(narrationEnabled = next) }
+    }
 
     private fun isRunCancelled(gen: Long): Boolean = runGeneration.get() != gen
 
@@ -113,6 +191,7 @@ object PalomaHarness {
     }
 
     fun ensureLoaded(context: Context) {
+        loadPrefs(context)
         val s = store(context)
         val active = s.ensureLoaded()
         if (_state.value.activeSessionId != active.id || _state.value.sessions.isEmpty()) {
@@ -126,6 +205,7 @@ object PalomaHarness {
      * otherwise creates a fresh session automatically.
      */
     fun prepareQuickModeSession(context: Context) {
+        loadPrefs(context)
         val s = store(context)
         val prevId = _state.value.activeSessionId
         val active = s.prepareQuickModeSession()
@@ -192,16 +272,27 @@ object PalomaHarness {
         _state.update { it.copy(backdropBlurEnabled = false) }
     }
 
-    fun updateListening(transcript: String, amplitude: Float) {
+    fun updateListening(transcript: String, amplitude: Float, preserveReply: Boolean = false) {
         _state.update {
             it.copy(
                 phase = PalomaPhase.Listening,
                 overlayVisible = true,
-                backdropBlurEnabled = true,
+                backdropBlurEnabled = if (preserveReply) it.backdropBlurEnabled else true,
                 liveTranscript = transcript,
-                streamingReply = "",
+                streamingReply = if (preserveReply) it.streamingReply else "",
                 micAmplitude = amplitude.coerceIn(0f, 1f),
             )
+        }
+    }
+
+    fun finishAutoListenTimeout() {
+        _state.update {
+            if (it.phase == PalomaPhase.Listening) {
+                it.copy(
+                    phase = PalomaPhase.Idle,
+                    micAmplitude = 0f,
+                )
+            } else it
         }
     }
 
@@ -240,17 +331,36 @@ object PalomaHarness {
             .build()
     }
 
-    private fun startStreamingTtsQueue(context: Context): kotlinx.coroutines.channels.Channel<String>? {
+    private fun startStreamingTtsQueue(context: Context, runGen: Long = runGeneration.get()): kotlinx.coroutines.channels.Channel<String>? {
         if (_state.value.isMuted) return null
         val secrets = PalomaConfig.load(context)
         if (!secrets.hasElevenLabsKey && !secrets.hasOpenAiKey) return null
         stopSpeaking()
         val ch = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         ttsQueue = ch
+        _state.update { it.copy(isSpeaking = true) }
+
+        fun maybeTriggerAutoListen(completedNormally: Boolean) {
+            if (!completedNormally || !activeRunSpeaks) return
+            if (isRunCancelled(runGen)) return
+            val st = _state.value
+            if (!st.autoListenEnabled || st.isMuted || st.externalAgent || !st.overlayVisible) return
+            scope.launch(Dispatchers.IO) {
+                kotlinx.coroutines.delay(280L)
+                if (isRunCancelled(runGen)) return@launch
+                val cur = _state.value
+                if (cur.autoListenEnabled && !cur.isMuted && !cur.externalAgent &&
+                    cur.overlayVisible && !cur.isSpeaking && cur.phase == PalomaPhase.Idle
+                ) {
+                    onRequestAutoListen?.invoke()
+                }
+            }
+        }
 
         if (secrets.hasElevenLabsKey && secrets.elevenlabsModelId.contains("flash", ignoreCase = true)) {
             ttsJob = scope.launch(Dispatchers.IO) {
                 var track: android.media.AudioTrack? = null
+                var completedNormally = false
                 val doneLatch = java.util.concurrent.CountDownLatch(1)
                 val wsUrl = "wss://api.elevenlabs.io/v1/text-to-speech/${secrets.elevenlabsVoiceId}/stream-input" +
                     "?model_id=${secrets.elevenlabsModelId}&output_format=pcm_24000&optimize_streaming_latency=3"
@@ -331,6 +441,7 @@ object PalomaHarness {
                     }
                     ws.send(JSONObject().put("text", "").toString())
                     doneLatch.await(25, java.util.concurrent.TimeUnit.SECONDS)
+                    completedNormally = !_state.value.isMuted && !isRunCancelled(runGen)
                 } catch (_: Throwable) {
                 } finally {
                     try {
@@ -345,6 +456,8 @@ object PalomaHarness {
                     } catch (_: Throwable) {
                     }
                     if (activeAudioTrack === track) activeAudioTrack = null
+                    _state.update { it.copy(isSpeaking = false) }
+                    maybeTriggerAutoListen(completedNormally)
                 }
             }
             return ch
@@ -352,6 +465,7 @@ object PalomaHarness {
 
         ttsJob = scope.launch(Dispatchers.IO) {
             var track: android.media.AudioTrack? = null
+            var completedNormally = false
             var lockedVoiceId: String? = null
             var previousText = ""
             try {
@@ -435,6 +549,7 @@ object PalomaHarness {
                     val tailSilence = ByteArray(14_400) // ~300ms of 24kHz 16-bit mono silence
                     track?.write(tailSilence, 0, tailSilence.size)
                     kotlinx.coroutines.delay(340L)
+                    completedNormally = !isRunCancelled(runGen)
                 }
             } catch (t: Throwable) {
                 if (t !is CancellationException) {
@@ -452,6 +567,8 @@ object PalomaHarness {
                 } catch (_: Throwable) {
                 }
                 if (activeAudioTrack === track) activeAudioTrack = null
+                _state.update { it.copy(isSpeaking = false) }
+                maybeTriggerAutoListen(completedNormally)
             }
         }
         return ch
@@ -511,6 +628,7 @@ object PalomaHarness {
             t?.release()
         } catch (_: Throwable) {
         }
+        _state.update { it.copy(isSpeaking = false) }
     }
 
     fun showError(message: String) {
@@ -737,7 +855,18 @@ object PalomaHarness {
             return
         }
 
-        val systemPrompt = if (speak) SYSTEM_PROMPT else SYSTEM_PROMPT + TEXT_MODE_SYSTEM_ADDENDUM
+        val verbosityAddendum = when (_state.value.verbosity) {
+            PalomaVerbosity.Brief ->
+                " VERBOSITY: ULTRA-BRIEF. Answer in at most 1 short spoken sentence (under 18 words) with zero filler."
+            PalomaVerbosity.Normal -> ""
+            PalomaVerbosity.Detailed ->
+                " VERBOSITY: DETAILED. Give a richer, fuller spoken explanation (3 to 6 conversational sentences with helpful context and details), still natural for voice with zero raw markdown syntax."
+        }
+        val systemPrompt = if (speak) {
+            SYSTEM_PROMPT + verbosityAddendum
+        } else {
+            SYSTEM_PROMPT + TEXT_MODE_SYSTEM_ADDENDUM
+        }
         val recentMessages = _state.value.messages.takeLast(12)
         val binaryCutoffIdx = (recentMessages.size - 4).coerceAtLeast(0)
         val apiMessages = JSONArray().apply {
@@ -754,8 +883,6 @@ object PalomaHarness {
         val executedTools = mutableListOf<PalomaToolTrace>()
         var controllingPhone = false
         var lastNarrationMs = 0L
-        val narrationEnabled = speak && context.getSharedPreferences("paloma_prefs", Context.MODE_PRIVATE)
-            .getBoolean("voice_narration", true)
         val milestoneTools = setOf("phone_open_app", "phone_open_url", "sidesystem_exec", "phone_take_photo", "orb_start_mission")
         var spokeViaTool = false
 
@@ -767,7 +894,7 @@ object PalomaHarness {
             val ch = if (existing != null && !existing.isClosedForSend) {
                 existing
             } else {
-                startStreamingTtsQueue(context)
+                startStreamingTtsQueue(context, runGen)
             }
             ch?.trySend(clean)
         }
@@ -902,7 +1029,7 @@ object PalomaHarness {
                 } else {
                     _state.update { it.copy(activeStepLabel = stepLabel) }
                 }
-                if (narrationEnabled && !spokeViaTool && fnName in milestoneTools && stepLabel.isNotBlank()) {
+                if (speak && _state.value.narrationEnabled && !spokeViaTool && fnName in milestoneTools && stepLabel.isNotBlank()) {
                     val now = System.currentTimeMillis()
                     if (now - lastNarrationMs >= 4000L) {
                         lastNarrationMs = now
