@@ -658,24 +658,22 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       ({ w with ui := { w.ui with hoveredHitId := none } }, full)
     else (w, none)
   | .pointerMove px py =>
-    let lx : Int := (px * 120) / (sc : Int)
-    let ly : Int := (py * 120) / (sc : Int)
+    let lx : Int := px / subPerPx
+    let ly : Int := py / subPerPx
     let w := { w with pointerX := lx, pointerY := ly }
     if let some cm := w.ui.kitContextMenu then
       let cm' := LeanUI.Kit.ContextMenu.onPointerMove cm logW logH lx ly
       ({ w with ui := { w.ui with kitContextMenu := some cm' } }, full)
     else
       let (lay', dragged) := w.ui.shellLayout.onDividerDrag lx
-      let hitSubX := px * (subPerPx * 120 / (sc : Int))
-      let hitSubY := py * (subPerPx * 120 / (sc : Int))
-      -- Innermost region wins (nested Reply / Heart buttons must beat their bubble row).
-      let hovered := LeanUI.hitTest rt.hitRegions hitSubX hitSubY
+      -- Innermost region wins (nested Reply / Heart / Link buttons must beat their bubble row).
+      let hovered := LeanUI.hitTest rt.hitRegions px py
       let changed := dragged || hovered != w.ui.hoveredHitId
       ({ w with ui := { w.ui with shellLayout := lay', hoveredHitId := hovered } },
        if changed then full else none)
   | .pointerButton px py btn down =>
-    let lx : Int := (px * 120) / (sc : Int)
-    let ly : Int := (py * 120) / (sc : Int)
+    let lx : Int := px / subPerPx
+    let ly : Int := py / subPerPx
     let w := { w with pointerX := lx, pointerY := ly }
     if let some cm := w.ui.kitContextMenu then
       if down then
@@ -686,9 +684,7 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
         | none => (w1, full)
       else (w, none)
     else if btn == 0x111 && down then -- Right-click opens adaptive ContextMenu
-      let hitSubX := px * (subPerPx * 120 / (sc : Int))
-      let hitSubY := py * (subPerPx * 120 / (sc : Int))
-      let hovered := LeanUI.hitTest rt.hitRegions hitSubX hitSubY
+      let hovered := LeanUI.hitTest rt.hitRegions px py
       let st1 :=
         match hovered with
         | some hid =>
@@ -706,9 +702,7 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       if usedDiv then
         ({ w with ui := { w.ui with shellLayout := lay' } }, full)
       else if down && w.ui.kitPalette.isOpen then
-        let hitSubX := px * (subPerPx * 120 / (sc : Int))
-        let hitSubY := py * (subPerPx * 120 / (sc : Int))
-        let hitsAt := rt.hitRegions.filter (fun (_, r) => r.contains hitSubX hitSubY)
+        let hitsAt := rt.hitRegions.filter (fun (_, r) => r.contains px py)
         let inCard := hitsAt.any (fun (id, _) => id == paletteCardHitId || id >= paletteRowHitBase)
         if !inCard then
           ({ w with ui := { w.ui with kitPalette := w.ui.kitPalette.close } }, full)
@@ -716,11 +710,14 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       else
         ({ w with ui := { w.ui with shellLayout := lay' } }, none)
     else (w, none)
-  | .scroll _ _ _ dy =>
+  | .scroll sx sy _ dy =>
+    let lx : Int := sx / subPerPx
+    let ly : Int := sy / subPerPx
+    let w := { w with pointerX := lx, pointerY := ly }
     let rawPx : Int := (dy * 3) / subPerPx
     let deltaPx : Int := if rawPx != 0 then rawPx else if dy > 0 then 28 else if dy < 0 then -28 else 0
     let sbW : Int := Int.ofNat (if w.ui.shellLayout.sidebarVisible then w.ui.shellLayout.sidebarWidthPx else 0)
-    if w.pointerX < sbW then
+    if lx < sbW then
       let visCount := (visibleContacts w.ui).length
       let rowH : Nat := 54
       let chromeH : Nat := 38 + 28 + 30 + (if w.ui.selection.selected.length > 1 then 34 else 0) + 34
@@ -1056,8 +1053,25 @@ def runInteractive : IO Unit := do
       let fv ← Ui.composeRelayScene shaper rt.atlas devW devH sc rt.app.ui rt.app.atlas.lookup rt.app.atlas.generation
       return (fv, [])
 
+    let relayCursorShape (rt : Runtime.RuntimeState WindowApp) : Option UInt32 :=
+      let w := rt.app
+      let lay := w.ui.shellLayout
+      let sbW : Int := Int.ofNat (if lay.sidebarVisible then lay.sidebarWidthPx else 0)
+      if lay.resizingDivider || (lay.sidebarVisible && (w.pointerX - sbW).natAbs <= 4) then
+        some 21 -- col-resize on sidebar divider
+      else if w.ui.kitContextMenu.isSome then
+        some 4  -- pointer in open context menu
+      else
+        match rt.hoveredEntity.orElse (fun _ => w.ui.hoveredHitId) with
+        | some hid =>
+          if hid == Ui.widComposerInput then some 9 -- text I-beam in composer
+          else if hid >= Ui.widMsgRowBase && hid < Ui.widMsgReplyBase then some 1 -- plain bubble hover
+          else some 4 -- pointer on buttons, links, roster rows, filter pills, reply/react, footer
+        | none => some 1
+
     let rtFinal ← Runtime.runWindow rt0 stepWindowEvent viewFrame
       (pollFrame := pollFrame) (images := fun w => w.atlas.toImageStore)
+      (cursorShape := relayCursorShape)
     Runtime.shutdownRuntime rtFinal
   finally
     fonts.close

@@ -959,7 +959,7 @@ def threadColW (chatW : Nat) : Nat := min 720 (chatW - min chatW 48)
 - unread is a `3px` accent rail, queued / failed an amber / red card outline;
 - Reply / Heart appear in the free gutter only while the row is hovered. -/
 private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : TexLookup) (atlasGen : Nat) (chatW : Nat)
-    (contactName : String) (prev? next? : Option ChatMessage) (m : ChatMessage)
+    (contactName contactAvatarPath : String) (prev? next? : Option ChatMessage) (m : ChatMessage)
     : WidgetNode × Nat :=
   let pal := theme.palette
   let colW := threadColW chatW
@@ -1151,23 +1151,33 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
       let inCardBd : Color :=
         if unread then withAlpha pal.accent (if theme.isDark then 0x60 else 0x48)
         else pal.borderSubtle
+      let avColW : Nat := 30
+      let inMaxW : Nat := colW - avColW - 14 - actW
       let inCard :=
         WidgetNode.rrect
           ({ (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 12) (pxToSub 8))) with
-               maxWidth := pxToSub (colW - 14 - actW) })
+               maxWidth := pxToSub inMaxW })
           inCardBg
           (CornerRadii.uniform (pxToSub 12))
           (BorderStyle.uniform (pxToSub 1) inCardBd)
           (headNode ++ quoteNode ++ mediaNode ++ [textCol])
       let bubbleH := 16 + (if runStart then 20 else 0) + quoteH + mediaH + lines.length * lineH
-      let rail :=
-        WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub 3) (pxToSub (max 16 (bubbleH - 12))))
-          (if unread then pal.accent else 0x00000000) (CornerRadii.uniform (pxToSub 1))
-      let h := bubbleH + reactH
-      (WidgetNode.box (BoxStyle.row (pxToSub 6) |>.withAlign .start |>.withFixedSize (pxToSub colW) (pxToSub h))
-        [ WidgetNode.box (BoxStyle.col 0 |>.withPadding (Edges.trbl (pxToSub 6) 0 0 0)
-            |>.withFixedSize (pxToSub 6) (pxToSub h)) [rail]
-        , WidgetNode.box ({ (BoxStyle.col 0) with maxWidth := pxToSub (colW - 14 - actW) })
+      let senderAvatarPath : String :=
+        if !isGroupSender then contactAvatarPath
+        else (st.contacts.find? (fun c => !c.isGroup && c.displayName == m.sender)).map (·.avatarPath) |>.getD ""
+      let avatarName : String := if isGroupSender then m.sender else contactName
+      let avatarSlot : WidgetNode :=
+        if runStart then
+          WidgetNode.box
+            (BoxStyle.col 0 |>.withPadding (Edges.trbl (pxToSub 2) 0 0 0)
+              |>.withFixedSize (pxToSub avColW) (pxToSub (max 30 bubbleH)))
+            [contactAvatar theme avatarName false senderAvatarPath texLookup atlasGen m.channel 28]
+        else
+          WidgetNode.box (BoxStyle.col 0 |>.withFixedSize (pxToSub avColW) (pxToSub bubbleH)) []
+      let h := max (if runStart then 32 else 0) bubbleH + reactH
+      (WidgetNode.box (BoxStyle.row (pxToSub 8) |>.withAlign .start |>.withFixedSize (pxToSub colW) (pxToSub h))
+        [ avatarSlot
+        , WidgetNode.box ({ (BoxStyle.col 0) with maxWidth := pxToSub inMaxW })
             ([inCard] ++ reactNode)
         , WidgetNode.box (BoxStyle.col 0 |>.withPadding (Edges.trbl (pxToSub 4) 0 0 0))
             [actions] ], h)
@@ -1340,9 +1350,10 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
     let timelineH : Nat := stageH - min stageH (35 + smsStripH + composerH)
 
     let contactName := activeC.map (·.displayName) |>.getD ""
+    let contactAvatarPath := activeC.map (·.avatarPath) |>.getD ""
     let threadMsgs := (st.messages.filter fun m => m.contactId == st.activeContactId).toArray
     let builtAll : List (WidgetNode × Nat) := (List.range threadMsgs.size).map fun i =>
-      buildMessageBubble st theme texLookup atlasGen chatW contactName
+      buildMessageBubble st theme texLookup atlasGen chatW contactName contactAvatarPath
         (if i == 0 then none else threadMsgs[i - 1]?) threadMsgs[i + 1]? threadMsgs[i]!
     let budgetH : Nat := timelineH - min timelineH 12
     let fittingRev : List WidgetNode := Id.run do
