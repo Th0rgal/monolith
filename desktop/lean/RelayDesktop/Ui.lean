@@ -1053,9 +1053,12 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
       let qSt : TextStyle :=
         { Theme.mutedText theme with
           sizeSub := pxToSub 12, lineHeightSub := pxToSub 16, weight := 400, color := pal.textMuted }
+      let quoteBarCol : Color :=
+        if !m.isReadLocally && !m.isOutgoing then pal.textFaint
+        else withAlpha (channelTint theme m.channel) 0xB0
       [ WidgetNode.box (BoxStyle.row (pxToSub 7) |>.withAlign .center |>.withPadding (Edges.trbl 0 0 (pxToSub 4) 0))
           [ WidgetNode.rrect (BoxStyle.row 0 |>.withFixedSize (pxToSub 2) (pxToSub 14))
-              (withAlpha (channelTint theme m.channel) 0xB0) (CornerRadii.uniform (pxToSub 1))
+              quoteBarCol (CornerRadii.uniform (pxToSub 1))
           , measuredLabel (pxToSub 16)
               [unshapedRun qSt (truncateChars quoteLabel ((maxTextW - 30) / 6))] ] ]
     else []

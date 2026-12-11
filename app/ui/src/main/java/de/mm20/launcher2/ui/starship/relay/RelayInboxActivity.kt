@@ -2220,7 +2220,7 @@ private fun RelayThreadView(
                                             QuotedReplyBlock(
                                                 sender = quoteSender,
                                                 text = quoteText,
-                                                accentColor = if (isUnreadByMe) palette.blue else palette.fgMuted,
+                                                accentColor = palette.fgMuted.copy(alpha = 0.55f),
                                                 palette = palette,
                                                 onClick = {
                                                     val normQ = RelayReactions.normalizeForMatch(quoteText)

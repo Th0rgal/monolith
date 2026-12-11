@@ -13,6 +13,11 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.QuoteSpan
+import android.text.style.RelativeSizeSpan
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
@@ -259,7 +264,7 @@ object RelayNotificationPoster {
         return guessImageMime(src) to uri
     }
 
-    private fun formatNotificationBody(m: RelayMessage): String {
+    private fun formatNotificationBody(m: RelayMessage, accentColor: Int): CharSequence {
         if (m.ephemeral == RelayAttachments.Ephemeral.VIEW_ONCE) {
             return "🔒 View-once photo"
         }
@@ -272,12 +277,23 @@ object RelayNotificationPoster {
             m.kind == RelayAttachments.Kind.DOCUMENT -> "📄 Document"
             else -> "New message"
         }
-        val quote = m.replyToText?.trim().orEmpty()
-        return if (quote.isNotEmpty()) {
-            val clipped = if (quote.length > 36) quote.take(35) + "…" else quote
-            "↩ “$clipped” — $base"
-        } else {
-            base
+        val quote = m.replyToText?.replace('\n', ' ')?.trim().orEmpty()
+        if (quote.isEmpty()) return base
+        val clipped = if (quote.length > 48) quote.take(47) + "…" else quote
+        return SpannableStringBuilder().apply {
+            val qStart = length
+            append(clipped)
+            val qEnd = length
+            val quoteSpan = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                QuoteSpan(accentColor, 6, 16)
+            } else {
+                QuoteSpan(accentColor)
+            }
+            setSpan(quoteSpan, qStart, qEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(RelativeSizeSpan(0.86f), qStart, qEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(0xFF9AA0A6.toInt()), qStart, qEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append('\n')
+            append(base)
         }
     }
 
@@ -452,7 +468,7 @@ object RelayNotificationPoster {
                         .apply { if (mIcon != null) setIcon(mIcon) }
                         .build()
                     val msgObj = NotificationCompat.MessagingStyle.Message(
-                        formatNotificationBody(m),
+                        formatNotificationBody(m, accentColorFor(m.channel)),
                         m.timestamp,
                         p,
                     )
