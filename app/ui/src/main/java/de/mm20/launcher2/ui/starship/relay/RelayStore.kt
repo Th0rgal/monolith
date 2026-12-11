@@ -987,7 +987,7 @@ object RelayStore {
 
     fun listPinnedFavoriteDescriptors(): List<FavoriteDescriptor> {
         return contacts.value.filter { it.isPinned }.map { contact ->
-            val canonical = canonicalIdentitiesByChannel(contact)
+            val canonical = canonicalIdentitiesByChannel(contact.identities)
             val id = canonical.firstOrNull()
             val ext = id?.externalKey?.trim()?.takeIf { it.isNotEmpty() }
                 ?: id?.conversationKey?.trim().orEmpty()
