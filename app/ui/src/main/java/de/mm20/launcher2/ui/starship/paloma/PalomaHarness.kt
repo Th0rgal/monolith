@@ -72,12 +72,16 @@ object PalomaHarness {
 
     @Volatile
     private var activeJob: Job? = null
+    private val runGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private val activeHttpCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
     @Volatile
     private var archivedMessageCount: Int = 0
     @Volatile
     private var activeRunSpeaks: Boolean = true
     @Volatile
     private var sessionStore: PalomaSessionStore? = null
+
+    private fun isRunCancelled(gen: Long): Boolean = runGeneration.get() != gen
 
     private const val TEXT_MODE_SYSTEM_ADDENDUM =
         " TEXT MODE: Thomas typed this message in the chat app with audio output disabled. " +
@@ -529,8 +533,11 @@ object PalomaHarness {
     }
 
     fun stopActiveRun() {
+        runGeneration.incrementAndGet()
+        activeHttpCall.getAndSet(null)?.let { runCatching { it.cancel() } }
         activeJob?.cancel()
         activeJob = null
+        ttsQueue?.close()
         stopSpeaking()
         // Kill switch: also revokes every external-agent MCP lease.
         PalomaAgentMcpServer.killSwitch()
@@ -539,8 +546,8 @@ object PalomaHarness {
                 phase = PalomaPhase.Idle,
                 micAmplitude = 0f,
                 externalAgent = false,
-                overlayVisible = if (it.externalAgent) false else it.overlayVisible,
-                activeStepLabel = if (it.externalAgent) "" else it.activeStepLabel,
+                overlayVisible = false,
+                activeStepLabel = "",
                 backdropBlurEnabled = true,
             )
         }
@@ -601,6 +608,8 @@ object PalomaHarness {
         if (prompt.isEmpty() && attachments.isEmpty()) return
 
         ensureLoaded(context)
+        val myGen = runGeneration.incrementAndGet()
+        activeHttpCall.getAndSet(null)?.let { runCatching { it.cancel() } }
         activeJob?.cancel()
         activeRunSpeaks = speak
         if (!speak) stopSpeaking()
@@ -654,10 +663,13 @@ object PalomaHarness {
                 }
 
                 // 2. Bounded Pi-style streaming tool-calling loop on OrbRouter (session model)
-                runAgentLoop(context, model = sessionModel, speak = speak)
+                runAgentLoop(context, model = sessionModel, speak = speak, runGen = myGen)
             } catch (_: CancellationException) {
-                _state.update { it.copy(phase = PalomaPhase.Idle) }
+                if (runGeneration.get() == myGen) {
+                    _state.update { it.copy(phase = PalomaPhase.Idle) }
+                }
             } catch (t: Throwable) {
+                if (isRunCancelled(myGen)) return@launch
                 val err = "Couldn't reach Paloma: ${t.message?.take(90) ?: "network error"}"
                 val afterErr = s.appendMessage(PalomaMessage(role = "assistant", text = err))
                 val nextSummaries = s.sessionSummaries()
@@ -705,7 +717,7 @@ object PalomaHarness {
         }
     }
 
-    private fun runAgentLoop(context: Context, model: String, speak: Boolean) {
+    private fun runAgentLoop(context: Context, model: String, speak: Boolean, runGen: Long) {
         val secrets = PalomaConfig.load(context)
         val effectiveModel = PalomaModels.normalize(model)
         val s = store(context)
@@ -762,6 +774,7 @@ object PalomaHarness {
 
         try {
         for (step in 0 until 25) {
+            if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
             val sentenceBuf = StringBuilder()
             val fullTextBuf = StringBuilder()
             var streamedAnySpeech = false
@@ -772,7 +785,9 @@ object PalomaHarness {
                 messages = apiMessages,
                 tools = toolsSchema,
                 allowTools = true,
+                runGen = runGen,
                 onTextDelta = { delta ->
+                    if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
                     fullTextBuf.append(delta)
                     sentenceBuf.append(delta)
                     val curText = fullTextBuf.toString()
@@ -793,7 +808,7 @@ object PalomaHarness {
                         if (boundaryIdx != null) {
                             val sentence = sbStr.substring(0, boundaryIdx + 1).trim()
                             sentenceBuf.delete(0, boundaryIdx + 2)
-                            if (sentence.isNotEmpty()) {
+                            if (sentence.isNotEmpty() && !isRunCancelled(runGen)) {
                                 enqueueSessionSpeech(sentence)
                                 streamedAnySpeech = true
                             }
@@ -801,6 +816,7 @@ object PalomaHarness {
                     }
                 },
             )
+            if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
             val choice = responseJson.optJSONArray("choices")?.optJSONObject(0) ?: break
             val msgObj = choice.optJSONObject("message") ?: break
             val content = if (msgObj.isNull("content")) "" else msgObj.optString("content", "").trim()
@@ -809,6 +825,7 @@ object PalomaHarness {
             if (toolCalls == null || toolCalls.length() == 0) {
                 var finalReply = content
                 if (finalReply.isBlank() && executedTools.isNotEmpty()) {
+                    if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
                     // Model finished tool calls without prose: force a concise answer.
                     val wrapInstruction = if (speak) {
                         "Now give a direct, concise spoken answer (1-2 sentences) to Thomas in the EXACT SAME LANGUAGE as his last message, based on what you just did and saw."
@@ -817,14 +834,18 @@ object PalomaHarness {
                     }
                     apiMessages.put(JSONObject().put("role", "user").put("content", wrapInstruction))
                     val summaryJson = try {
-                        callRouterWithFailover(secrets, effectiveModel, apiMessages, toolsSchema, allowTools = false)
+                        callRouterWithFailover(secrets, effectiveModel, apiMessages, toolsSchema, allowTools = false, runGen = runGen)
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (_: Throwable) {
                         null
                     }
+                    if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
                     val summaryMsg = summaryJson?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
                     val summaryText = if (summaryMsg == null || summaryMsg.isNull("content")) "" else summaryMsg.optString("content", "").trim()
                     if (summaryText.isNotEmpty()) finalReply = summaryText
                 }
+                if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
                 finalReply = finalReply.ifBlank { "Done." }
                 val assistantMsg = PalomaMessage(
                     role = "assistant",
@@ -844,7 +865,7 @@ object PalomaHarness {
                         sessions = nextSummaries,
                     )
                 }
-                if (speak) {
+                if (speak && !isRunCancelled(runGen)) {
                     if (streamedAnySpeech) {
                         val tail = sentenceBuf.toString().trim()
                         if (tail.isNotEmpty()) enqueueSessionSpeech(tail)
@@ -857,6 +878,7 @@ object PalomaHarness {
 
             apiMessages.put(msgObj)
             for (i in 0 until toolCalls.length()) {
+                if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
                 val tc = toolCalls.optJSONObject(i) ?: continue
                 val tcId = tc.optString("id", "call_$i")
                 val fn = tc.optJSONObject("function") ?: continue
@@ -887,7 +909,9 @@ object PalomaHarness {
                         enqueueSessionSpeech(stepLabel)
                     }
                 }
+                if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
                 val outcome = PalomaMcpClients.executeTool(context, secrets, fnName, fnArgs)
+                if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
                 if (outcome.triggeredPhoneControl) {
                     controllingPhone = true
                     _state.update {
@@ -922,6 +946,7 @@ object PalomaHarness {
             }
         }
 
+        if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
         val fallbackReply = "J'ai terminé les étapes demandées."
         val afterFallback = s.appendMessage(
             PalomaMessage(
@@ -954,6 +979,7 @@ object PalomaHarness {
         messages: JSONArray,
         tools: JSONArray,
         allowTools: Boolean = true,
+        runGen: Long,
         onTextDelta: (String) -> Unit,
     ): JSONObject {
         val payload = JSONObject().apply {
@@ -971,13 +997,20 @@ object PalomaHarness {
         val endpoints = listOf(secrets.orbrouterPrimary, secrets.orbrouterFallback).distinct()
         var lastError: Throwable? = null
         for (base in endpoints) {
+            if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
+            val req = Request.Builder()
+                .url("$base/chat/completions")
+                .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build()
+            val call = PalomaConfig.httpClient.newCall(req)
+            activeHttpCall.set(call)
             try {
-                val req = Request.Builder()
-                    .url("$base/chat/completions")
-                    .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
-                    .post(payload.toRequestBody(JSON_MEDIA))
-                    .build()
-                PalomaConfig.httpClient.newCall(req).execute().use { resp ->
+                if (isRunCancelled(runGen)) {
+                    call.cancel()
+                    throw CancellationException("Stopped by user")
+                }
+                call.execute().use { resp ->
                     if (!resp.isSuccessful) {
                         val errBody = resp.body.string()
                         lastError = RuntimeException("HTTP ${resp.code}: ${errBody.take(120)}")
@@ -987,6 +1020,7 @@ object PalomaHarness {
                     val toolCallsByIndex = linkedMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>()
                     resp.body.charStream().buffered().useLines { lines ->
                         for (raw in lines) {
+                            if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
                             val line = raw.trim()
                             if (!line.startsWith("data:")) continue
                             val data = line.removePrefix("data:").trim()
@@ -1044,8 +1078,13 @@ object PalomaHarness {
                         JSONArray().put(JSONObject().put("message", msgOut))
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
+                if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
                 lastError = t
+            } finally {
+                activeHttpCall.compareAndSet(call, null)
             }
         }
         throw lastError ?: RuntimeException("All OrbRouter endpoints failed")
@@ -1057,6 +1096,7 @@ object PalomaHarness {
         messages: JSONArray,
         tools: JSONArray,
         allowTools: Boolean = true,
+        runGen: Long,
     ): JSONObject {
         val payload = JSONObject().apply {
             put("model", model)
@@ -1072,19 +1112,31 @@ object PalomaHarness {
         val endpoints = listOf(secrets.orbrouterPrimary, secrets.orbrouterFallback).distinct()
         var lastError: Throwable? = null
         for (base in endpoints) {
+            if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
+            val req = Request.Builder()
+                .url("$base/chat/completions")
+                .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build()
+            val call = PalomaConfig.httpClient.newCall(req)
+            activeHttpCall.set(call)
             try {
-                val req = Request.Builder()
-                    .url("$base/chat/completions")
-                    .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
-                    .post(payload.toRequestBody(JSON_MEDIA))
-                    .build()
-                PalomaConfig.httpClient.newCall(req).execute().use { resp ->
+                if (isRunCancelled(runGen)) {
+                    call.cancel()
+                    throw CancellationException("Stopped by user")
+                }
+                call.execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (resp.isSuccessful) return JSONObject(body)
                     lastError = RuntimeException("HTTP ${resp.code}: ${body.take(120)}")
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
+                if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
                 lastError = t
+            } finally {
+                activeHttpCall.compareAndSet(call, null)
             }
         }
         throw lastError ?: RuntimeException("All OrbRouter endpoints failed")

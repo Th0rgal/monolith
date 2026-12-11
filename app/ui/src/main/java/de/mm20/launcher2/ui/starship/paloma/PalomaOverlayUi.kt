@@ -92,7 +92,7 @@ fun PalomaPerimeterAura(
         visible = active,
         enter = fadeIn(tween(180)),
         exit = fadeOut(tween(220)),
-        modifier = modifier,
+        modifier = modifier.fillMaxSize(),
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val rad = angle * (PI / 180.0)
@@ -551,13 +551,15 @@ fun PalomaDynamicIslandPill(
             .clip(RoundedCornerShape(999.dp))
             .background(Color(0xFF000000))
             .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(999.dp))
-            .clickable(onClick = onExpand)
             .padding(horizontal = 7.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Left wing: larger pure circular Orb (no squircle/icon background)
+        // Left wing: larger pure circular Orb — tap to open Paloma chat
         Box(
-            modifier = Modifier.width(wingWidth),
+            modifier = Modifier
+                .width(wingWidth)
+                .height(28.dp)
+                .clickable(onClick = onExpand),
             contentAlignment = Alignment.CenterStart,
         ) {
             OrbShaderMini(timeSec = timeSec, size = orbSize)
@@ -566,9 +568,12 @@ fun PalomaDynamicIslandPill(
         // Camera punch-hole spacer (dead center)
         Spacer(modifier = Modifier.width(30.dp))
 
-        // Right wing: subtle monochrome glass Stop button (instead of a loud red circle)
+        // Right wing: entire right wing is a generous Stop target
         Box(
-            modifier = Modifier.width(wingWidth),
+            modifier = Modifier
+                .width(wingWidth)
+                .height(28.dp)
+                .clickable(onClick = onStop),
             contentAlignment = Alignment.CenterEnd,
         ) {
             Box(
@@ -576,8 +581,7 @@ fun PalomaDynamicIslandPill(
                     .size(20.dp)
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.14f))
-                    .border(0.75.dp, Color.White.copy(alpha = 0.20f), CircleShape)
-                    .clickable(onClick = onStop),
+                    .border(0.75.dp, Color.White.copy(alpha = 0.20f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
