@@ -412,6 +412,7 @@ class RelaySyncEngine:
                     query_since = max(0, raw_since - WATERMARK_OVERLAP_SEC)
 
                 # Paginate up to 3 pages (1500 messages) on initial/backfill sync so recent 14d history is complete
+                prev_max_id = self.store.max_message_id()
                 cursor_since = query_since
                 max_seen_ts = raw_since
                 for _ in range(3):
@@ -444,7 +445,7 @@ class RelaySyncEngine:
                 if max_seen_ts > raw_since:
                     self.store.set_meta("gateway_since_unix", str(max_seen_ts))
 
-                # Sync shared Mobile <-> Desktop favorites
+                # Sync shared Mobile <-> Desktop favorites (pull remote + backfill local pinned)
                 f_code, f_data, _ = self._http(
                     f"{self.gateway_url}/api/relay/favorites",
                     token=tok,
@@ -452,7 +453,26 @@ class RelaySyncEngine:
                     timeout_sec=5.0,
                 )
                 if f_code == 200 and isinstance(f_data, dict) and isinstance(f_data.get("favorites"), list):
-                    self.store.apply_remote_favorites(f_data["favorites"])
+                    remote_favs = f_data["favorites"]
+                    self.store.apply_remote_favorites(remote_favs)
+                    remote_keys = {
+                        str(f.get("fav_key") or "").strip().lower()
+                        for f in remote_favs
+                        if isinstance(f, dict)
+                    }
+                    pinned_ids = self.store.list_pinned_contact_ids()
+                    if pinned_ids:
+                        missing_cids = []
+                        for cid in pinned_ids:
+                            descs = self.store.favorite_descriptors([cid])
+                            if any(str(d.get("fav_key") or "").strip().lower() not in remote_keys for d in descs):
+                                missing_cids.append(cid)
+                        if missing_cids:
+                            self.push_favorites(missing_cids, True)
+
+                # Desktop notifications ONLY for Favorites (skip initial cold backfill)
+                if raw_since > 0 and inserted_count > 0 and prev_max_id > 0:
+                    self._notify_new_favorites(prev_max_id)
 
                 # Background avatar & inline media thumbnail sync (non-fatal)
                 self._sync_avatars(tok)
@@ -669,6 +689,7 @@ class RelaySyncEngine:
         text: str,
         reply_to_sender: str = "",
         reply_to_text: str = "",
+        reply_to_message_id: int = 0,
     ) -> dict[str, Any]:
         ch = normalize_channel(channel)
         clean_text = (text or "").strip()
@@ -698,6 +719,7 @@ class RelaySyncEngine:
 
             if not tok:
                 return {"ok": False, "error": "Relay gateway token not configured"}
+            reply_remote_id = self.store.get_message_remote_id(int(reply_to_message_id or 0))
             code, data, err = self._http(
                 f"{self.gateway_url}/api/relay/send",
                 token=tok,
@@ -708,6 +730,9 @@ class RelaySyncEngine:
                     "phone_or_handle": phone_or_handle,
                     "raw_title": raw_title,
                     "text": clean_text,
+                    "reply_to_sender": reply_to_sender.strip(),
+                    "reply_to_text": reply_to_text.strip()[:240],
+                    "reply_to_msg_id": reply_remote_id,
                 },
                 timeout_sec=18.0,
             )
@@ -883,8 +908,36 @@ class RelaySyncEngine:
             blob, rw, rh = enc
             out_p = media_dir / f"msg_{mid}.rgba"
             out_p.write_bytes(blob)
+            # Also cache original full-resolution image for click-to-zoom & Save As
+            mime_l = str(matched.get("mime") or "image/jpeg").lower()
+            ext = ".png" if "png" in mime_l else (".webp" if "webp" in mime_l else ".jpg")
+            try:
+                (media_dir / f"msg_{mid}.orig{ext}").write_bytes(raw)
+            except Exception:
+                pass
             self.store.set_message_media(mid, str(out_p), rw, rh)
             fetched += 1
+
+    def _notify_new_favorites(self, after_msg_id: int) -> None:
+        """Emit desktop notifications via notify-send ONLY for pinned/favorite contacts."""
+        if not shutil.which("notify-send"):
+            return
+        try:
+            items = self.store.list_new_favorite_incoming(after_msg_id)
+            for m in items:
+                title = str(m.get("display_name") or m.get("sender") or "Relay").strip()
+                ch = str(m.get("channel") or "").strip().upper()
+                body = " ".join(str(m.get("body") or "").split())[:180]
+                if not body:
+                    continue
+                summary = f"★ {title} ({ch})" if ch else f"★ {title}"
+                subprocess.Popen(
+                    ["notify-send", "-a", "Relay", "-u", "normal", summary, body],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        except Exception:
+            pass
 
     def send_media(
         self,

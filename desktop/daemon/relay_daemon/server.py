@@ -169,6 +169,7 @@ class RelayDaemonApp:
                     text=str(req.get("text") or ""),
                     reply_to_sender=str(req.get("reply_to_sender") or ""),
                     reply_to_text=str(req.get("reply_to_text") or ""),
+                    reply_to_message_id=int(req.get("reply_to_message_id") or 0),
                 )
                 if res.get("ok") and res.get("contact_id"):
                     self._active_contact_id = int(res["contact_id"])

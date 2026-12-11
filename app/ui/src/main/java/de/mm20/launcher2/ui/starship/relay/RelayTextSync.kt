@@ -303,15 +303,36 @@ object RelayTextSync {
             if (conn.responseCode !in 200..299) return
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val arr = JSONObject(body).optJSONArray("favorites") ?: return
+            val remoteKeys = HashSet<String>()
+            val remoteNames = HashSet<String>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
+                val fk = obj.optNonNullString("fav_key").trim().lowercase()
+                val dn = obj.optNonNullString("display_name").trim().lowercase()
+                if (fk.isNotEmpty()) remoteKeys.add(fk)
+                if (dn.isNotEmpty()) remoteNames.add(dn)
                 RelayStore.applyRemoteFavorite(
                     context = context,
-                    favKey = obj.optNonNullString("fav_key"),
+                    favKey = fk,
                     displayName = obj.optNonNullString("display_name"),
                     phoneDigits = obj.optNonNullString("phone_digits"),
                     pinned = obj.optFlexibleBoolean("pinned"),
                 )
+            }
+            // Backfill any locally pinned favorites from the phone that haven't been pushed yet
+            for (desc in RelayStore.listPinnedFavoriteDescriptors()) {
+                val fk = desc.favKey.trim().lowercase()
+                val dn = desc.displayName.trim().lowercase()
+                if (fk !in remoteKeys && (dn.isEmpty() || dn !in remoteNames)) {
+                    pushFavoriteAsync(
+                        context = context,
+                        favKey = desc.favKey,
+                        pinned = true,
+                        channel = desc.channel,
+                        displayName = desc.displayName,
+                        phoneDigits = desc.phoneDigits,
+                    )
+                }
             }
         } catch (t: Throwable) {
             Log.d(TAG, "sync favorites error: ${t.javaClass.simpleName}")

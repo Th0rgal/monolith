@@ -99,11 +99,26 @@ def widMsgRowBase : Nat := 40000      -- 40000 + msg.id  (hover-only bubble row,
 def widMsgReplyBase : Nat := 100000   -- 100000 + msg.id
 def widMsgHeartBase : Nat := 200000   -- 200000 + msg.id
 def widMsgLinkBase : Nat := 300000    -- 300000 + msg.id (open first URL in message)
+def widMsgMediaBase : Nat := 400000   -- 400000 + msg.id (click to zoom, right-click to save)
 
 /-- Pure texture lookup (`filePath → Rect` inside the single GPU atlas at `tex = 0`). -/
 abbrev TexLookup := String → Option Rect
 
-/-- Collapse newlines/tabs/CRs into single spaces so 1-line previews never render tofu boxes. -/
+/-- `true` when the message text is just a redundant photo placeholder (`🖼 Photo`, `[Photo]`, etc.). -/
+private def isPhotoPlaceholderBody (s : String) : Bool :=
+  let t := s.trimAscii.toString
+  t.isEmpty || t == "Photo" || t == "[Photo]" || t == "🖼 Photo" || t == "📷 Photo" ||
+  t == "🖼" || t == "📷" || t == "Image" || t == "[Image]"
+
+/-- Context menu shown when right-clicking an inline image (open full size or Save As). -/
+def buildMediaContextMenu (mediaPath : String) (x y : Int) : ContextMenuState :=
+  { x := x
+    y := y
+    subOpen := none
+    items := #[
+      MenuItem.action s!"media:open:{mediaPath}" "Open Full Size" "search",
+      MenuItem.action s!"media:save:{mediaPath}" "Save Image As…" "cloud-upload"
+    ] }
 private def sanitizePreview (s : String) : String :=
   ((s.replace "\r\n" " ").replace "\n" " ").replace "\r" " " |>.replace "\t" " "
 
@@ -767,7 +782,7 @@ private def buildFrostedInboxSidebar (st : RelayState) (theme : Theme) (texLooku
       , iconButton widSyncNow "refresh" 26 26 13 pal.textMuted pal.textStrong
           (st.hoveredHitId == some widSyncNow) ]
 
-  -- 2. Calm Inbox filter bar (`28px`): primary All / Unread / ★ + quiet secondary OTP / Arch
+  -- 2. Calm Inbox filter bar (`28px`): All / Unread / ★ + OTP (Arch removed to keep bar clean)
   let favCount := totalFavoritesCount st
   let inboxBar :=
     WidgetNode.box
@@ -785,9 +800,7 @@ private def buildFrostedInboxSidebar (st : RelayState) (theme : Theme) (texLooku
               (st.filter == .favorites) (st.hoveredHitId == some widSidebarFilterFavs) theme ]
       , WidgetNode.box (BoxStyle.row (pxToSub 2) |>.withAlign .center)
           [ filterTabPill widSidebarFilterAlerts "OTP"
-              (st.filter == .alerts) (st.hoveredHitId == some widSidebarFilterAlerts) theme
-          , filterTabPill widSidebarFilterArchived "Arch"
-              (st.filter == .archived) (st.hoveredHitId == some widSidebarFilterArchived) theme ] ]
+              (st.filter == .alerts) (st.hoveredHitId == some widSidebarFilterAlerts) theme ] ]
 
   -- 3. Quiet 4-channel icon strip (`30px`) — re-clicking active channel clears filter
   let chanBar :=
@@ -978,28 +991,38 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
     st.hoveredHitId == some (widMsgRowBase + m.id) ||
     st.hoveredHitId == some (widMsgReplyBase + m.id) ||
     st.hoveredHitId == some (widMsgHeartBase + m.id) ||
-    st.hoveredHitId == some (widMsgLinkBase + m.id)
+    st.hoveredHitId == some (widMsgLinkBase + m.id) ||
+    st.hoveredHitId == some (widMsgMediaBase + m.id)
   let actW : Nat := 52
   let maxTextW : Nat := if m.isOutgoing then (colW - actW) * 78 / 100 else colW - actW - 14
   let mediaInfo? := texLookup m.mediaPath
+  let hideCaption := mediaInfo?.isSome && isPhotoPlaceholderBody m.body
   let mediaNode : List WidgetNode :=
     match mediaInfo? with
     | some srcRect =>
       let iw := srcRect.w.toNat
       let ih := srcRect.h.toNat
-      let dispW := min 260 (max 48 (if m.mediaW > 0 then m.mediaW else iw))
-      let dispH := min 180 (max 48 (if m.mediaH > 0 then m.mediaH else ih))
-      [ WidgetNode.box (BoxStyle.row 0 |>.withPadding (Edges.trbl 0 0 (pxToSub 4) 0))
+      let dispW := min 280 (max 64 (if m.mediaW > 0 then m.mediaW else iw))
+      let dispH := min 210 (max 64 (if m.mediaH > 0 then m.mediaH else ih))
+      let imgWidget :=
+        WidgetNode.rrect
+          (BoxStyle.row 0 |>.withFixedSize (pxToSub dispW) (pxToSub dispH))
+          0x00000000
+          (CornerRadii.uniform (pxToSub 12))
+          (BorderStyle.uniform (pxToSub 1) pal.borderSubtle)
           [ WidgetNode.mk none false false
               (BoxStyle.row 0 |>.withFixedSize (pxToSub dispW) (pxToSub dispH))
-              (.image 0 srcRect (pxToSub 10) atlasGen)
-              [] ] ]
+              (.image 0 srcRect (pxToSub 11) atlasGen)
+              [] ]
+          (some (widMsgMediaBase + m.id))
+      [ WidgetNode.box (BoxStyle.row 0 |>.withPadding (Edges.trbl 0 0 (pxToSub (if hideCaption then 0 else 6)) 0))
+          [imgWidget] ]
     | none => []
   let mediaH : Nat :=
     match mediaInfo? with
-    | some srcRect => min 180 (max 48 (if m.mediaH > 0 then m.mediaH else srcRect.h.toNat)) + 4
+    | some srcRect => min 210 (max 64 (if m.mediaH > 0 then m.mediaH else srcRect.h.toNat)) + (if hideCaption then 0 else 6)
     | none => 0
-  let lines := wrapTextLines m.body ((maxTextW - 24) / 7) 60
+  let lines := if hideCaption then [] else wrapTextLines m.body ((maxTextW - 24) / 7) 60
   let lineH : Nat := 20
   let bodySt : TextStyle :=
     { Theme.bodyText theme with
@@ -1009,11 +1032,13 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
   let metaSt (col : Color) : TextStyle :=
     { Theme.mutedText theme with
       sizeSub := pxToSub 11, lineHeightSub := pxToSub 16, weight := 400, color := col }
-  let hasUrl := (extractFirstUrl? m.body).isSome
-  let textCol : WidgetNode :=
-    WidgetNode.box (BoxStyle.col 0)
-      (lines.map fun ln => measuredLabel (pxToSub lineH) (splitUrlRuns bodySt linkSt ln))
-      (if hasUrl then some (widMsgLinkBase + m.id) else none)
+  let hasUrl := !hideCaption && (extractFirstUrl? m.body).isSome
+  let textColList : List WidgetNode :=
+    if hideCaption then []
+    else
+      [ WidgetNode.box (BoxStyle.col 0)
+          (lines.map fun ln => measuredLabel (pxToSub lineH) (splitUrlRuns bodySt linkSt ln))
+          (if hasUrl then some (widMsgLinkBase + m.id) else none) ]
 
   -- Compact quote: a 2px channel-tinted bar and one muted line (hide raw Signal UUIDs).
   let hasQuote := !m.replyToText.isEmpty
@@ -1090,13 +1115,17 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
           ( withAlpha pal.accent (if theme.isDark then 0x22 else 0x16)
           , withAlpha pal.accent (if theme.isDark then 0x4A else 0x38)
           , 1 )
+      let isPurePhoto := hideCaption && !hasQuote
       let card :=
-        WidgetNode.rrect
-          (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 12) (pxToSub 8)))
-          cardBg
-          (CornerRadii.uniform (pxToSub 12))
-          (BorderStyle.uniform (pxToSub bw) bd)
-          (quoteNode ++ mediaNode ++ [textCol])
+        if isPurePhoto then
+          WidgetNode.box (BoxStyle.col 0) mediaNode
+        else
+          WidgetNode.rrect
+            (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 12) (pxToSub 8)))
+            cardBg
+            (CornerRadii.uniform (pxToSub 12))
+            (BorderStyle.uniform (pxToSub bw) bd)
+            (quoteNode ++ mediaNode ++ textColList)
       let showMeta := runEnd || statusTag.isSome || m.edited
       let metaTxt :=
         String.intercalate " · " ([m.timeLabel, chTag] ++ (if m.edited then ["edited"] else [])
@@ -1107,7 +1136,7 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
           [ WidgetNode.box (BoxStyle.row 0 |>.withPadding (Edges.trbl (pxToSub 3) (pxToSub 4) 0 0))
               [measuredLabel (pxToSub 16) [unshapedRun (metaSt metaCol) metaTxt]] ]
         else []
-      let h := 16 + quoteH + mediaH + lines.length * lineH + reactH + (if showMeta then 19 else 0)
+      let h := (if isPurePhoto then 0 else 16) + quoteH + mediaH + lines.length * lineH + reactH + (if showMeta then 19 else 0)
       (WidgetNode.box (BoxStyle.row (pxToSub 6) |>.withAlign .start |>.withJustify .end_
           |>.withFixedSize (pxToSub colW) (pxToSub h))
         [ actions
@@ -1151,17 +1180,21 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
       let inCardBd : Color :=
         if unread then withAlpha pal.accent (if theme.isDark then 0x60 else 0x48)
         else pal.borderSubtle
+      let isPurePhoto := hideCaption && !hasQuote && !runStart
       let avColW : Nat := 30
       let inMaxW : Nat := colW - avColW - 14 - actW
       let inCard :=
-        WidgetNode.rrect
-          ({ (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 12) (pxToSub 8))) with
-               maxWidth := pxToSub inMaxW })
-          inCardBg
-          (CornerRadii.uniform (pxToSub 12))
-          (BorderStyle.uniform (pxToSub 1) inCardBd)
-          (headNode ++ quoteNode ++ mediaNode ++ [textCol])
-      let bubbleH := 16 + (if runStart then 20 else 0) + quoteH + mediaH + lines.length * lineH
+        if isPurePhoto then
+          WidgetNode.box (BoxStyle.col 0) mediaNode
+        else
+          WidgetNode.rrect
+            ({ (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 12) (pxToSub 8))) with
+                 maxWidth := pxToSub inMaxW })
+            inCardBg
+            (CornerRadii.uniform (pxToSub 12))
+            (BorderStyle.uniform (pxToSub 1) inCardBd)
+            (headNode ++ quoteNode ++ mediaNode ++ textColList)
+      let bubbleH := (if isPurePhoto then 0 else 16) + (if runStart then 20 else 0) + quoteH + mediaH + lines.length * lineH
       let senderAvatarPath : String :=
         if !isGroupSender then contactAvatarPath
         else (st.contacts.find? (fun c => !c.isGroup && c.displayName == m.sender)).map (·.avatarPath) |>.getD ""

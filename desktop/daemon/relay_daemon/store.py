@@ -974,6 +974,40 @@ class RelayDesktopStore:
                 conn.commit()
         return updated
 
+    def get_message_remote_id(self, message_id: int) -> str:
+        if message_id <= 0:
+            return ""
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT remote_msg_id FROM messages WHERE id = ?", (message_id,)).fetchone()
+            return str(row["remote_msg_id"] or "") if row else ""
+
+    def list_pinned_contact_ids(self) -> list[int]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT id FROM contacts WHERE is_pinned = 1").fetchall()
+            return [int(r["id"]) for r in rows]
+
+    def max_message_id(self) -> int:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT COALESCE(MAX(id), 0) AS mx FROM messages").fetchone()
+            return int(row["mx"] or 0) if row else 0
+
+    def list_new_favorite_incoming(self, after_msg_id: int) -> list[dict[str, Any]]:
+        """Return newly ingested incoming messages (id > after_msg_id) belonging to pinned/favorite contacts."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.id, m.contact_id, m.channel, m.sender, m.body, c.display_name
+                FROM messages m
+                JOIN contacts c ON c.id = m.contact_id
+                WHERE m.id > ? AND m.is_outgoing = 0 AND m.is_read_locally = 0
+                  AND c.is_pinned = 1 AND c.is_archived = 0
+                ORDER BY m.id ASC
+                LIMIT 10
+                """,
+                (after_msg_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def set_contact_avatar(self, contact_id: int, avatar_path: str) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("UPDATE contacts SET avatar_path = ? WHERE id = ?", (str(avatar_path or ""), contact_id))

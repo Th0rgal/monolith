@@ -38,6 +38,7 @@ object RelayNotificationPoster {
     private const val TAG = "RelayNotifPoster"
     private const val PREFS_NAME = "relay_notifications"
     private const val KEY_ENABLED = "relay_notif_enabled"
+    private const val KEY_FAVORITES_ONLY = "relay_notif_favorites_only"
     private const val KEY_SUPPRESS_SOURCE = "relay_suppress_source_notifs"
     const val CHANNEL_ID = "relay_messages"
     const val GROUP_KEY = "de.mm20.launcher2.relay.MESSAGES"
@@ -64,6 +65,19 @@ object RelayNotificationPoster {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_ENABLED, enabled)
+            .apply()
+    }
+
+    fun isFavoritesOnlyEnabled(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_FAVORITES_ONLY, true)
+
+    fun setFavoritesOnlyEnabled(context: Context, favoritesOnly: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_FAVORITES_ONLY, favoritesOnly)
             .apply()
     }
 
@@ -365,6 +379,7 @@ object RelayNotificationPoster {
 
             val allContacts = RelayStore.contacts.value
             val contact = allContacts.firstOrNull { it.id == contactId }
+            if (isFavoritesOnlyEnabled(appContext) && contact?.isPinned != true) return
             val displayName = contact?.displayName?.takeIf { it.isNotBlank() } ?: contactTitle.ifBlank { sender }
             val avatarBmp = decodeAvatarBitmap(appContext, contact, avatarBitmapOverride)
                 ?: renderMonogramBitmap(displayName)

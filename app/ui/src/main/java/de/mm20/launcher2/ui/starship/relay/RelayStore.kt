@@ -978,6 +978,37 @@ object RelayStore {
         }
     }
 
+    data class FavoriteDescriptor(
+        val favKey: String,
+        val channel: String,
+        val displayName: String,
+        val phoneDigits: String,
+    )
+
+    fun listPinnedFavoriteDescriptors(): List<FavoriteDescriptor> {
+        return contacts.value.filter { it.isPinned }.map { contact ->
+            val canonical = canonicalIdentitiesByChannel(contact)
+            val id = canonical.firstOrNull()
+            val ext = id?.externalKey?.trim()?.takeIf { it.isNotEmpty() }
+                ?: id?.conversationKey?.trim().orEmpty()
+            val ch = id?.channel?.code.orEmpty()
+            val favKey = if (ext.isNotEmpty() && ch.isNotEmpty()) {
+                "${ch.lowercase()}:${ext.lowercase()}"
+            } else {
+                "name:${contact.displayName.trim().lowercase()}"
+            }
+            val phoneDigits = canonical.firstNotNullOfOrNull {
+                it.phoneOrHandle.filter(Char::isDigit).takeIf { d -> d.length >= 9 }
+            }.orEmpty()
+            FavoriteDescriptor(
+                favKey = favKey,
+                channel = ch,
+                displayName = contact.displayName,
+                phoneDigits = phoneDigits,
+            )
+        }
+    }
+
     fun applyRemoteFavorite(
         context: Context,
         favKey: String,

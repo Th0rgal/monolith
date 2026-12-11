@@ -287,7 +287,8 @@ def mkRpcMergeContacts (primaryId secondaryId : Nat) : Json :=
   ]
 
 def mkRpcSendMessage (cid : Nat) (ch : Channel) (text : String)
-    (replySender : String := "") (replyText : String := "") (toTarget : String := "") : Json :=
+    (replySender : String := "") (replyText : String := "") (toTarget : String := "")
+    (replyMsgId : Nat := 0) : Json :=
   Json.mkObj [
     ("op", .str "send"),
     ("contact_id", jNum cid),
@@ -295,7 +296,8 @@ def mkRpcSendMessage (cid : Nat) (ch : Channel) (text : String)
     ("to_target", .str toTarget),
     ("text", .str text),
     ("reply_to_sender", .str replySender),
-    ("reply_to_text", .str replyText)
+    ("reply_to_text", .str replyText),
+    ("reply_to_message_id", jNum replyMsgId)
   ]
 
 def mkRpcReact (msgId : Nat) (emoji : String) (remove : Bool := false) : Json :=
@@ -435,6 +437,8 @@ structure WindowApp where
   lastSyncPollMs : Nat := 0
   pendingRpcs : List Json := []
   pendingOpenUrl : Option String := none
+  pendingOpenMedia : Option String := none
+  pendingSaveMedia : Option String := none
   pendingAttachPick : Bool := false
   atlas : ImageAtlas := {}
   /-- Last logical pointer position, used to anchor the `•••` thread menu & route scroll events. -/
@@ -523,6 +527,10 @@ private def applyContextMenuChoice (w : WindowApp) (it : MenuItem) : WindowApp :
     { w with ui := reduce st .toggleTheme }
   else if it.id == "ctx:archive" then
     enqueueRpc { w with ui := reduce st (.toggleArchive cid) } (mkRpcSetArchived (selectedContactNats st) true)
+  else if it.id.startsWith "media:open:" then
+    { w with ui := st, pendingOpenMedia := some ((it.id.drop 11).toString) }
+  else if it.id.startsWith "media:save:" then
+    { w with ui := st, pendingSaveMedia := some ((it.id.drop 11).toString) }
   else
     { w with ui := st }
 
@@ -533,9 +541,10 @@ private def triggerComposerSend (w : WindowApp) : WindowApp :=
   else
     let repS := st.replyDraft.map (·.sender) |>.getD ""
     let repT := st.replyDraft.map (·.snippet) |>.getD ""
+    let repId := st.replyDraft.map (·.messageId) |>.getD 0
     let st' := reduce st (.submitComposer "Now")
     enqueueRpc { w with ui := st' }
-      (mkRpcSendMessage st.activeContactId st.composerChannel body repS repT)
+      (mkRpcSendMessage st.activeContactId st.composerChannel body repS repT "" repId)
 
 private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
   let st := w.ui
@@ -617,6 +626,11 @@ private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
     { w with ui := reduce st .cancelReply }
   else if hid == Ui.widAttachFile then
     { w with pendingAttachPick := true }
+  else if hid >= Ui.widMsgMediaBase then
+    let mid := hid - Ui.widMsgMediaBase
+    match st.messages.find? (·.id == mid) with
+    | some m => if !m.mediaPath.isEmpty then { w with pendingOpenMedia := some m.mediaPath } else w
+    | none => w
   else if hid >= Ui.widMsgLinkBase then
     let mid := hid - Ui.widMsgLinkBase
     match st.messages.find? (·.id == mid) with
@@ -683,20 +697,35 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
         | some it => (applyContextMenuChoice w1 it, full)
         | none => (w1, full)
       else (w, none)
-    else if btn == 0x111 && down then -- Right-click opens adaptive ContextMenu
+    else if btn == 0x111 && down then -- Right-click opens adaptive ContextMenu (media menu on images)
       let hovered := LeanUI.hitTest rt.hitRegions px py
-      let st1 :=
-        match hovered with
-        | some hid =>
-          if hid > Ui.widRosterBase && hid < Ui.widMsgRowBase then
-            let cid := hid - Ui.widRosterBase
-            let cidStr := toString cid
-            if w.ui.selection.isSelected cidStr then w.ui
-            else reduce w.ui (.selectContact cid)
-          else w.ui
-        | none => w.ui
-      let cm := { (Ui.buildThreadContextMenu st1 lx ly) with subOpen := none }
-      ({ w with ui := { st1 with kitContextMenu := some cm } }, full)
+      match hovered with
+      | some hid =>
+        if hid >= Ui.widMsgMediaBase then
+          let mid := hid - Ui.widMsgMediaBase
+          match w.ui.messages.find? (·.id == mid) with
+          | some m =>
+            if !m.mediaPath.isEmpty then
+              ({ w with ui := { w.ui with kitContextMenu := some (Ui.buildMediaContextMenu m.mediaPath lx ly) } }, full)
+            else
+              let cm := { (Ui.buildThreadContextMenu w.ui lx ly) with subOpen := none }
+              ({ w with ui := { w.ui with kitContextMenu := some cm } }, full)
+          | none =>
+            let cm := { (Ui.buildThreadContextMenu w.ui lx ly) with subOpen := none }
+            ({ w with ui := { w.ui with kitContextMenu := some cm } }, full)
+        else
+          let st1 :=
+            if hid > Ui.widRosterBase && hid < Ui.widMsgRowBase then
+              let cid := hid - Ui.widRosterBase
+              let cidStr := toString cid
+              if w.ui.selection.isSelected cidStr then w.ui
+              else reduce w.ui (.selectContact cid)
+            else w.ui
+          let cm := { (Ui.buildThreadContextMenu st1 lx ly) with subOpen := none }
+          ({ w with ui := { st1 with kitContextMenu := some cm } }, full)
+      | none =>
+        let cm := { (Ui.buildThreadContextMenu w.ui lx ly) with subOpen := none }
+        ({ w with ui := { w.ui with kitContextMenu := some cm } }, full)
     else if btn == 0x110 then
       let (lay', usedDiv) := w.ui.shellLayout.onDividerButton lx down w.eventNowMs
       if usedDiv then
@@ -996,6 +1025,54 @@ def runInteractive : IO Unit := do
         w := { w with pendingOpenUrl := none }
         try
           let _ ← IO.Process.spawn { cmd := "xdg-open", args := #[url], stdin := .null, stdout := .null, stderr := .null }
+        catch _ => pure ()
+      if let some mpath := w.pendingOpenMedia then
+        w := { w with pendingOpenMedia := none }
+        try
+          let stem := if mpath.endsWith ".rgba" then (mpath.dropEnd 5).toString else mpath
+          let mut target : Option System.FilePath := none
+          for ext in [".orig.jpg", ".orig.png", ".orig.webp"] do
+            let cand := System.FilePath.mk (stem ++ ext)
+            if ← cand.pathExists then
+              target := some cand
+              break
+          if target.isNone then
+            if let some img ← loadRgbaFile mpath then
+              let tmpPng := System.FilePath.mk "/tmp/relay_image_view.png"
+              let vkCtx : Vulkan.VulkanContext := { width := img.width, height := img.height, framebuffer := img.rgba }
+              Vulkan.writeFramebufferPNG vkCtx tmpPng
+              target := some tmpPng
+          if let some p := target then
+            let _ ← IO.Process.spawn { cmd := "xdg-open", args := #[p.toString], stdin := .null, stdout := .null, stderr := .null }
+        catch _ => pure ()
+      if let some mpath := w.pendingSaveMedia then
+        w := { w with pendingSaveMedia := none }
+        try
+          let stem := if mpath.endsWith ".rgba" then (mpath.dropEnd 5).toString else mpath
+          let mut srcPath : Option System.FilePath := none
+          let mut defExt := "png"
+          for (ext, short) in [(".orig.jpg", "jpg"), (".orig.png", "png"), (".orig.webp", "webp")] do
+            let cand := System.FilePath.mk (stem ++ ext)
+            if ← cand.pathExists then
+              srcPath := some cand
+              defExt := short
+              break
+          if srcPath.isNone then
+            if let some img ← loadRgbaFile mpath then
+              let tmpPng := System.FilePath.mk "/tmp/relay_image_save.png"
+              let vkCtx : Vulkan.VulkanContext := { width := img.width, height := img.height, framebuffer := img.rgba }
+              Vulkan.writeFramebufferPNG vkCtx tmpPng
+              srcPath := some tmpPng
+              defExt := "png"
+          if let some sp := srcPath then
+            let pick ← IO.Process.output {
+              cmd := "zenity"
+              args := #["--file-selection", "--save", "--confirm-overwrite", "--title=Save Relay Image", s!"--filename=relay_photo.{defExt}"]
+            }
+            let dest := pick.stdout.trimAscii.toString
+            if pick.exitCode == 0 && !dest.isEmpty then
+              let bytes ← IO.FS.readBinFile sp
+              IO.FS.writeBinFile (System.FilePath.mk dest) bytes
         catch _ => pure ()
       if w.pendingAttachPick then
         w := { w with pendingAttachPick := false }

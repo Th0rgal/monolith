@@ -229,9 +229,10 @@ structure RelayState where
 /-- Committed composer text (no IME preedit). -/
 def RelayState.composerText (st : RelayState) : String := st.composer.text
 
-/-- Visible contacts matching the active `InboxFilter` and `ChannelFilter`. -/
+/-- Visible contacts matching the active `InboxFilter` and `ChannelFilter`.
+    In `All`, pinned/favorite conversations always appear first (preserving recency within each group). -/
 def visibleContacts (st : RelayState) : List ContactSummary :=
-  st.contacts.filter fun c =>
+  let filtered := st.contacts.filter fun c =>
     let filterOk :=
       match st.filter with
       | .all => !c.isArchived && !c.isAlert
@@ -244,6 +245,12 @@ def visibleContacts (st : RelayState) : List ContactSummary :=
       | .any => true
       | .only ch => c.channels.contains ch
     filterOk && chOk
+  if st.filter == .all then
+    let pinned := filtered.filter (·.isPinned)
+    let rest := filtered.filter (!·.isPinned)
+    pinned ++ rest
+  else
+    filtered
 
 def visibleContactIds (st : RelayState) : List String :=
   (visibleContacts st).map fun c => toString c.id
