@@ -1083,32 +1083,28 @@ def runInteractive : IO Unit := do
                 srcPath := some tmpPng
                 defName := "relay_photo.png"
           if let some sp := srcPath then
-            let pick ← IO.Process.output {
-              cmd := "zenity"
-              args := #["--file-selection", "--save", "--confirm-overwrite", "--title=Save Relay File", s!"--filename={defName}"]
-            }
-            let dest := pick.stdout.trimAscii.toString
-            if pick.exitCode == 0 && !dest.isEmpty then
-              let bytes ← IO.FS.readBinFile sp
-              IO.FS.writeBinFile (System.FilePath.mk dest) bytes
+            let req := Json.mkObj [
+              ("op", .str "save_media_portal"),
+              ("src_path", .str sp.toString),
+              ("default_name", .str defName)
+            ]
+            let _ ← callLocald sockPath req 2000
         catch _ => pure ()
       if w.pendingAttachPick then
         w := { w with pendingAttachPick := false }
         if w.ui.activeContactId > 0 then
           try
-            let pick ← IO.Process.output {
-              cmd := "zenity"
-              args := #["--file-selection", "--title=Send photo or file via Relay"]
-            }
-            let chosen := pick.stdout.trimAscii.toString
-            if pick.exitCode == 0 && !chosen.isEmpty then
-              let cap := w.ui.composer.text.trimAscii.toString
-              let resp ← callLocald sockPath (mkRpcSendMedia w.ui.activeContactId w.ui.composerChannel chosen cap) 30000
-              let (ui', ok) := applySnapshotJson w.ui resp 0
-              if ok then
-                let ui'' := if cap.isEmpty then ui' else { ui' with composer := clearedComposer ui'.composer }
-                w := { w with ui := ui'' }
-                dirty := true
+            let cap := w.ui.composer.text.trimAscii.toString
+            let req := Json.mkObj [
+              ("op", .str "pick_and_send_media"),
+              ("contact_id", jNum w.ui.activeContactId),
+              ("channel", .str w.ui.composerChannel.code),
+              ("caption", .str cap)
+            ]
+            let _ ← callLocald sockPath req 2000
+            if !cap.isEmpty then
+              w := { w with ui := { w.ui with composer := clearedComposer w.ui.composer } }
+              dirty := true
           catch _ => pure ()
       if !w.pendingRpcs.isEmpty then
         let queue := w.pendingRpcs

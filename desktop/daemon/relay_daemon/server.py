@@ -16,6 +16,7 @@ from typing import Any, Optional
 
 from .store import RelayDesktopStore, default_data_dir
 from .sync import RelaySyncEngine
+from .portal import portal_open_file, portal_save_file
 
 
 def default_socket_path() -> Path:
@@ -185,6 +186,35 @@ class RelayDaemonApp:
                 )
                 snap = self.store.get_snapshot(active_contact_id=self._active_contact_id)
                 return {**res, **snap, "bridges": self.engine.bridges}
+
+            if op == "save_media_portal":
+                src_path = str(req.get("src_path") or "")
+                def_name = str(req.get("default_name") or "relay_file")
+                if src_path:
+                    threading.Thread(
+                        target=portal_save_file,
+                        args=(src_path, def_name),
+                        daemon=True,
+                    ).start()
+                return {"ok": True}
+
+            if op == "pick_and_send_media":
+                cid = int(req.get("contact_id") or self._active_contact_id or 0)
+                ch = str(req.get("channel") or "SG")
+                cap = str(req.get("caption") or "")
+
+                def _pick_and_send() -> None:
+                    chosen = portal_open_file("Send photo or file via Relay")
+                    if chosen and cid > 0:
+                        self.engine.send_media(
+                            contact_id=cid,
+                            channel=ch,
+                            file_path=chosen,
+                            caption=cap,
+                        )
+
+                threading.Thread(target=_pick_and_send, daemon=True).start()
+                return {"ok": True}
 
             if op == "react":
                 res = self.engine.send_reaction(
