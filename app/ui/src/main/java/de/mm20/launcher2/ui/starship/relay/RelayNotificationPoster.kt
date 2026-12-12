@@ -357,7 +357,7 @@ object RelayNotificationPoster {
             channel = latest.channel,
             contactTitle = contact.displayName,
             sender = latest.sender.ifBlank { contact.displayName },
-            body = formatNotificationBody(latest),
+            body = formatNotificationBody(latest, accentColorFor(latest.channel)).toString(),
             timestamp = latest.timestamp,
             silentRefresh = true,
         )
