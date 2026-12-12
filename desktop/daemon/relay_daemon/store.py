@@ -1056,37 +1056,39 @@ class RelayDesktopStore:
             return out
 
     def list_messages_needing_media(self, contact_id: int = 0, limit: int = 30) -> list[dict[str, Any]]:
+        media_sql = (
+            "(body LIKE '%[Image]%' OR body LIKE '%[Photo]%' OR body LIKE '%Photo%' OR "
+            "body LIKE '%Sticker%' OR body LIKE '%🖼%' OR body LIKE '%📷%' OR body LIKE '%💌%' OR "
+            "body LIKE '%[Document]%' OR body LIKE '%[File]%' OR body LIKE '%📄%' OR body LIKE '%📎%')"
+        )
         with self._lock, self._connect() as conn:
             if contact_id > 0:
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT id, contact_id, channel, conversation_key, sender, body, timestamp_ms
                     FROM messages
-                    WHERE contact_id = ? AND (media_path IS NULL OR media_path = '')
+                    WHERE contact_id = ? AND (media_path IS NULL OR media_path = '') AND {media_sql}
                     ORDER BY timestamp_ms DESC LIMIT ?
                     """,
                     (contact_id, max(1, int(limit))),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT id, contact_id, channel, conversation_key, sender, body, timestamp_ms
                     FROM messages
-                    WHERE (media_path IS NULL OR media_path = '')
+                    WHERE (media_path IS NULL OR media_path = '') AND {media_sql}
                     ORDER BY timestamp_ms DESC LIMIT ?
                     """,
                     (max(1, int(limit)),),
                 ).fetchall()
             out: list[dict[str, Any]] = []
             for r in rows:
-                b = str(r["body"] or "").strip()
-                bl = b.lower()
-                if any(tok in bl for tok in ("[image]", "photo", "sticker", "🖼", "📷", "💌", "[document]", "[file]", "📄", "📎")):
-                    ids = conn.execute(
-                        "SELECT channel, external_key, conversation_key, phone_or_handle FROM identities WHERE contact_id = ?",
-                        (int(r["contact_id"]),),
-                    ).fetchall()
-                    out.append({**dict(r), "identities": [dict(i) for i in ids]})
+                ids = conn.execute(
+                    "SELECT channel, external_key, conversation_key, phone_or_handle FROM identities WHERE contact_id = ?",
+                    (int(r["contact_id"]),),
+                ).fetchall()
+                out.append({**dict(r), "identities": [dict(i) for i in ids]})
             return out
 
     def get_snapshot(self, *, active_contact_id: int = 0, thread_limit: int = 120) -> dict[str, Any]:

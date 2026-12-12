@@ -921,7 +921,10 @@ class RelaySyncEngine:
                 if dt > best_dt:
                     continue
                 cj = str(it.get("chat_jid") or "").strip().lower()
-                if cj in keys or any(cj and (cj in k or k in cj) for k in keys if len(k) >= 4):
+                jid_match = cj in keys or any(cj and (cj in k or k in cj) for k in keys if len(k) >= 4)
+                # WhatsApp LID JIDs (`@lid`) may not match `@s.whatsapp.net` keys; allow exact-second match (dt <= 3s)
+                lid_ts_match = (not jid_match) and cj.endswith("@lid") and str(m.get("channel") or "").upper() == "WA" and dt <= 3
+                if jid_match or lid_ts_match:
                     matched = it
                     best_dt = dt
             if not matched:
