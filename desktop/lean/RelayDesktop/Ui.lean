@@ -1531,7 +1531,8 @@ def buildAppShellSpec (st : RelayState) (winW winH : Nat) : AppShellFrameSpec :=
   `ContextMenu` and `Cmd+K` `CommandPalette` overlays. -/
 def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
     (devW devH scale120 : Nat) (st : RelayState)
-    (texLookup : TexLookup := fun _ => none) (atlasGen : Nat := 0) :
+    (texLookup : TexLookup := fun _ => none) (atlasGen : Nat := 0)
+    (focus : FocusState := {}) :
     IO (α × Color × Scene × List (EntityId × Rect) × List EntityId) := do
   let theme := resolveTheme .operational (if st.isDark then .dark else .light) (frosted := true)
   let sc := max 1 scale120
@@ -1542,7 +1543,8 @@ def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
   let stageLogW : Nat := max 1 (logW - min logW sbLogW)
   let stageDevW : Nat := devW - min devW sbDevW
   let pal := theme.palette
-  let focus : FocusState := {}
+  let focus : FocusState :=
+    if st.kitPalette.isOpen || st.kitContextMenu.isSome then {} else focus
 
   let mut atlas := atlas0
   -- 1. Opaque main-stage canvas behind right conversation pane (left pane stays frosted transparent)

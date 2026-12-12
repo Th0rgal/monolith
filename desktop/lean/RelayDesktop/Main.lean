@@ -1017,6 +1017,7 @@ def runInteractive : IO Unit := do
   try
     let rcfg : Runtime.RuntimeConfig := { width := 1280, height := 800, title := "Relay" }
     let rt0 ← Runtime.openWindowRuntime rcfg "relay" initApp
+    let rt0 := { rt0 with focus := { owner := some Ui.widComposerInput } }
     let shaper := toTreeShaper fonts
     let pollFrame (rt : Runtime.RuntimeState WindowApp) : IO (WindowApp × Damage) := do
       let mut w := rt.app
@@ -1127,7 +1128,12 @@ def runInteractive : IO Unit := do
       let sc := max 1 rt.wayland.scale120
       let devW := rt.vulkan.width
       let devH := rt.vulkan.height
-      let fv ← Ui.composeRelayScene shaper rt.atlas devW devH sc rt.app.ui rt.app.atlas.lookup rt.app.atlas.generation
+      let effFocus : FocusState :=
+        if !rt.windowFocused then {}
+        else if rt.focus.owner.isSome then rt.focus
+        else if rt.app.ui.composerFocused then { owner := some Ui.widComposerInput }
+        else {}
+      let fv ← Ui.composeRelayScene shaper rt.atlas devW devH sc rt.app.ui rt.app.atlas.lookup rt.app.atlas.generation effFocus
       return (fv, [])
 
     let relayCursorShape (rt : Runtime.RuntimeState WindowApp) : Option UInt32 :=
