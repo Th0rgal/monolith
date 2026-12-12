@@ -748,7 +748,10 @@ class RelaySyncEngine:
             )
             if code != 200 or not isinstance(data, dict) or not data.get("ok"):
                 return {"ok": False, "error": err or f"Gateway {ch} send failed"}
-            rem_id = f"{ch.lower()}:out:{data.get('msg_id', '')}"
+            # Some bridges acknowledge a send without a message ID. Never
+            # reuse the same UNIQUE remote ID for every such acknowledgement.
+            gateway_id = str(data.get('msg_id') or '').strip()
+            rem_id = f"{ch.lower()}:out:{gateway_id}" if gateway_id else ""
             rec = self.store.record_local_outgoing(
                 contact_id=contact_id if contact_id > 0 else None,
                 channel=ch,

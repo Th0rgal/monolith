@@ -172,9 +172,9 @@ class RelayDaemonApp:
                     reply_to_text=str(req.get("reply_to_text") or ""),
                     reply_to_message_id=int(req.get("reply_to_message_id") or 0),
                 )
-                if res.get("ok") and res.get("contact_id"):
-                    self._active_contact_id = int(res["contact_id"])
-                snap = self.store.get_snapshot(active_contact_id=self._active_contact_id)
+                # A slow send must not switch the user's active conversation back.
+                cid = int(res.get("contact_id") or req.get("contact_id") or self._active_contact_id)
+                snap = self.store.get_snapshot(active_contact_id=cid)
                 return {**res, **snap, "bridges": self.engine.bridges}
 
             if op == "send_media":
@@ -393,6 +393,9 @@ def run_self_test() -> int:
         )
         assert r_sms["ok"] and r_sms["queued"] is True and r_sms["pending_sms_count"] == 1
 
+        assert r_sms['contacts'][0]['last_incoming_channel'] == 'TG'
+        assert r_sms['contacts'][0]['last_channel'] == 'SMS'
+
         # 2. Razr connects! Sync pulls mobile incoming + mobile-sent SMS (auto-merged into Claire Martin!)
         #    AND automatically transmits the queued Mac -> Razr SMS!
         mobile_online = True
@@ -404,6 +407,15 @@ def run_self_test() -> int:
         assert len(r2["messages"]) == 4  # TG in + SMS in + SMS sent-from-Razr + SMS sent-from-Mac!
         sms_bridge = next(b for b in r2["bridges"] if b["channel"] == "SMS")
         assert sms_bridge["connected"] is True
+
+        # A bridge may return success without an ID on consecutive sends.
+        app.engine._http = lambda *a, **kw: (200, {'ok': True}, '')
+        for body in ('first', 'second'):
+            sent = app.handle_rpc({'op': 'send', 'contact_id': cid, 'channel': 'TG', 'text': body})
+            assert sent['ok'] and any(m['id'] == sent['message_row_id'] and m['body'] == body for m in sent['messages'])
+        app.engine._http = lambda *a, **kw: (503, {}, 'offline')
+        failed = app.handle_rpc({'op': 'send', 'contact_id': cid, 'channel': 'TG', 'text': 'unsent'})
+        assert not failed['ok'] and all(m['body'] != 'unsent' for m in failed['messages'])
 
     print("relay-locald self-test ok (multi-channel merge + stealth read + mobile SMS sync & reconnect outbox)")
     return 0

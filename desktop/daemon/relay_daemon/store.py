@@ -1141,6 +1141,14 @@ class RelayDesktopStore:
             for r in last_msg_rows:
                 last_by_cid[int(r["contact_id"])] = r
 
+            # A reply follows the last *received* message, including when the
+            # last 120 visible rows are all outgoing or timestamps tie.
+            inbound = {int(r['id']): r['channel'] for r in conn.execute('''
+                SELECT c.id, (SELECT channel FROM messages m
+                    WHERE m.contact_id = c.id AND m.is_outgoing = 0
+                    ORDER BY timestamp_ms DESC, id DESC LIMIT 1) AS channel
+                FROM contacts c
+            ''')}
             contacts: list[dict[str, Any]] = []
             multi_sender_cids = {
                 int(r["contact_id"])
@@ -1202,6 +1210,7 @@ class RelayDesktopStore:
                         "queued_count": int(st["queued_count"] or 0) if st is not None else 0,
                         "last_timestamp_ms": last_ts,
                         "last_channel": last_ch,
+                        "last_incoming_channel": inbound.get(cid) or "",
                         "last_sender": last_sender_s,
                         "last_body": last_body,
                         "last_outgoing": last_out_b,

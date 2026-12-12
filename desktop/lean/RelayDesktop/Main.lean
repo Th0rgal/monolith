@@ -154,6 +154,9 @@ private def parseContactSummary (nowMs : Nat) (j : Json) : Option ContactSummary
       lastTimeLabel := formatTimestampLabel tsMs nowMs
       lastTimestampMs := tsMs
       lastChannel := lastCh
+      lastIncoming := match jStr j "last_incoming_channel" with
+        | "" => none
+        | code => some (Channel.fromCode code)
       lastSender := jStr j "last_sender" ""
       lastBody := jStr j "last_body" ""
       lastOutgoing := jBool j "last_outgoing" false
@@ -186,6 +189,21 @@ private def parseChatMessage (nowMs : Nat) (j : Json) : Option ChatMessage :=
       reactions := chips
     }
 
+/-- Consume each confirmed row once. A repeated body already in the thread is not an ack. -/
+private def reconcileSends (sends : List LocalSend) (msgs : List ChatMessage) : List LocalSend := Id.run do
+  let mut remaining := msgs
+  let mut kept := []
+  for item in sends do
+    let m := item.message
+    let matched := remaining.find? fun row =>
+      row.isOutgoing && row.contactId == m.contactId && row.channel == m.channel &&
+      (if item.rowId != 0 then row.id == item.rowId
+       else m.delivery == .unconfirmed && row.id > item.afterId && row.body == m.body)
+    match matched with
+    | some row => remaining := remaining.filter (·.id != row.id)
+    | none => kept := item :: kept
+  return kept.reverse
+
 /-- Apply a JSON response line from `relay-locald` onto `RelayState`, preserving UI focus,
     composer text, theme, and multi-selection where valid. -/
 def applySnapshotJson (st : RelayState) (raw : String) (nowMs : Nat := 0) : RelayState × Bool :=
@@ -194,7 +212,7 @@ def applySnapshotJson (st : RelayState) (raw : String) (nowMs : Nat := 0) : Rela
     match Json.parse raw with
     | .error _ => (st, false)
     | .ok j =>
-      if !(jBool j "ok" false) && (j.getObjVal? "contacts").isOk == false then
+      if !jBool j "ok" true || !(j.getObjVal? "contacts").isOk then
         let errTxt := jStr j "error" "daemon RPC failed"
         ({ st with syncing := false, statusBanner := errTxt }, false)
       else
@@ -209,11 +227,17 @@ def applySnapshotJson (st : RelayState) (raw : String) (nowMs : Nat := 0) : Rela
           (bridges.find? (·.channel == .sms)).map (·.connected) |>.getD st.mobileSmsConnected
         let pendingSms := jNat j "pending_sms_count" 0
         let activeChanged := activeCid != st.activeContactId
+        let keepManual := !activeChanged && st.manualChannel
+        let keepDraft := !activeChanged && (!st.composer.text.isEmpty || !st.composer.imePreeditText.isEmpty || st.replyDraft.isSome)
         let nextChan :=
           match contacts.find? (·.id == activeCid) with
           | some c =>
-            if !activeChanged && c.channels.contains st.composerChannel then st.composerChannel
-            else c.lastChannel
+            if (keepManual || keepDraft) && c.channels.contains st.composerChannel then st.composerChannel
+            else
+              -- Older daemons only expose incoming direction in the visible thread.
+              let incoming := msgs.reverse.find? (fun m => m.contactId == activeCid && !m.isOutgoing)
+              let ch := (incoming.map (·.channel)).getD c.replyChannel
+              if c.channels.contains ch then ch else c.replyChannel
           | none => st.composerChannel
         let nextSel :=
           if st.selection.selected.length > 1 then st.selection
@@ -227,6 +251,8 @@ def applySnapshotJson (st : RelayState) (raw : String) (nowMs : Nat := 0) : Rela
            mobileSmsConnected := smsConnected
            pendingSmsCount := pendingSms
            composerChannel := nextChan
+           manualChannel := keepManual
+           localSends := reconcileSends st.localSends msgs
            selection := nextSel
            syncing := false
            statusBanner := jStr j "last_error" "" }, true)
@@ -436,6 +462,7 @@ structure WindowApp where
   lastDivClickMs : Nat := 0
   lastSyncPollMs : Nat := 0
   pendingRpcs : List Json := []
+  sending : Option (Nat × Task (Except IO.Error String)) := none
   pendingOpenUrl : Option String := none
   pendingOpenMedia : Option String := none
   pendingSaveMedia : Option String := none
@@ -539,12 +566,47 @@ private def triggerComposerSend (w : WindowApp) : WindowApp :=
   let body := st.composer.text.trimAscii.toString
   if body.isEmpty || st.activeContactId == 0 || !st.composer.imePreeditText.isEmpty then w
   else
-    let repS := st.replyDraft.map (·.sender) |>.getD ""
-    let repT := st.replyDraft.map (·.snippet) |>.getD ""
-    let repId := st.replyDraft.map (·.messageId) |>.getD 0
-    let st' := reduce st (.submitComposer "Now")
-    enqueueRpc { w with ui := st' }
-      (mkRpcSendMessage st.activeContactId st.composerChannel body repS repT "" repId)
+    let m : ChatMessage := {
+      id := st.nextLocalMsgId, contactId := st.activeContactId, channel := st.composerChannel
+      body, sender := "Thomas", isOutgoing := true, delivery := .pending
+      replyToSender := st.replyDraft.map (·.sender) |>.getD ""
+      replyToText := st.replyDraft.map (·.snippet) |>.getD "" }
+    let lastId := st.messages.foldl (fun n msg => max n msg.id) 0
+    let item : LocalSend := { message := m, reply := st.replyDraft, afterId := lastId }
+    { w with ui := { st with
+      localSends := st.localSends ++ [item]
+      threadScrollPx := 0
+      composer := clearedComposer st.composer
+      nextLocalMsgId := m.id + 1
+      replyDraft := none
+      manualChannel := false } }
+
+private def finishSend (st : RelayState) (id : Nat) (raw : String) : RelayState :=
+  let response := (Json.parse raw).toOption
+  let rowId := response.map (fun j => if jBool j "ok" false then jNat j "message_row_id" else 0) |>.getD 0
+  let failed := response.any (fun j => !jBool j "ok" true)
+  let sends := st.localSends.map fun item =>
+    if item.message.id != id then item else
+    { item with rowId, message := { item.message with delivery := if failed then .failed else .unconfirmed } }
+  let next := { st with localSends := sends }
+  -- A delayed response must not reopen an old conversation or replace its draft.
+  if response.any (fun j => jNat j "active_contact_id" == st.activeContactId) then
+    (applySnapshotJson next raw).1
+  else next
+
+private def restoreSend (st : RelayState) : RelayState :=
+  if !st.composer.text.isEmpty || !st.composer.imePreeditText.isEmpty || st.replyDraft.isSome then st
+  else match st.localSends.find? (fun item => item.message.contactId == st.activeContactId &&
+      (item.message.delivery == .failed || item.message.delivery == .unconfirmed)) with
+    | none => st
+    | some item =>
+      { st with
+        composer := st.composer.insertText item.message.body
+        composerFocused := true
+        replyDraft := item.reply
+        composerChannel := item.message.channel
+        manualChannel := true
+        localSends := st.localSends.filter (·.message.id != item.message.id) }
 
 private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
   let st := w.ui
@@ -620,6 +682,8 @@ private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
     { w with ui := reduce st (.setComposerChannel .sms) }
   else if hid == Ui.widComposerInput then
     { w with ui := { st with composerFocused := true } }
+  else if hid == Ui.widRestoreSend then
+    { w with ui := restoreSend st }
   else if hid == Ui.widSendBtn then
     triggerComposerSend w
   else if hid == Ui.widCancelReply then
@@ -945,6 +1009,22 @@ def runSelfTest : IO Unit := do
          parsed.messages.length == 1 && parsed.pendingSmsCount == 1 && !parsed.mobileSmsConnected do
     throw <| IO.userError "relay-shell self-test: JSON snapshot parser mismatch"
 
+  let incoming := sampleSnap.replace "\"last_channel\":\"SMS\"" "\"last_channel\":\"SMS\",\"last_incoming_channel\":\"TG\""
+  let routed := (applySnapshotJson parsed incoming).1
+  unless routed.composerChannel == .telegram &&
+      (applySnapshotJson (reduce routed (.setComposerChannel .sms)) incoming).1.composerChannel == .sms do
+    throw <| IO.userError "last inbound channel or manual override lost"
+  let pending := (triggerComposerSend { ui := reduce routed (.setComposerText "test") }).ui
+  let rejected := finishSend pending routed.nextLocalMsgId "{\"ok\":false,\"contacts\":[],\"active_contact_id\":7}"
+  let polled := (applySnapshotJson rejected incoming).1
+  unless polled.localSends.length == 1 && (restoreSend polled).composer.text == "test" &&
+      (finishSend pending routed.nextLocalMsgId "").localSends.head?.map (·.message.delivery) == some .unconfirmed do
+    throw <| IO.userError "failed or unconfirmed send lost on refresh"
+  let ack := (incoming.replace "\"ok\":true" "\"ok\":true,\"message_row_id\":43").replace "\"id\":42" "\"id\":43"
+  let ack := ack.replace "\"channel\":\"SMS\"" "\"channel\":\"TG\""
+  unless (finishSend pending routed.nextLocalMsgId ack).localSends.isEmpty do
+    throw <| IO.userError "acknowledged message duplicated"
+
   -- 4. Full HarfBuzz triad shaping + scene assembly across Dark & Light modes
   let fonts ← KitFontBank.openDefault
   try
@@ -1106,6 +1186,18 @@ def runInteractive : IO Unit := do
               w := { w with ui := { w.ui with composer := clearedComposer w.ui.composer } }
               dirty := true
           catch _ => pure ()
+      -- Serialize sends off the render thread. A timeout is not permission to resend.
+      if let some (mid, task) := w.sending then
+        if ← IO.hasFinished task then
+          w := { w with sending := none, ui := finishSend w.ui mid (task.get.toOption.getD "") }
+          dirty := true
+      if w.sending.isNone then
+        if let some item := w.ui.localSends.find? (·.message.delivery == .pending) then
+          let m := item.message
+          let req := mkRpcSendMessage m.contactId m.channel m.body m.replyToSender m.replyToText ""
+            (item.reply.map (·.messageId) |>.getD 0)
+          let task ← IO.asTask (prio := .dedicated) (callLocald sockPath req 25000)
+          w := { w with sending := some (m.id, task) }
       if !w.pendingRpcs.isEmpty then
         let queue := w.pendingRpcs
         w := { w with pendingRpcs := [] }
@@ -1120,8 +1212,8 @@ def runInteractive : IO Unit := do
         let resp ← callLocald sockPath (mkRpcSnapshot w.ui.activeContactId) 2500
         let (ui', ok) := applySnapshotJson w.ui resp 0
         w := { w with lastSyncPollMs := nowMs }
-        if ok && (ui'.contacts.length != w.ui.contacts.length ||
-                  ui'.messages.length != w.ui.messages.length ||
+        if ok && (ui'.contacts != w.ui.contacts || ui'.messages != w.ui.messages ||
+                  ui'.localSends != w.ui.localSends || ui'.composerChannel != w.ui.composerChannel ||
                   ui'.mobileSmsConnected != w.ui.mobileSmsConnected ||
                   ui'.pendingSmsCount != w.ui.pendingSmsCount ||
                   ui'.contacts.any (fun c => !c.avatarPath.isEmpty && (w.atlas.lookup c.avatarPath).isNone) ||
@@ -1168,6 +1260,8 @@ def runInteractive : IO Unit := do
     let rtFinal ← Runtime.runWindow rt0 stepWindowEvent viewFrame
       (pollFrame := pollFrame) (images := fun w => w.atlas.toImageStore)
       (cursorShape := relayCursorShape)
+      (animationVisible := fun rt => up || rt.app.sending.isSome)
+      (animationPeriodMs := fun rt => if rt.app.sending.isSome then 80 else 1000)
     Runtime.shutdownRuntime rtFinal
   finally
     fonts.close

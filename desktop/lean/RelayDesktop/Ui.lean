@@ -85,6 +85,7 @@ def widCycleChannel : Nat := 301
 /-- The composer must be text-input entity `1` (`LeanUI.isTextInputEntity`) so the runtime
 routes committed text, IME and Return to it; `2` is its send button. -/
 def widComposerInput : Nat := 1
+def widRestoreSend : Nat := 9901
 def widSendBtn : Nat := 2
 def widCancelReply : Nat := 304
 def widAttachFile : Nat := 305
@@ -1156,7 +1157,7 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
 
   -- Signal-style floating hover action pill (React + Reply) hugging the bubble
   let actions : WidgetNode :=
-    if rowHovered then
+    if rowHovered && m.delivery != .pending && m.delivery != .unconfirmed && m.delivery != .failed then
       WidgetNode.rrect
         (BoxStyle.row (pxToSub 2) |>.withPadding (symPad (pxToSub 3) (pxToSub 2))
           |>.withAlign .center |>.withJustify .center
@@ -1174,6 +1175,8 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
   let statusTag : Option (String × Color) :=
     if m.isOutgoing then
       match m.delivery with
+      | .pending => some ("Sending…", pal.textMuted)
+      | .unconfirmed => some ("Not confirmed · check before retrying", pal.warning)
       | .sent => none
       | .sentMobile => some ("via Razr", pal.textMuted)
       | .queued => some ("Queued · sends when Razr connects", pal.warning)
@@ -1464,7 +1467,8 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
 
     let contactName := activeC.map (·.displayName) |>.getD ""
     let contactAvatarPath := activeC.map (·.avatarPath) |>.getD ""
-    let threadMsgs := (st.messages.filter fun m => m.contactId == st.activeContactId).toArray
+    let localMsgs := st.localSends.map (·.message)
+    let threadMsgs := ((st.messages ++ localMsgs).filter fun m => m.contactId == st.activeContactId).toArray
     let builtAll : List (WidgetNode × Nat) := (List.range threadMsgs.size).map fun i =>
       buildMessageBubble st theme texLookup atlasGen chatW contactName contactAvatarPath
         (if i == 0 then none else threadMsgs[i - 1]?) threadMsgs[i + 1]? threadMsgs[i]!
@@ -1536,7 +1540,12 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
             (.vectorIcon WidgetNode.downChevronPaths pal.textMuted) [] ]
         (some widCycleChannel)
     let hint : List WidgetNode :=
-      if smsOffline then
+      if st.localSends.any (fun x => x.message.contactId == st.activeContactId &&
+          (x.message.delivery == .failed || x.message.delivery == .unconfirmed)) then
+        if st.composer.text.isEmpty && st.replyDraft.isNone && st.composer.imePreeditText.isEmpty then
+          [pillButton widRestoreSend 128 23 pal.elevatedSurface pal.borderSubtle pal.warning "Restore draft" true theme]
+        else [measuredLabel (pxToSub 18) [unshapedRun (metaSt pal.warning) "Clear draft to restore"]]
+      else if smsOffline then
         [ WidgetNode.box (BoxStyle.row (pxToSub 5) |>.withAlign .center)
             [ icon "phone" pal.warning 11
             , measuredLabel (pxToSub 18) [unshapedRun (metaSt pal.warning 400) "Razr offline · queues until it connects"] ] ]

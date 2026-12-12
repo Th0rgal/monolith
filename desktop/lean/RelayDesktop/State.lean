@@ -97,6 +97,8 @@ inductive ChannelFilter where
 inductive DeliveryState where
   | sent
   | sentMobile
+  | pending
+  | unconfirmed
   | queued
   | failed
   deriving DecidableEq, Repr, Inhabited
@@ -111,6 +113,8 @@ def fromString (s : String) : DeliveryState :=
   else .sent
 
 def badgeLabel : DeliveryState → String
+  | .pending => "Sending…"
+  | .unconfirmed => "Not confirmed"
   | .sent => "Sent"
   | .sentMobile => "Sent on Razr"
   | .queued => "Queued · Razr"
@@ -168,6 +172,7 @@ structure ContactSummary where
   lastTimeLabel : String := ""
   lastTimestampMs : Nat := 0
   lastChannel : Channel := .whatsapp
+  lastIncoming : Option Channel := none
   lastSender : String := ""
   lastBody : String := ""
   lastOutgoing : Bool := false
@@ -190,6 +195,19 @@ structure ReplyDraft where
   snippet : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- Local sends live outside the daemon snapshot until a matching row arrives. -/
+structure LocalSend where
+  message : ChatMessage
+  reply : Option ReplyDraft
+  afterId : Nat
+  rowId : Nat := 0
+  deriving DecidableEq, Repr, Inhabited
+
+def ContactSummary.replyChannel (c : ContactSummary) : Channel :=
+  match c.lastIncoming with
+  | some ch => if c.channels.contains ch then ch else c.lastChannel
+  | none => c.lastChannel
+
 /-- Complete pure state of Relay Desktop. -/
 structure RelayState where
   isDark : Bool := true
@@ -209,6 +227,8 @@ structure RelayState where
   mobileSmsConnected : Bool := false
   pendingSmsCount : Nat := 0
   composerChannel : Channel := .telegram
+  manualChannel : Bool := false
+  localSends : List LocalSend := []
   composer : LeanUI.Widgets.ComposerBuffer := relayComposer
   composerFocused : Bool := true
   newRecipientOpen : Bool := false
@@ -314,9 +334,7 @@ def selectContactCore (st : RelayState) (cid : Nat) : RelayState :=
     if m.contactId == cid then { m with isReadLocally := true } else m
   let nextCh :=
     match contacts'.find? (·.id == cid) with
-    | some c =>
-      if c.channels.contains st.composerChannel then st.composerChannel
-      else c.lastChannel
+    | some c => c.replyChannel
     | none => st.composerChannel
   { st with
     activeContactId := cid
@@ -324,6 +342,7 @@ def selectContactCore (st : RelayState) (cid : Nat) : RelayState :=
     contacts := contacts'
     messages := msgs'
     composerChannel := nextCh
+    manualChannel := false
     selection := st.selection.plainClick (toString cid)
     replyDraft := none
     threadScrollPx := 0 }
@@ -380,7 +399,7 @@ def reduce (st : RelayState) (act : RelayAction) : RelayState :=
         if c.id == cid then { c with isArchived := !c.isArchived } else c }
 
   | .setComposerChannel ch =>
-    { st with composerChannel := ch }
+    { st with composerChannel := ch, manualChannel := true }
 
   | .cycleComposerChannel =>
     let nextCh :=
@@ -395,7 +414,7 @@ def reduce (st : RelayState) (act : RelayAction) : RelayState :=
               if x == st.composerChannel then rest.head? else findAfter rest
           (findAfter chs).orElse (fun _ => chs.head?) |>.getD st.composerChannel.next
       | none => st.composerChannel.next
-    { st with composerChannel := nextCh }
+    { st with composerChannel := nextCh, manualChannel := true }
 
   | .setComposerText txt =>
     { st with composer := { st.composer.pushUndoSnapshot with
@@ -414,7 +433,12 @@ def reduce (st : RelayState) (act : RelayAction) : RelayState :=
     { st with composer := buf }
 
   | .startReply mid sender snippet =>
-    { st with replyDraft := some { messageId := mid, sender, snippet }, composerFocused := true }
+    let channel := (st.messages.find? (·.id == mid)).map (·.channel) |>.getD st.composerChannel
+    { st with
+      replyDraft := some { messageId := mid, sender, snippet }
+      composerFocused := true
+      composerChannel := channel
+      manualChannel := false }
 
   | .cancelReply =>
     { st with replyDraft := none }
