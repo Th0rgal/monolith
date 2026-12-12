@@ -1192,14 +1192,16 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
           , withAlpha pal.accent (if theme.isDark then 0x4A else 0x38)
           , 1 )
       let isPurePhoto := hideCaption && !hasQuote
+      let outRadii : CornerRadii :=
+        { topLeft := pxToSub 18, topRight := pxToSub 18, bottomRight := pxToSub 5, bottomLeft := pxToSub 18 }
       let card :=
         if isPurePhoto then
           WidgetNode.box (BoxStyle.col 0) mediaNode
         else
           WidgetNode.rrect
-            (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 12) (pxToSub 8)))
+            (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 14) (pxToSub 9)))
             cardBg
-            (CornerRadii.uniform (pxToSub 12))
+            outRadii
             (BorderStyle.uniform (pxToSub bw) bd)
             (quoteNode ++ mediaNode ++ textColList)
       let showMeta := runEnd || statusTag.isSome || m.edited
@@ -1212,7 +1214,7 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
           [ WidgetNode.box (BoxStyle.row 0 |>.withPadding (Edges.trbl (pxToSub 3) (pxToSub 4) 0 0))
               [measuredLabel (pxToSub 16) [unshapedRun (metaSt metaCol) metaTxt]] ]
         else []
-      let h := (if isPurePhoto then 0 else 16) + quoteH + mediaH + lines.length * lineH + reactH + (if showMeta then 19 else 0)
+      let h := (if isPurePhoto then 0 else 18) + quoteH + mediaH + lines.length * lineH + reactH + (if showMeta then 19 else 0)
       (WidgetNode.box (BoxStyle.row (pxToSub 6) |>.withAlign .start |>.withJustify .end_
           |>.withFixedSize (pxToSub colW) (pxToSub h))
         [ actions
@@ -1259,18 +1261,20 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
       let isPurePhoto := hideCaption && !hasQuote && !runStart
       let avColW : Nat := 30
       let inMaxW : Nat := colW - avColW - 14 - actW
+      let inRadii : CornerRadii :=
+        { topLeft := pxToSub 18, topRight := pxToSub 18, bottomRight := pxToSub 18, bottomLeft := pxToSub 5 }
       let inCard :=
         if isPurePhoto then
           WidgetNode.box (BoxStyle.col 0) mediaNode
         else
           WidgetNode.rrect
-            ({ (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 12) (pxToSub 8))) with
+            ({ (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 14) (pxToSub 9))) with
                  maxWidth := pxToSub inMaxW })
             inCardBg
-            (CornerRadii.uniform (pxToSub 12))
+            inRadii
             (BorderStyle.uniform (pxToSub 1) inCardBd)
             (headNode ++ quoteNode ++ mediaNode ++ textColList)
-      let bubbleH := (if isPurePhoto then 0 else 16) + (if runStart then 20 else 0) + quoteH + mediaH + lines.length * lineH
+      let bubbleH := (if isPurePhoto then 0 else 18) + (if runStart then 20 else 0) + quoteH + mediaH + lines.length * lineH
       let senderAvatarPath : String :=
         if !isGroupSender then contactAvatarPath
         else (st.contacts.find? (fun c => !c.isGroup && c.displayName == m.sender)).map (·.avatarPath) |>.getD ""

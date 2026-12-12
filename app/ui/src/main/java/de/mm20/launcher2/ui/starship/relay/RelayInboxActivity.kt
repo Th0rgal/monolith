@@ -2078,7 +2078,11 @@ private fun RelayThreadView(
                         else -> null
                     }
                     val bubbleBorderWidth = if (isHighlighted) 1.25.dp else 0.75.dp
-                    val bubbleShape = RoundedCornerShape(if (m.isOutgoing) 10.dp else 6.dp)
+                    val bubbleShape = if (m.isOutgoing) {
+                        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 5.dp, bottomStart = 18.dp)
+                    } else {
+                        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 5.dp)
+                    }
                     val railColor = palette.blue
 
                     val showSenderName = isGroupThread &&
