@@ -327,6 +327,41 @@ object RelayMobilePeerServer {
                     )
                 }
 
+                method == "GET" && path == "/relay/peer/favorites" -> {
+                    val arr = JSONArray()
+                    for (d in RelayStore.listPinnedFavoriteDescriptors()) {
+                        arr.put(
+                            JSONObject()
+                                .put("fav_key", d.favKey)
+                                .put("channel", d.channel)
+                                .put("display_name", d.displayName)
+                                .put("phone_digits", d.phoneDigits)
+                                .put("pinned", true),
+                        )
+                    }
+                    writeJsonResponse(
+                        sock,
+                        200,
+                        JSONObject().put("ok", true).put("favorites", arr),
+                    )
+                }
+
+                method == "POST" && path == "/relay/peer/favorites" -> {
+                    val reqJson = runCatching { JSONObject(bodyText) }.getOrNull()
+                    if (reqJson == null) {
+                        writeJsonResponse(sock, 400, JSONObject().put("ok", false).put("error", "Invalid JSON"))
+                        return
+                    }
+                    val updated = RelayStore.applyRemoteFavorite(
+                        context = ctx,
+                        favKey = reqJson.optNonNullString("fav_key"),
+                        displayName = reqJson.optNonNullString("display_name"),
+                        phoneDigits = reqJson.optNonNullString("phone_digits"),
+                        pinned = reqJson.optBoolean("pinned", false),
+                    )
+                    writeJsonResponse(sock, 200, JSONObject().put("ok", true).put("updated", updated))
+                }
+
                 method == "POST" && path == "/relay/peer/sms/send" -> {
                     val reqJson = runCatching { JSONObject(bodyText) }.getOrNull()
                     if (reqJson == null) {

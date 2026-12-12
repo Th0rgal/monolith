@@ -1081,7 +1081,7 @@ class RelayDesktopStore:
             for r in rows:
                 b = str(r["body"] or "").strip()
                 bl = b.lower()
-                if any(tok in bl for tok in ("[image]", "photo", "sticker", "🖼", "📷", "💌")):
+                if any(tok in bl for tok in ("[image]", "photo", "sticker", "🖼", "📷", "💌", "[document]", "[file]", "📄", "📎")):
                     ids = conn.execute(
                         "SELECT channel, external_key, conversation_key, phone_or_handle FROM identities WHERE contact_id = ?",
                         (int(r["contact_id"]),),

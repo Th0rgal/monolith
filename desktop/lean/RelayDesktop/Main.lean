@@ -453,7 +453,7 @@ private def syncImageCache (w : WindowApp) : IO (WindowApp × Bool) := do
     if !c.avatarPath.isEmpty && (w.atlas.lookup c.avatarPath).isNone then
       paths := c.avatarPath :: paths
   for m in w.ui.messages do
-    if !m.mediaPath.isEmpty && (w.atlas.lookup m.mediaPath).isNone then
+    if m.mediaPath.endsWith ".rgba" && (w.atlas.lookup m.mediaPath).isNone then
       paths := m.mediaPath :: paths
   if paths.isEmpty then return (w, false)
   let mut atlas := w.atlas
@@ -1030,45 +1030,62 @@ def runInteractive : IO Unit := do
       if let some mpath := w.pendingOpenMedia then
         w := { w with pendingOpenMedia := none }
         try
-          let stem := if mpath.endsWith ".rgba" then (mpath.dropEnd 5).toString else mpath
           let mut target : Option System.FilePath := none
-          for ext in [".orig.jpg", ".orig.png", ".orig.webp"] do
-            let cand := System.FilePath.mk (stem ++ ext)
-            if ← cand.pathExists then
-              target := some cand
-              break
-          if target.isNone then
-            if let some img ← loadRgbaFile mpath then
-              let tmpPng := System.FilePath.mk "/tmp/relay_image_view.png"
-              let vkCtx : Vulkan.VulkanContext := { width := img.width, height := img.height, framebuffer := img.rgba }
-              Vulkan.writeFramebufferPNG vkCtx tmpPng
-              target := some tmpPng
+          if !mpath.endsWith ".rgba" then
+            let direct := System.FilePath.mk mpath
+            if ← direct.pathExists then
+              target := some direct
+          else
+            let stem := (mpath.dropEnd 5).toString
+            for ext in [".orig.jpg", ".orig.png", ".orig.webp"] do
+              let cand := System.FilePath.mk (stem ++ ext)
+              if ← cand.pathExists then
+                target := some cand
+                break
+            if target.isNone then
+              if let some img ← loadRgbaFile mpath then
+                let tmpPng := System.FilePath.mk "/tmp/relay_image_view.png"
+                let vkCtx : Vulkan.VulkanContext := { width := img.width, height := img.height, framebuffer := img.rgba }
+                Vulkan.writeFramebufferPNG vkCtx tmpPng
+                target := some tmpPng
           if let some p := target then
             let _ ← IO.Process.spawn { cmd := "xdg-open", args := #[p.toString], stdin := .null, stdout := .null, stderr := .null }
         catch _ => pure ()
       if let some mpath := w.pendingSaveMedia then
         w := { w with pendingSaveMedia := none }
         try
-          let stem := if mpath.endsWith ".rgba" then (mpath.dropEnd 5).toString else mpath
           let mut srcPath : Option System.FilePath := none
-          let mut defExt := "png"
-          for (ext, short) in [(".orig.jpg", "jpg"), (".orig.png", "png"), (".orig.webp", "webp")] do
-            let cand := System.FilePath.mk (stem ++ ext)
-            if ← cand.pathExists then
-              srcPath := some cand
-              defExt := short
-              break
-          if srcPath.isNone then
-            if let some img ← loadRgbaFile mpath then
-              let tmpPng := System.FilePath.mk "/tmp/relay_image_save.png"
-              let vkCtx : Vulkan.VulkanContext := { width := img.width, height := img.height, framebuffer := img.rgba }
-              Vulkan.writeFramebufferPNG vkCtx tmpPng
-              srcPath := some tmpPng
-              defExt := "png"
+          let mut defName := "relay_photo.png"
+          if !mpath.endsWith ".rgba" then
+            let direct := System.FilePath.mk mpath
+            if ← direct.pathExists then
+              srcPath := some direct
+              let base := (mpath.splitOn "/").getLast?.getD "document"
+              -- Strip `doc_<id>_` prefix if present so the user sees the clean filename
+              let parts := base.splitOn "_"
+              defName :=
+                if parts.length >= 3 && parts[0]! == "doc" then
+                  String.intercalate "_" (parts.drop 2)
+                else base
+          else
+            let stem := (mpath.dropEnd 5).toString
+            for (ext, short) in [(".orig.jpg", "jpg"), (".orig.png", "png"), (".orig.webp", "webp")] do
+              let cand := System.FilePath.mk (stem ++ ext)
+              if ← cand.pathExists then
+                srcPath := some cand
+                defName := s!"relay_photo.{short}"
+                break
+            if srcPath.isNone then
+              if let some img ← loadRgbaFile mpath then
+                let tmpPng := System.FilePath.mk "/tmp/relay_image_save.png"
+                let vkCtx : Vulkan.VulkanContext := { width := img.width, height := img.height, framebuffer := img.rgba }
+                Vulkan.writeFramebufferPNG vkCtx tmpPng
+                srcPath := some tmpPng
+                defName := "relay_photo.png"
           if let some sp := srcPath then
             let pick ← IO.Process.output {
               cmd := "zenity"
-              args := #["--file-selection", "--save", "--confirm-overwrite", "--title=Save Relay Image", s!"--filename=relay_photo.{defExt}"]
+              args := #["--file-selection", "--save", "--confirm-overwrite", "--title=Save Relay File", s!"--filename={defName}"]
             }
             let dest := pick.stdout.trimAscii.toString
             if pick.exitCode == 0 && !dest.isEmpty then

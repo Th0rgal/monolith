@@ -110,15 +110,45 @@ private def isPhotoPlaceholderBody (s : String) : Bool :=
   t.isEmpty || t == "Photo" || t == "[Photo]" || t == "🖼 Photo" || t == "📷 Photo" ||
   t == "🖼" || t == "📷" || t == "Image" || t == "[Image]"
 
-/-- Context menu shown when right-clicking an inline image (open full size or Save As). -/
+/-- Context menu shown when right-clicking an inline image or document attachment. -/
 def buildMediaContextMenu (mediaPath : String) (x y : Int) : ContextMenuState :=
+  let isImg := mediaPath.endsWith ".rgba"
   { x := x
     y := y
     subOpen := none
     items := #[
-      MenuItem.action s!"media:open:{mediaPath}" "Open Full Size" "search",
-      MenuItem.action s!"media:save:{mediaPath}" "Save Image As…" "cloud-upload"
+      MenuItem.action s!"media:open:{mediaPath}" (if isImg then "Open Full Size" else "Open File") "search",
+      MenuItem.action s!"media:save:{mediaPath}" (if isImg then "Save Image As…" else "Save File As…") "cloud-upload"
     ] }
+
+/-- Extract `(cleanFileName, upperExt)` when a message is a document/file attachment. -/
+private def extractDocumentInfo (body mediaPath : String) : Option (String × String) :=
+  let t := body.trimAscii.toString
+  let isDocBody :=
+    t.startsWith "[Document]" || t.startsWith "[File]" ||
+    t.startsWith "📄" || t.startsWith "📎"
+  let isDocPath := !mediaPath.isEmpty && !mediaPath.endsWith ".rgba"
+  if !isDocBody && !isDocPath then none
+  else
+    let stripped :=
+      if t.startsWith "[Document]" then (t.drop 10).trimAscii.toString
+      else if t.startsWith "[File]" then (t.drop 6).trimAscii.toString
+      else if t.startsWith "📄" then (t.drop 1).trimAscii.toString
+      else if t.startsWith "📎" then (t.drop 1).trimAscii.toString
+      else t
+    let fileName :=
+      if !stripped.isEmpty then stripped
+      else
+        match (mediaPath.splitOn "/").getLast? with
+        | some base => base
+        | none => "Document"
+    let extParts := fileName.splitOn "."
+    let ext :=
+      if extParts.length >= 2 then
+        let rawExt := (extParts.getLast?.getD "FILE").trimAscii.toString.toUpper
+        if rawExt.length > 0 && rawExt.length <= 5 then rawExt else "FILE"
+      else "FILE"
+    some (fileName, ext)
 private def sanitizePreview (s : String) : String :=
   ((s.replace "\r\n" " ").replace "\n" " ").replace "\r" " " |>.replace "\t" " "
 
@@ -996,7 +1026,8 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
   let actW : Nat := 52
   let maxTextW : Nat := if m.isOutgoing then (colW - actW) * 78 / 100 else colW - actW - 14
   let mediaInfo? := texLookup m.mediaPath
-  let hideCaption := mediaInfo?.isSome && isPhotoPlaceholderBody m.body
+  let docInfo? := if mediaInfo?.isSome then none else extractDocumentInfo m.body m.mediaPath
+  let hideCaption := (mediaInfo?.isSome && isPhotoPlaceholderBody m.body) || docInfo?.isSome
   let mediaNode : List WidgetNode :=
     match mediaInfo? with
     | some srcRect =>
@@ -1017,11 +1048,53 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
           (some (widMsgMediaBase + m.id))
       [ WidgetNode.box (BoxStyle.row 0 |>.withPadding (Edges.trbl 0 0 (pxToSub (if hideCaption then 0 else 6)) 0))
           [imgWidget] ]
-    | none => []
+    | none =>
+      match docInfo? with
+      | some (fileName, ext) =>
+        let ready := !m.mediaPath.isEmpty
+        let extW : Nat := max 38 (ext.length * 8 + 14)
+        let cardW : Nat := min 360 (max 210 (maxTextW - 12))
+        let nameMaxChars : Nat := max 16 ((cardW - extW - 36) / 7)
+        let extSt : TextStyle :=
+          { Theme.telemetryNumberText theme with
+            sizeSub := pxToSub 10, lineHeightSub := pxToSub 14, weight := 600
+            color := if ready then pal.accent else pal.textMuted }
+        let fnSt : TextStyle :=
+          { Theme.bodyText theme with
+            sizeSub := pxToSub 13, lineHeightSub := pxToSub 17, weight := 500, color := pal.textStrong }
+        let subSt : TextStyle :=
+          { Theme.mutedText theme with
+            sizeSub := pxToSub 11, lineHeightSub := pxToSub 15, weight := 400
+            color := if ready then pal.textMuted else pal.textFaint }
+        let subTxt := if ready then "Click to open · Right-click to save" else "Document · syncing…"
+        let docHovered := st.hoveredHitId == some (widMsgMediaBase + m.id)
+        let docBg : Color :=
+          if docHovered then (if theme.isDark then 0xFFFFFF12 else 0x0000000D)
+          else (if theme.isDark then 0x00000028 else 0x00000008)
+        [ WidgetNode.rrect
+            (BoxStyle.row (pxToSub 10)
+              |>.withPadding (symPad (pxToSub 10) (pxToSub 8))
+              |>.withAlign .center
+              |>.withFixedSize (pxToSub cardW) (pxToSub 48))
+            docBg
+            (CornerRadii.uniform (pxToSub 10))
+            (BorderStyle.uniform (pxToSub 1) (if docHovered then pal.border else pal.borderSubtle))
+            [ WidgetNode.rrect
+                (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center
+                  |>.withFixedSize (pxToSub extW) (pxToSub 28))
+                (if ready then withAlpha pal.accent (if theme.isDark then 0x22 else 0x14) else pal.elevatedSurface)
+                (CornerRadii.uniform (pxToSub 7))
+                (BorderStyle.uniform (pxToSub 1) (if ready then withAlpha pal.accent 0x48 else pal.borderSubtle))
+                [measuredLabel (pxToSub 14) [unshapedRun extSt ext]]
+            , WidgetNode.box (BoxStyle.col (pxToSub 2))
+                [ measuredLabel (pxToSub 17) [unshapedRun fnSt (truncateChars fileName nameMaxChars)]
+                , measuredLabel (pxToSub 15) [unshapedRun subSt subTxt] ] ]
+            (if ready then some (widMsgMediaBase + m.id) else none) ]
+      | none => []
   let mediaH : Nat :=
     match mediaInfo? with
     | some srcRect => min 210 (max 64 (if m.mediaH > 0 then m.mediaH else srcRect.h.toNat)) + (if hideCaption then 0 else 6)
-    | none => 0
+    | none => if docInfo?.isSome then 48 else 0
   let lines := if hideCaption then [] else wrapTextLines m.body ((maxTextW - 24) / 7) 60
   let lineH : Nat := 20
   let bodySt : TextStyle :=

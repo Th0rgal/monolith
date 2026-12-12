@@ -3255,7 +3255,7 @@ private fun RelayMessageBubbleContent(
         message.kind == RelayAttachments.Kind.DOCUMENT && message.state != RelayAttachments.State.PURGED -> {
             DocumentChipBubble(
                 body = message.body,
-                fileSizeBytes = mediaFile?.length(),
+                mediaFile = mediaFile,
                 palette = palette,
             )
         }
@@ -3385,26 +3385,61 @@ private fun RelayAudioPlayerBubble(
 @Composable
 private fun DocumentChipBubble(
     body: String,
-    fileSizeBytes: Long?,
+    mediaFile: File?,
     palette: RelayPalette,
 ) {
+    val context = LocalContext.current
     val label = cleanMediaCaption(body).ifBlank { "Document" }
-    val ext = label.substringAfterLast('.', "").uppercase().take(4).ifBlank { "FILE" }
+    val ext = label.substringAfterLast('.', "").uppercase().take(5).ifBlank { "FILE" }
+    val ready = mediaFile != null && mediaFile.isFile && mediaFile.length() > 0L
+    val sizeStr = if (ready) formatBytes(mediaFile!!.length()) else null
     Row(
         modifier = Modifier
-            .widthIn(min = 176.dp, max = 236.dp)
+            .widthIn(min = 196.dp, max = 264.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (palette.isDark) Color.Black.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.045f))
             .border(0.5.dp, palette.border, RoundedCornerShape(10.dp))
-            .padding(horizontal = 9.dp, vertical = 7.dp),
+            .clickable {
+                if (ready && mediaFile != null) {
+                    runCatching {
+                        val extLower = label.substringAfterLast('.', "").lowercase()
+                        val mime = android.webkit.MimeTypeMap.getSingleton()
+                            .getMimeTypeFromExtension(extLower)
+                            ?: "application/octet-stream"
+                        val authority = "${context.packageName}.fileprovider"
+                        val uri = runCatching {
+                            androidx.core.content.FileProvider.getUriForFile(context, authority, mediaFile)
+                        }.getOrElse {
+                            val shareDir = File(context.cacheDir, "relay_share").apply { mkdirs() }
+                            val safeName = label.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { mediaFile.name }
+                            val copy = File(shareDir, safeName)
+                            if (!copy.isFile || copy.length() != mediaFile.length()) {
+                                mediaFile.copyTo(copy, overwrite = true)
+                            }
+                            androidx.core.content.FileProvider.getUriForFile(context, authority, copy)
+                        }
+                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, mime)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(Intent.createChooser(viewIntent, label))
+                    }.onFailure {
+                        Toast.makeText(context, "No app available to open .$ext", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    RelayMediaClient.syncPendingAsync(context)
+                    Toast.makeText(context, "Downloading document…", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
-                .background(palette.surfaceHover)
-                .border(0.5.dp, palette.border, RoundedCornerShape(6.dp))
+                .background(if (ready) palette.blue.copy(alpha = 0.16f) else palette.surfaceHover)
+                .border(0.5.dp, if (ready) palette.blue.copy(alpha = 0.35f) else palette.border, RoundedCornerShape(6.dp))
                 .padding(horizontal = 6.dp, vertical = 4.dp),
         ) {
             Text(
@@ -3412,7 +3447,7 @@ private fun DocumentChipBubble(
                 fontFamily = OrbMonoFontFamily,
                 fontSize = 9.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = palette.fgMuted,
+                color = if (ready) palette.blue else palette.fgMuted,
             )
         }
         Column(modifier = Modifier.weight(1f)) {
@@ -3425,14 +3460,12 @@ private fun DocumentChipBubble(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (fileSizeBytes != null && fileSizeBytes > 0L) {
-                Text(
-                    text = formatBytes(fileSizeBytes),
-                    fontFamily = OrbMonoFontFamily,
-                    fontSize = 9.5.sp,
-                    color = palette.fgSubtle,
-                )
-            }
+            Text(
+                text = if (ready) "${sizeStr ?: "File"} · Tap to open" else "Tap to download",
+                fontFamily = OrbMonoFontFamily,
+                fontSize = 9.5.sp,
+                color = palette.fgSubtle,
+            )
         }
     }
 }

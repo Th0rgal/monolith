@@ -511,6 +511,16 @@ class RelaySyncEngine:
                                 inserted_count += 1
                     if max_ms > peer_since_ms:
                         self.store.set_meta("peer_sms_since_ms", str(max_ms))
+                # Direct peer-to-peer favorites sync with Razr (works even if Spark gateway hasn't enabled /api/relay/favorites)
+                self._last_peer_base = peer_base
+                pf_code, pf_data, _ = self._http(
+                    f"{peer_base}/relay/peer/favorites",
+                    token=tok,
+                    method="GET",
+                    timeout_sec=4.0,
+                )
+                if pf_code == 200 and isinstance(pf_data, dict) and isinstance(pf_data.get("favorites"), list):
+                    self.store.apply_remote_favorites(pf_data["favorites"])
 
             # 3. Drain any locally queued Desktop -> Mobile SMS outbox jobs if mobile is now connected!
             drained = self.drain_pending_sms_outbox(
@@ -853,32 +863,41 @@ class RelaySyncEngine:
             self._avatar_miss_until[cid] = now + 600.0
 
     def _sync_media_thumbnails(self, tok: str) -> None:
-        if _PILImage is None or not tok or self._http is not curl_json:
+        if not tok or self._http is not curl_json:
             return
-        pending = self.store.list_messages_needing_media(limit=25)
+        pending = self.store.list_messages_needing_media(limit=30)
         if not pending:
             return
         oldest_ms = min(int(m["timestamp_ms"]) for m in pending)
         since_u = max(0, oldest_ms // 1000 - 120)
         code, items, _ = self._http(
-            f"{self.gateway_url}/api/media-archive/items?since={since_u}&limit=50",
+            f"{self.gateway_url}/api/media-archive/items?since={since_u}&limit=80",
             token=tok,
             method="GET",
             timeout_sec=6.0,
         )
         if code != 200 or not isinstance(items, list) or not items:
             return
-        avail = [it for it in items if isinstance(it, dict) and it.get("state") == "available" and str(it.get("mime") or "").startswith("image/")]
+        avail = [
+            it for it in items
+            if isinstance(it, dict)
+            and it.get("state") == "available"
+            and not str(it.get("mime") or "").startswith("video/")
+        ]
         if not avail:
             return
         media_dir = default_data_dir() / "media"
         media_dir.mkdir(parents=True, exist_ok=True)
         fetched = 0
+        used_arc_ids: set[str] = set()
         for m in pending:
-            if fetched >= 8:
+            if fetched >= 10:
                 break
             mid = int(m["id"])
             m_ts = int(m["timestamp_ms"]) // 1000
+            body_raw = str(m.get("body") or "").strip()
+            bl = body_raw.lower()
+            want_doc = any(tok_d in bl for tok_d in ("[document]", "[file]", "📄", "📎"))
             keys = {str(m.get("conversation_key") or "").lower(), str(m.get("sender") or "").lower()}
             for ident in m.get("identities") or []:
                 for k in ("external_key", "conversation_key", "phone_or_handle"):
@@ -888,6 +907,15 @@ class RelaySyncEngine:
             matched = None
             best_dt = 90
             for it in avail:
+                aid = str(it.get("msg_id") or "")
+                if aid in used_arc_ids:
+                    continue
+                it_mime = str(it.get("mime") or "").lower()
+                is_img = it_mime.startswith("image/")
+                if want_doc and is_img:
+                    continue
+                if not want_doc and not is_img:
+                    continue
                 it_ts = int(it.get("ts_unix") or 0)
                 dt = abs(it_ts - m_ts)
                 if dt > best_dt:
@@ -898,25 +926,47 @@ class RelaySyncEngine:
                     best_dt = dt
             if not matched:
                 continue
+            used_arc_ids.add(str(matched["msg_id"]))
             arc_id = urllib.parse.quote(str(matched["msg_id"]), safe="")
-            raw = self._http_bytes(f"{self.gateway_url}/api/media-archive/items/{arc_id}/bytes", tok, timeout_sec=8.0)
+            raw = self._http_bytes(f"{self.gateway_url}/api/media-archive/items/{arc_id}/bytes", tok, timeout_sec=12.0)
             if not raw:
                 continue
-            enc = _encode_premul_rgba(raw, 260, 180, square_crop=False)
-            if not enc:
-                continue
-            blob, rw, rh = enc
-            out_p = media_dir / f"msg_{mid}.rgba"
-            out_p.write_bytes(blob)
-            # Also cache original full-resolution image for click-to-zoom & Save As
-            mime_l = str(matched.get("mime") or "image/jpeg").lower()
-            ext = ".png" if "png" in mime_l else (".webp" if "webp" in mime_l else ".jpg")
-            try:
-                (media_dir / f"msg_{mid}.orig{ext}").write_bytes(raw)
-            except Exception:
-                pass
-            self.store.set_message_media(mid, str(out_p), rw, rh)
-            fetched += 1
+            mime_l = str(matched.get("mime") or "").lower()
+            if mime_l.startswith("image/"):
+                if _PILImage is None:
+                    continue
+                enc = _encode_premul_rgba(raw, 260, 180, square_crop=False)
+                if not enc:
+                    continue
+                blob, rw, rh = enc
+                out_p = media_dir / f"msg_{mid}.rgba"
+                out_p.write_bytes(blob)
+                ext = ".png" if "png" in mime_l else (".webp" if "webp" in mime_l else ".jpg")
+                try:
+                    (media_dir / f"msg_{mid}.orig{ext}").write_bytes(raw)
+                except Exception:
+                    pass
+                self.store.set_message_media(mid, str(out_p), rw, rh)
+                fetched += 1
+            else:
+                # Document / file attachment: save directly with a clean human-readable filename
+                clean_name = body_raw
+                for pfx in ("[Document]", "[File]", "📄", "📎"):
+                    if clean_name.startswith(pfx):
+                        clean_name = clean_name[len(pfx):].strip()
+                if not clean_name:
+                    clean_name = str(matched.get("filename") or "").strip()
+                safe = "".join(ch if (ch.isalnum() or ch in " ._-()") else "_" for ch in clean_name).strip()[:96]
+                if not safe:
+                    ext_guess = mimetypes.guess_extension(mime_l) or ".bin"
+                    safe = f"document_{mid}{ext_guess}"
+                elif "." not in safe:
+                    ext_guess = mimetypes.guess_extension(mime_l) or ""
+                    safe = f"{safe}{ext_guess}"
+                out_p = media_dir / f"doc_{mid}_{safe}"
+                out_p.write_bytes(raw)
+                self.store.set_message_media(mid, str(out_p), 0, 0)
+                fetched += 1
 
     def _notify_new_favorites(self, after_msg_id: int) -> None:
         """Emit desktop notifications via notify-send ONLY for pinned/favorite contacts."""
@@ -1008,20 +1058,30 @@ class RelaySyncEngine:
         if not tok or not contact_ids:
             return
         descs = self.store.favorite_descriptors(contact_ids)
+        peer_base = getattr(self, "_last_peer_base", "")
         for d in descs:
+            payload = {
+                "fav_key": d["fav_key"],
+                "channel": d["channel"],
+                "display_name": d["display_name"],
+                "phone_digits": d["phone_digits"],
+                "pinned": bool(pinned),
+            }
             self._http(
                 f"{self.gateway_url}/api/relay/favorites",
                 token=tok,
                 method="POST",
-                payload={
-                    "fav_key": d["fav_key"],
-                    "channel": d["channel"],
-                    "display_name": d["display_name"],
-                    "phone_digits": d["phone_digits"],
-                    "pinned": bool(pinned),
-                },
+                payload=payload,
                 timeout_sec=4.0,
             )
+            if peer_base:
+                self._http(
+                    f"{peer_base}/relay/peer/favorites",
+                    token=tok,
+                    method="POST",
+                    payload=payload,
+                    timeout_sec=4.0,
+                )
 
     def send_reaction(self, *, message_id: int, emoji: str, remove: bool = False) -> dict[str, Any]:
         msg_row = self.store.record_local_reaction(message_id=message_id, emoji=emoji, remove=remove)
