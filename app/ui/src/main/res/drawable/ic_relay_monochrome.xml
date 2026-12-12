@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="14"
+        android:translateY="14"
+        android:scaleX="0.078125"
+        android:scaleY="0.078125">
+        <!-- Back bubble outline -->
+        <path
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="36"
+            android:strokeAlpha="0.55"
+            android:pathData="M448,232 H720 C781.9,232 832,282.1 832,344 V512 C832,573.9 781.9,624 720,624" />
+        <!-- Front primary bubble silhouette with evenOdd cutouts for the 3 message bars -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M296,340 H652 C714,340 764,390 764,452 V620 C764,682 714,732 652,732 H348 L216,798 C201,805 186,793 190,777 L222,668 C198,646 184,614 184,578 V452 C184,390 234,340 296,340 Z M314,454 H634 A22,22 0 0,1 634,498 H314 A22,22 0 0,1 314,454 Z M314,532 H634 A22,22 0 0,1 634,576 H314 A22,22 0 0,1 314,532 Z M314,610 H506 A22,22 0 0,1 506,654 H314 A22,22 0 0,1 314,610 Z" />
+    </group>
+</vector>

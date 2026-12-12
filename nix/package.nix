@@ -166,14 +166,27 @@ stdenv.mkDerivation {
     ln -s "$out/bin/relay-shell" "$out/bin/relay"
 
     cat > "$out/share/icons/hicolor/scalable/apps/relay.svg" <<'SVG'
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
-  <rect width="108" height="108" rx="24" fill="#0B0B0D"/>
-  <rect x="3" y="3" width="102" height="102" rx="22" fill="none" stroke="#2C2C2C" stroke-width="1.5"/>
-  <path d="M 28 34 H 66 A 12 12 0 0 1 78 46 V 58 A 12 12 0 0 1 66 70 H 44 L 30 80 V 70 H 28 A 10 10 0 0 1 18 60 V 44 A 10 10 0 0 1 28 34 Z"
-        fill="none" stroke="#E0E0E0" stroke-width="4.2" stroke-linejoin="round"/>
-  <circle cx="40" cy="52" r="3.4" fill="#60A5FA"/>
-  <circle cx="53" cy="52" r="3.4" fill="#34D399"/>
-  <circle cx="66" cy="52" r="3.4" fill="#FBBF24"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="frontBubble" cx="40%" cy="32%" r="74%">
+      <stop offset="0%" stop-color="#F5F5F3"/>
+      <stop offset="68%" stop-color="#D7D7D3"/>
+      <stop offset="100%" stop-color="#BDBDB8"/>
+    </radialGradient>
+    <linearGradient id="backBubble" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6E6F6B"/>
+      <stop offset="100%" stop-color="#4A4B48"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="228" fill="#191918"/>
+  <rect x="336" y="232" width="496" height="392" rx="112" fill="url(#backBubble)"/>
+  <path d="M 296 340 H 652 C 714 340 764 390 764 452 V 620 C 764 682 714 732 652 732 H 348 L 216 798 C 201 805 186 793 190 777 L 222 668 C 198 646 184 614 184 578 V 452 C 184 390 234 340 296 340 Z"
+        fill="url(#frontBubble)"/>
+  <ellipse cx="408" cy="408" rx="146" ry="38" fill="#FFFFFF" opacity="0.16" transform="rotate(-6 408 408)"/>
+  <rect x="292" y="454" width="364" height="44" rx="22" fill="#191918"/>
+  <rect x="292" y="532" width="364" height="44" rx="22" fill="#191918"/>
+  <rect x="292" y="610" width="236" height="44" rx="22" fill="#191918"/>
+  <circle cx="754" cy="306" r="32" fill="#199E70"/>
 </svg>
 SVG
 

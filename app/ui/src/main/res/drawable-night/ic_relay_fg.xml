@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="14"
+        android:translateY="14"
+        android:scaleX="0.078125"
+        android:scaleY="0.078125">
+        <!-- Back layered bubble (brushed graphite) -->
+        <path android:pathData="M448,232 H720 C781.9,232 832,282.1 832,344 V512 C832,573.9 781.9,624 720,624 H448 C386.1,624 336,573.9 336,512 V344 C336,282.1 386.1,232 448,232 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="336"
+                    android:startY="232"
+                    android:endX="832"
+                    android:endY="624"
+                    android:startColor="#6E6F6B"
+                    android:endColor="#4A4B48" />
+            </aapt:attr>
+        </path>
+        <!-- Front primary bubble (sculptural Orb alabaster) -->
+        <path android:pathData="M296,340 H652 C714,340 764,390 764,452 V620 C764,682 714,732 652,732 H348 L216,798 C201,805 186,793 190,777 L222,668 C198,646 184,614 184,578 V452 C184,390 234,340 296,340 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="420"
+                    android:centerY="420"
+                    android:gradientRadius="460"
+                    android:startColor="#F5F5F3"
+                    android:centerColor="#D7D7D3"
+                    android:endColor="#BDBDB8" />
+            </aapt:attr>
+        </path>
+        <!-- 3 crisp obsidian message bars -->
+        <path android:fillColor="#191918" android:pathData="M314,454 H634 A22,22 0 0,1 634,498 H314 A22,22 0 0,1 314,454 Z" />
+        <path android:fillColor="#191918" android:pathData="M314,532 H634 A22,22 0 0,1 634,576 H314 A22,22 0 0,1 314,532 Z" />
+        <path android:fillColor="#191918" android:pathData="M314,610 H506 A22,22 0 0,1 506,654 H314 A22,22 0 0,1 314,610 Z" />
+        <!-- Single Orb-green status dot -->
+        <path android:fillColor="#199E70" android:pathData="M754,306 m-32,0 a32,32 0 1,0 64,0 a32,32 0 1,0 -64,0" />
+    </group>
+</vector>

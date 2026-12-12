@@ -1,19 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Back bubble (deep espresso) -->
-    <path
-        android:fillColor="#1B1510"
-        android:pathData="M48,35 L70,35 C74.4,35 78,38.6 78,43 L78,56 C78,60.4 74.4,64 70,64 L66,64 L71,71 L60,64 L48,64 C43.6,64 40,60.4 40,56 L40,43 C40,38.6 43.6,35 48,35 Z" />
-    <!-- Front bubble (warm parchment) -->
-    <path
-        android:fillColor="#F4E9CF"
-        android:pathData="M38,44 L60,44 C64.4,44 68,47.6 68,52 L68,63 C68,67.4 64.4,71 60,71 L46,71 L37,77 L40,71 L38,71 C33.6,71 30,67.4 30,63 L30,52 C30,47.6 33.6,44 38,44 Z" />
-    <!-- 3 crisp ink message dots -->
-    <path android:fillColor="#1B1510" android:pathData="M41,57.5 m-2.3,0 a2.3,2.3 0 1,0 4.6,0 a2.3,2.3 0 1,0 -4.6,0" />
-    <path android:fillColor="#1B1510" android:pathData="M49,57.5 m-2.3,0 a2.3,2.3 0 1,0 4.6,0 a2.3,2.3 0 1,0 -4.6,0" />
-    <path android:fillColor="#1B1510" android:pathData="M57,57.5 m-2.3,0 a2.3,2.3 0 1,0 4.6,0 a2.3,2.3 0 1,0 -4.6,0" />
+    <group
+        android:translateX="14"
+        android:translateY="14"
+        android:scaleX="0.078125"
+        android:scaleY="0.078125">
+        <!-- Back layered bubble (cool alabaster-slate) -->
+        <path
+            android:fillColor="#C4C8D0"
+            android:pathData="M448,232 H720 C781.9,232 832,282.1 832,344 V512 C832,573.9 781.9,624 720,624 H448 C386.1,624 336,573.9 336,512 V344 C336,282.1 386.1,232 448,232 Z" />
+        <!-- Front primary bubble (obsidian) -->
+        <path android:pathData="M296,340 H652 C714,340 764,390 764,452 V620 C764,682 714,732 652,732 H348 L216,798 C201,805 186,793 190,777 L222,668 C198,646 184,614 184,578 V452 C184,390 234,340 296,340 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="220"
+                    android:startY="340"
+                    android:endX="740"
+                    android:endY="760"
+                    android:startColor="#222428"
+                    android:endColor="#111318" />
+            </aapt:attr>
+        </path>
+        <!-- 3 crisp alabaster message bars -->
+        <path android:fillColor="#F4F4F5" android:pathData="M314,454 H634 A22,22 0 0,1 634,498 H314 A22,22 0 0,1 314,454 Z" />
+        <path android:fillColor="#F4F4F5" android:pathData="M314,532 H634 A22,22 0 0,1 634,576 H314 A22,22 0 0,1 314,532 Z" />
+        <path android:fillColor="#F4F4F5" android:pathData="M314,610 H506 A22,22 0 0,1 506,654 H314 A22,22 0 0,1 314,610 Z" />
+        <!-- Single Orb-green status dot -->
+        <path android:fillColor="#10855B" android:pathData="M754,306 m-32,0 a32,32 0 1,0 64,0 a32,32 0 1,0 -64,0" />
+    </group>
 </vector>
