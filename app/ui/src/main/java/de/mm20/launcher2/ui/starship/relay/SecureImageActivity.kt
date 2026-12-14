@@ -10,7 +10,21 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -136,23 +150,62 @@ private fun SecureImageViewer(
             .fillMaxSize()
             .background(Color.Black),
     ) {
+        var scale by remember(mediaFile) { mutableFloatStateOf(1f) }
+        var offset by remember(mediaFile) { mutableStateOf(Offset.Zero) }
+        var aspect by remember(mediaFile) { mutableFloatStateOf(1f) }
+        var animation by remember { mutableStateOf<Job?>(null) }
+        val scope = rememberCoroutineScope()
+        fun transform(center: Offset, pan: Offset, next: Float, width: Float, height: Float) {
+            val focus = center - Offset(width / 2, height / 2)
+            val moved = focus + (offset - focus) * (next / scale) + pan
+            val limitX = ((minOf(width, height * aspect) * next - width) / 2).coerceAtLeast(0f)
+            val limitY = ((minOf(height, width / aspect) * next - height) / 2).coerceAtLeast(0f)
+            offset = Offset(moved.x.coerceIn(-limitX, limitX), moved.y.coerceIn(-limitY, limitY))
+            scale = next
+        }
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                ),
-            contentAlignment = Alignment.Center,
+            modifier = Modifier.fillMaxSize().navigationBarsPadding()
+                .pointerInput(mediaFile) {
+                    detectTapGestures(
+                        onTap = { onDismiss() },
+                        onDoubleTap = { point ->
+                            animation?.cancel()
+                            val target = if (scale > 1.05f) 1f else 2.4f
+                            val width = size.width.toFloat()
+                            val height = size.height.toFloat()
+                            animation = scope.launch {
+                                animate(scale, target, animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                )) { value, _ -> transform(point, Offset.Zero, value, width, height) }
+                            }
+                        },
+                    )
+                }
+                .pointerInput(mediaFile) {
+                    detectTransformGestures { center, pan, zoom, _ ->
+                        animation?.cancel()
+                        transform(center, pan, (scale * zoom).coerceIn(1f, 5f),
+                            size.width.toFloat(), size.height.toFloat())
+                    }
+                },
         ) {
             AsyncImage(
                 model = imageRequest,
                 contentDescription = "Attachment",
                 contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding(),
+                onSuccess = { state ->
+                    val drawable = state.result.drawable
+                    if (drawable.intrinsicHeight > 0 && drawable.intrinsicWidth > 0) {
+                        aspect = drawable.intrinsicWidth.toFloat() / drawable.intrinsicHeight
+                    }
+                },
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                },
             )
         }
 

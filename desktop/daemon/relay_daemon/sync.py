@@ -21,6 +21,7 @@ import os
 import shutil
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -80,6 +81,31 @@ def _encode_premul_rgba(
         return header + bytes(raw), rw, rh
     except Exception:
         return None
+
+
+def _notification_icon(avatar_path: str) -> Optional[Path]:
+    """Expose the roster's premultiplied RGBA cache as a PNG for desktop notifications."""
+    if not avatar_path or _PILImage is None:
+        return None
+    try:
+        source = Path(avatar_path).absolute()
+        icon = source.with_suffix(".png")
+        if icon.is_file() and icon.stat().st_mtime_ns >= source.stat().st_mtime_ns:
+            return icon
+        blob = source.read_bytes()
+        width, height = struct.unpack("<HH", blob[:4])
+        if not width or not height or len(blob) != 4 + width * height * 4:
+            return None
+        image = _PILImage.frombytes("RGBa", (width, height), blob[4:]).convert("RGBA")
+        # A concurrent toast must never see a partially written image.
+        with tempfile.TemporaryDirectory(dir=icon.parent) as tmp:
+            staged = Path(tmp) / icon.name
+            image.save(staged, format="PNG")
+            staged.replace(icon)
+        return icon
+    except (OSError, ValueError, struct.error):
+        return None
+
 
 DEFAULT_GATEWAY_URL = "https://memory.thomas.md"
 DEFAULT_PEER_URLS = (
@@ -987,8 +1013,12 @@ class RelaySyncEngine:
                 if not body:
                     continue
                 summary = f"★ {title} ({ch})" if ch else f"★ {title}"
+                args = ["notify-send", "-a", "Relay", "-u", "normal"]
+                icon = _notification_icon(m.get("avatar_path") or "")
+                if icon:
+                    args.extend(["-i", str(icon)])
                 subprocess.Popen(
-                    ["notify-send", "-a", "Relay", "-u", "normal", summary, body],
+                    [*args, "--", summary, body],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -1034,7 +1064,7 @@ class RelaySyncEngine:
                 "caption": caption.strip(),
                 "data_b64": base64.b64encode(raw_bytes).decode("ascii"),
             },
-            timeout_sec=30.0,
+            timeout_sec=75.0,
         )
         if code != 200 or not isinstance(data, dict) or not data.get("ok"):
             return {"ok": False, "error": err or f"Gateway {ch} send_media failed"}
