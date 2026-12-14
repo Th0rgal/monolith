@@ -1649,14 +1649,14 @@ private fun RelayThreadView(
     val coroutineScope = rememberCoroutineScope()
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
     val fullDateTimeFmt = remember { SimpleDateFormat("MMM d, yyyy · HH:mm:ss", Locale.US) }
-    var draft by remember { mutableStateOf("") }
+    var draft by remember(contact.id) { mutableStateOf("") }
+    val pendingFiles = remember(contact.id) { androidx.compose.runtime.mutableStateListOf<Uri>() }
     var replyTarget by remember(contact.id) { mutableStateOf<RelayMessage?>(null) }
     val composerFocusRequester = remember { FocusRequester() }
     var isSending by remember { mutableStateOf(false) }
     var showAttachMenu by remember(contact.id) { mutableStateOf(false) }
     var showLocationSubmenu by remember(contact.id) { mutableStateOf(false) }
     var isSharingLocation by remember { mutableStateOf(false) }
-    var isSendingAttachment by remember { mutableStateOf(false) }
     val activeLiveShare by RelayLocationSharer.activeShare.collectAsState()
     var showOverflowMenu by remember { mutableStateOf(false) }
     var highlightedMessageId by remember(contact.id, initialHighlightMessageId) {
@@ -2671,47 +2671,20 @@ private fun RelayThreadView(
                     )
                 }
             }
-            val attachBusy = isSharingLocation || isSendingAttachment
-            val dispatchPickedUri: (Uri) -> Unit = { pickedUri ->
-                val target = selectedIdentity
-                if (target != null && !attachBusy) {
-                    val caption = draft
-                    isSendingAttachment = true
+            val attachBusy = isSharingLocation || isSending
+            val stageFiles: (List<Uri>) -> Unit = { uris ->
+                if (uris.isNotEmpty()) {
+                    pendingFiles.addAll(uris.distinct().filterNot { it in pendingFiles })
                     showAttachMenu = false
                     showLocationSubmenu = false
-                    coroutineScope.launch {
-                        val (ok, err) = withContext(Dispatchers.IO) {
-                            RelayBridgeClient.sendAttachmentBlocking(
-                                context = context,
-                                contactId = contact.id,
-                                identity = target,
-                                uri = pickedUri,
-                                caption = caption,
-                            )
-                        }
-                        isSendingAttachment = false
-                        if (ok) {
-                            if (caption.isNotBlank()) draft = ""
-                        } else {
-                            Toast.makeText(
-                                context,
-                                err ?: "Could not send attachment",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    }
                 }
             }
             val photoPickerLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.GetContent(),
-            ) { uri ->
-                if (uri != null) dispatchPickedUri(uri)
-            }
+                ActivityResultContracts.GetMultipleContents(), stageFiles,
+            )
             val filePickerLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.OpenDocument(),
-            ) { uri ->
-                if (uri != null) dispatchPickedUri(uri)
-            }
+                ActivityResultContracts.OpenMultipleDocuments(), stageFiles,
+            )
 
             if (showAttachMenu && selectedIdentity != null) {
                 val target = selectedIdentity
@@ -2727,7 +2700,7 @@ private fun RelayThreadView(
                     ) {
                         item(key = "attach_photo") {
                             Text(
-                                text = if (isSendingAttachment) "Sending…" else "Photo",
+                                text = "Photo",
                                 fontFamily = OrbBodyFontFamily,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
@@ -2848,6 +2821,49 @@ private fun RelayThreadView(
                     }
                 }
             }
+            if (pendingFiles.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                ) {
+                    items(pendingFiles, key = { it.toString() }) { uri ->
+                        var name by remember(uri) { mutableStateOf("Attachment") }
+                        var photo by remember(uri) { mutableStateOf(false) }
+                        LaunchedEffect(uri) {
+                            val metadata = withContext(Dispatchers.IO) {
+                                RelayBridgeClient.queryDisplayName(context, uri) to
+                                    runCatching { context.contentResolver.getType(uri)?.startsWith("image/") == true }
+                                        .getOrDefault(false)
+                            }
+                            name = metadata.first
+                            photo = metadata.second
+                        }
+                        Row(
+                            modifier = Modifier.clip(RoundedCornerShape(14.dp))
+                                .background(palette.surface).border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
+                                .padding(start = 6.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (photo) {
+                                AsyncImage(
+                                    model = uri, contentDescription = name, contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)),
+                                )
+                            }
+                            Text(
+                                text = name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = palette.fgStrong, fontSize = 13.sp, fontFamily = OrbBodyFontFamily,
+                                modifier = Modifier.padding(start = 8.dp).widthIn(max = 144.dp),
+                            )
+                            Box(
+                                modifier = Modifier.size(44.dp).clip(CircleShape)
+                                    .clickable(enabled = !isSending, onClickLabel = "Remove $name") { pendingFiles.remove(uri) },
+                                contentAlignment = Alignment.Center,
+                            ) { Text("×", color = palette.fgMuted, fontSize = 21.sp) }
+                        }
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2935,7 +2951,7 @@ private fun RelayThreadView(
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                val canSend = draft.isNotBlank() && selectedIdentity != null && !isSending
+                val canSend = (draft.isNotBlank() || pendingFiles.isNotEmpty()) && selectedIdentity != null && !attachBusy
                 Box(
                     modifier = Modifier
                         .size(32.dp)
@@ -2944,6 +2960,37 @@ private fun RelayThreadView(
                         .clickable(enabled = canSend) {
                             val target = selectedIdentity ?: return@clickable
                             val textToSend = draft
+                            if (pendingFiles.isNotEmpty()) {
+                                val files = pendingFiles.toList()
+                                if (target.channel == RelayChannel.SMS && files.size > 1) {
+                                    Toast.makeText(context, "Attach one file at a time for MMS", Toast.LENGTH_SHORT).show()
+                                    return@clickable
+                                }
+                                isSending = true
+                                coroutineScope.launch {
+                                    try {
+                                        for ((index, uri) in files.withIndex()) {
+                                            val (ok, error) = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    RelayBridgeClient.sendAttachmentBlocking(
+                                                        context, contact.id, target, uri,
+                                                        caption = if (index == 0) textToSend else "",
+                                                    )
+                                                }.getOrElse { false to it.message }
+                                            }
+                                            if (!ok) {
+                                                Toast.makeText(context, error ?: "Attachment failed", Toast.LENGTH_LONG).show()
+                                                break
+                                            }
+                                            pendingFiles.remove(uri)
+                                            if (index == 0 && draft == textToSend) draft = ""
+                                        }
+                                    } finally {
+                                        isSending = false
+                                    }
+                                }
+                                return@clickable
+                            }
                             val replyingTo = replyTarget
                             val replySender = replyingTo?.let { rt ->
                                 if (rt.isOutgoing) "You" else rt.sender.ifBlank { contact.displayName }

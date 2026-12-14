@@ -453,7 +453,7 @@ object RelayBridgeClient {
         expiresInSec = obj.optInt("expires_in_sec", 0),
     )
 
-    private fun queryDisplayName(context: Context, uri: Uri): String {
+    internal fun queryDisplayName(context: Context, uri: Uri): String {
         runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
@@ -483,6 +483,7 @@ object RelayBridgeClient {
         phoneOrHandle: String = "",
         rawTitle: String = "",
         file: File,
+        filename: String,
         mimeType: String,
         caption: String = "",
     ): RelaySendResult {
@@ -500,7 +501,7 @@ object RelayBridgeClient {
             conn = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = RELAY_HTTP_CONNECT_TIMEOUT_MS
-                readTimeout = 35_000
+                readTimeout = 75_000
                 setRequestProperty("Authorization", "Bearer ${config.token}")
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")
@@ -512,7 +513,7 @@ object RelayBridgeClient {
                 put("chat_jid", chatJid.trim())
                 put("phone_or_handle", phoneOrHandle.trim())
                 put("raw_title", rawTitle.trim())
-                put("filename", file.name)
+                put("filename", filename)
                 put("mime", mimeType)
                 put("caption", caption.trim())
                 put("data_b64", b64)
@@ -549,8 +550,7 @@ object RelayBridgeClient {
 
     /**
      * Copies a user-picked [Uri] into `relay_media/`, sends it over DGX Spark when supported
-     * (`WA`/`SG`/`TG`), or opens a targeted Android `ACTION_SEND` handoff for SMS/MMS or when
-     * the bridge media endpoint is unavailable.
+     * (`WA`/`SG`/`TG`), or opens a targeted Android `ACTION_SEND` handoff for SMS/MMS only.
      */
     fun sendAttachmentBlocking(
         context: Context,
@@ -567,7 +567,21 @@ object RelayBridgeClient {
         val dst = File(mediaDir, "out_${System.currentTimeMillis()}_$safeName")
         val copied = runCatching {
             appContext.contentResolver.openInputStream(uri)?.use { input ->
-                dst.outputStream().use { output -> input.copyTo(output) }
+                dst.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > 15 * 1024 * 1024) break
+                        output.write(buffer, 0, count)
+                    }
+                    if (total > 15 * 1024 * 1024) {
+                        dst.delete()
+                        return false to "File exceeds 15 MB limit"
+                    }
+                }
             } != null && dst.length() > 0L
         }.getOrDefault(false)
         if (!copied) {
@@ -594,10 +608,16 @@ object RelayBridgeClient {
                 phoneOrHandle = identity.phoneOrHandle,
                 rawTitle = identity.rawTitle,
                 file = dst,
+                filename = safeName,
                 mimeType = mime,
                 caption = caption,
             )
-            if (res.ok) {
+            if (!res.ok) {
+                dst.delete()
+                return false to res.error.ifBlank { "Attachment delivery unconfirmed" }
+            }
+            // Never offer to resend an accepted upload if writing local history fails.
+            runCatching {
                 RelayStore.recordOutgoingMessage(
                     context = appContext,
                     contactId = contactId,
@@ -607,11 +627,11 @@ object RelayBridgeClient {
                     kind = kind,
                     mediaPath = dst.absolutePath,
                 )
-                return true to null
-            }
+            }.onFailure { Log.w(TAG, "Local attachment history update failed", it) }
+            return true to null
         }
 
-        // Targeted Android ACTION_SEND handoff (SMS/MMS or fallback when gateway media route is offline)
+        // SMS attachments still require the system MMS app.
         return runCatching {
             val shareUri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", dst)
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
