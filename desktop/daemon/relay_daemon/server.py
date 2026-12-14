@@ -383,6 +383,30 @@ def run_self_test() -> int:
         cid = r1["contacts"][0]["id"]
         # Stealth read check: unread_local == 1, has_unacked_remote == True
         assert r1["contacts"][0]["unread_local"] == 1
+        # Exercise the real favorite query without showing a toast during the self-test.
+        from unittest.mock import patch
+        from .sync import _PILImage
+
+        app.store.set_pinned(cid, True)
+        with patch("shutil.which", return_value="notify-send"), patch("subprocess.Popen") as notify:
+            avatar = tmp / "contact.rgba"
+            app.store.set_contact_avatar(cid, str(avatar))
+            def toast_args() -> list[str]:
+                notify.reset_mock()
+                app.engine._notify_new_favorites(0)
+                notify.assert_called_once()
+                return notify.call_args.args[0]
+
+            assert "-i" not in toast_args()
+            avatar.write_bytes(b"bad")
+            assert "-i" not in toast_args()
+            if _PILImage is not None:
+                avatar.write_bytes(bytes([1, 0, 1, 0, 128, 0, 0, 128]))
+                args = toast_args()
+                assert args[-2:] == ["★ Claire Martin (TG)", "Tu as vu le doc sur Scribe ?"]
+                with _PILImage.open(args[args.index("-i") + 1]) as icon:
+                    assert icon.getpixel((0, 0)) == (255, 0, 0, 128)
+        app.store.set_pinned(cid, False)
         r_sel = app.handle_rpc({"op": "select_contact", "contact_id": cid})
         c_after = r_sel["contacts"][0]
         assert c_after["unread_local"] == 0 and c_after["has_unacked_remote"] is True

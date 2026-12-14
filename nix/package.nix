@@ -12,6 +12,7 @@
 , python3
 , curl
 , android-tools
+, libnotify
 , wayland
 , libxkbcommon
 , freetype
@@ -93,7 +94,7 @@ let
       cp -R relay_daemon "$out/lib/relay-locald/"
       makeWrapper "${pythonEnv}/bin/python3" "$out/bin/relay-locald" \
         --set PYTHONPATH "$out/lib/relay-locald" \
-        --prefix PATH : "${lib.makeBinPath [ curl android-tools ]}" \
+        --prefix PATH : "${lib.makeBinPath [ curl android-tools libnotify ]}" \
         --add-flags "-m relay_daemon.server"
       runHook postInstall
     '';
