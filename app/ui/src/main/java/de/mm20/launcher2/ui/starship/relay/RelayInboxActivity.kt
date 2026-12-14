@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -130,6 +131,7 @@ import androidx.compose.ui.res.painterResource
 import de.mm20.launcher2.ui.R
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -299,6 +301,18 @@ class RelayInboxActivity : ComponentActivity() {
         private val pendingOpenContactId = kotlinx.coroutines.flow.MutableStateFlow<Long?>(null)
     }
 
+    private val searchRequests = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_F && event.isShiftPressed &&
+            (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) searchRequests.tryEmit(Unit)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -317,6 +331,7 @@ class RelayInboxActivity : ComponentActivity() {
             RelayInboxRoot(
                 palette = relayPalette(isDark),
                 pendingContactIdFlow = pendingOpenContactId,
+                searchRequests = searchRequests,
                 onConsumePendingContactId = { pendingOpenContactId.value = null },
             )
         }
@@ -372,6 +387,7 @@ private fun RelayInboxRoot(
     palette: RelayPalette,
     pendingContactIdFlow: kotlinx.coroutines.flow.StateFlow<Long?>,
     onConsumePendingContactId: () -> Unit,
+    searchRequests: kotlinx.coroutines.flow.Flow<Unit>,
 ) {
     val context = LocalContext.current
     val contacts by RelayStore.contacts.collectAsState()
@@ -387,8 +403,14 @@ private fun RelayInboxRoot(
     var showBridgesDialog by remember { mutableStateOf(false) }
     var autoReconnectChannel by remember { mutableStateOf<String?>(null) }
 
+    var searchRequest by remember { mutableStateOf(0) }
+    LaunchedEffect(searchRequests) {
+        searchRequests.collect { searchRequest++ }
+    }
+
     LaunchedEffect(pendingOpenId) {
         val cid = pendingOpenId ?: return@LaunchedEffect
+        searchRequest = 0
         unreadOnEntryIds = RelayStore.getUnreadLocalMessageIds(context, cid)
         RelayStore.markReadLocally(context, cid)
         RelayNotificationPoster.cancelForContact(context, cid)
@@ -396,11 +418,12 @@ private fun RelayInboxRoot(
         onConsumePendingContactId()
     }
 
-    DisposableEffect(selectedContactId) {
-        RelayNotificationPoster.activeVisibleContactId = selectedContactId
-        selectedContactId?.let { RelayNotificationPoster.cancelForContact(context, it) }
+    val visibleContactId = selectedContactId.takeIf { searchRequest == 0 }
+    DisposableEffect(visibleContactId) {
+        RelayNotificationPoster.activeVisibleContactId = visibleContactId
+        visibleContactId?.let { RelayNotificationPoster.cancelForContact(context, it) }
         onDispose {
-            if (RelayNotificationPoster.activeVisibleContactId == selectedContactId) {
+            if (RelayNotificationPoster.activeVisibleContactId == visibleContactId) {
                 RelayNotificationPoster.activeVisibleContactId = null
             }
         }
@@ -424,42 +447,7 @@ private fun RelayInboxRoot(
             // both left the composer floating a nav-bar height above the keyboard.
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
-        if (selectedContact == null) {
-            RelayConversationList(
-                contacts = contacts,
-                bridges = bridges,
-                palette = palette,
-                onSelect = { c, jumpToMsgId ->
-                    unreadOnEntryIds = RelayStore.getUnreadLocalMessageIds(context, c.id)
-                    RelayStore.markReadLocally(context, c.id)
-                    targetMessageId = jumpToMsgId
-                    selectedContactId = c.id
-                },
-                onOpenBridges = { initialChannel ->
-                    autoReconnectChannel = initialChannel
-                    showBridgesDialog = true
-                },
-                onTogglePin = { c ->
-                    RelayStore.setContactPinned(context, c.id, !c.isPinned)
-                },
-                onToggleArchive = { c ->
-                    RelayStore.setContactArchived(context, c.id, !c.isArchived)
-                },
-                onMarkReadRemote = { c ->
-                    RelayNotificationIngestor.sendMarkAsRead(context, c)
-                },
-                onRequestDelete = { c ->
-                    showDeleteDialogFor = c
-                },
-                onRefresh = {
-                    RelayTextSync.syncNowAsync(context)
-                    RelaySmsSync.syncNowAsync(context)
-                    RelayMediaClient.syncPendingAsync(context)
-                    RelayAvatars.backfillShortcutAvatarsAsync(context, forceGatewayRefresh = true)
-                    RelayBridgeClient.refreshStatusAsync(context)
-                },
-            )
-        } else {
+        if (selectedContact != null) {
             LaunchedEffect(selectedContact.id) {
                 RelayMediaClient.syncContactAsync(context, selectedContact.id)
                 RelayTextSync.syncFastAsync(context)
@@ -518,6 +506,46 @@ private fun RelayInboxRoot(
                     }
                     if (ok) unreadOnEntryIds = emptySet()
                     ok to err
+                },
+            )
+        }
+        // Keep the thread composed behind search so closing it preserves unsent drafts.
+        BackHandler(enabled = selectedContact != null && searchRequest != 0) { searchRequest = 0 }
+        if (selectedContact == null || searchRequest != 0) {
+            RelayConversationList(
+                contacts = contacts,
+                searchRequest = searchRequest,
+                bridges = bridges,
+                palette = palette,
+                onSelect = { c, jumpToMsgId ->
+                    unreadOnEntryIds = RelayStore.getUnreadLocalMessageIds(context, c.id)
+                    RelayStore.markReadLocally(context, c.id)
+                    searchRequest = 0
+                    targetMessageId = jumpToMsgId
+                    selectedContactId = c.id
+                },
+                onOpenBridges = { initialChannel ->
+                    autoReconnectChannel = initialChannel
+                    showBridgesDialog = true
+                },
+                onTogglePin = { c ->
+                    RelayStore.setContactPinned(context, c.id, !c.isPinned)
+                },
+                onToggleArchive = { c ->
+                    RelayStore.setContactArchived(context, c.id, !c.isArchived)
+                },
+                onMarkReadRemote = { c ->
+                    RelayNotificationIngestor.sendMarkAsRead(context, c)
+                },
+                onRequestDelete = { c ->
+                    showDeleteDialogFor = c
+                },
+                onRefresh = {
+                    RelayTextSync.syncNowAsync(context)
+                    RelaySmsSync.syncNowAsync(context)
+                    RelayMediaClient.syncPendingAsync(context)
+                    RelayAvatars.backfillShortcutAvatarsAsync(context, forceGatewayRefresh = true)
+                    RelayBridgeClient.refreshStatusAsync(context)
                 },
             )
         }
@@ -720,6 +748,7 @@ private fun RelayInboxRoot(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RelayConversationList(
+    searchRequest: Int,
     contacts: List<RelayContact>,
     bridges: List<RelayBridgeStatus>,
     palette: RelayPalette,
@@ -736,6 +765,10 @@ private fun RelayConversationList(
     val shortDateFmt = remember { SimpleDateFormat("MMM d", Locale.US) }
     var activeFilter by remember { mutableStateOf<InboxFilter>(InboxFilter.All) }
     var searchQuery by remember { mutableStateOf("") }
+    val searchFocus = remember { FocusRequester() }
+    LaunchedEffect(searchRequest) {
+        if (searchRequest != 0) searchFocus.requestFocus()
+    }
     var messageHits by remember { mutableStateOf<List<RelaySearchHit>>(emptyList()) }
 
     val contactsById = remember(contacts) { contacts.associateBy { it.id } }
@@ -755,18 +788,28 @@ private fun RelayConversationList(
         contacts.count { !it.isArchived && it.id !in transactionalIds && it.unreadLocalCount > 0 }
     }
 
-    LaunchedEffect(searchQuery, contacts) {
-        val q = searchQuery.trim()
-        if (q.length < 2) {
-            messageHits = emptyList()
-        } else {
-            messageHits = withContext(Dispatchers.IO) {
-                RelayStore.searchMessages(context, q, limit = 30)
+    val trimmedQuery = searchQuery.trim()
+    LaunchedEffect(trimmedQuery, contacts) {
+        messageHits = emptyList()
+        if (trimmedQuery.length < 2) return@LaunchedEffect
+        delay(180)
+        // Cancelling a coroutine alone leaves a blocking SQLite LIKE scan running.
+        val signal = android.os.CancellationSignal()
+        val scan = async(Dispatchers.IO) {
+            try {
+                RelayStore.searchMessages(context, trimmedQuery, limit = 30, signal = signal)
+            } catch (cancelled: android.os.OperationCanceledException) {
+                if (!signal.isCanceled) throw cancelled
+                emptyList()
             }
+        }
+        try {
+            messageHits = scan.await()
+        } finally {
+            signal.cancel()
         }
     }
 
-    val trimmedQuery = searchQuery.trim()
     val filtered = remember(contacts, activeFilter, trimmedQuery, transactionalIds) {
         contacts.filter { c ->
             val isAlert = c.id in transactionalIds
@@ -787,6 +830,10 @@ private fun RelayConversationList(
     val listHazeState = rememberHazeState()
 
     Box(modifier = Modifier.fillMaxSize()) {
+        // Block taps on the conversation underneath the search overlay.
+        if (searchRequest != 0) {
+            androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = palette.bg) {}
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -965,7 +1012,7 @@ private fun RelayConversationList(
                     ),
                     cursorBrush = SolidColor(palette.fgStrong),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(searchFocus),
                 )
             }
             if (searchQuery.isNotEmpty()) {

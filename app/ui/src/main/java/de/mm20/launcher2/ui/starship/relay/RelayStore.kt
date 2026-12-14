@@ -1103,7 +1103,12 @@ object RelayStore {
     }
 
     /** Full-text case-insensitive search across all stored message bodies, newest first. */
-    fun searchMessages(context: Context, query: String, limit: Int = 30): List<RelaySearchHit> {
+    fun searchMessages(
+        context: Context,
+        query: String,
+        limit: Int = 30,
+        signal: android.os.CancellationSignal? = null,
+    ): List<RelaySearchHit> {
         val q = query.trim()
         if (q.length < 2) return emptyList()
         val database = db(context)
@@ -1117,6 +1122,7 @@ object RelayStore {
                 "WHERE m.body LIKE ? ESCAPE '\\' " +
                 "ORDER BY m.timestamp DESC LIMIT ?",
             arrayOf(pattern, limit.coerceIn(1, 100).toString()),
+            signal,
         ).use { c ->
             while (c.moveToNext()) {
                 val msg = readMessageRow(c)
