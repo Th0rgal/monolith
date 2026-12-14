@@ -179,15 +179,14 @@ stdenv.mkDerivation {
       <stop offset="100%" stop-color="#4A4B48"/>
     </linearGradient>
   </defs>
-  <rect width="1024" height="1024" rx="228" fill="#191918"/>
+  <rect width="1024" height="1024" rx="228" fill="#000000"/>
   <rect x="336" y="232" width="496" height="392" rx="112" fill="url(#backBubble)"/>
   <path d="M 296 340 H 652 C 714 340 764 390 764 452 V 620 C 764 682 714 732 652 732 H 348 L 216 798 C 201 805 186 793 190 777 L 222 668 C 198 646 184 614 184 578 V 452 C 184 390 234 340 296 340 Z"
         fill="url(#frontBubble)"/>
   <ellipse cx="408" cy="408" rx="146" ry="38" fill="#FFFFFF" opacity="0.16" transform="rotate(-6 408 408)"/>
-  <rect x="292" y="454" width="364" height="44" rx="22" fill="#191918"/>
-  <rect x="292" y="532" width="364" height="44" rx="22" fill="#191918"/>
-  <rect x="292" y="610" width="236" height="44" rx="22" fill="#191918"/>
-  <circle cx="754" cy="306" r="32" fill="#199E70"/>
+  <rect x="292" y="454" width="364" height="44" rx="22" fill="#000000"/>
+  <rect x="292" y="532" width="364" height="44" rx="22" fill="#000000"/>
+  <rect x="292" y="610" width="236" height="44" rx="22" fill="#000000"/>
 </svg>
 SVG
 
