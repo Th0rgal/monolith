@@ -1687,24 +1687,12 @@ private fun RelayThreadView(
         RelayStore.canonicalIdentitiesByChannel(contact.identities, contact.lastMessage)
     }
 
-    var selectedIdentity by remember(contact.id) {
-        mutableStateOf(
-            contact.lastMessage?.let { lm ->
-                channelIdentities.firstOrNull { it.channel == lm.channel }
-            } ?: channelIdentities.firstOrNull(),
-        )
+    // Keep the channel stable while composing, but always use its latest synced address.
+    var selectedChannel by remember(contact.id) {
+        mutableStateOf(messages.lastOrNull { !it.isOutgoing }?.channel ?: contact.lastMessage?.channel)
     }
-
-    LaunchedEffect(channelIdentities) {
-        val current = selectedIdentity
-        if (current == null || channelIdentities.none { it.id == current.id }) {
-            selectedIdentity = current?.let { cur ->
-                channelIdentities.firstOrNull { it.channel == cur.channel }
-            } ?: contact.lastMessage?.let { lm ->
-                channelIdentities.firstOrNull { it.channel == lm.channel }
-            } ?: channelIdentities.firstOrNull()
-        }
-    }
+    val selectedIdentity = channelIdentities.firstOrNull { it.channel == selectedChannel }
+        ?: channelIdentities.firstOrNull()
 
     val distinctChannels = remember(contact.identities) {
         contact.identities.map { it.channel }.distinct()
@@ -2376,7 +2364,7 @@ private fun RelayThreadView(
                                             showBubbleMenu = false
                                             replyTarget = m
                                             channelIdentities.firstOrNull { it.channel == m.channel }?.let {
-                                                selectedIdentity = it
+                                                selectedChannel = it.channel
                                             }
                                             runCatching { composerFocusRequester.requestFocus() }
                                         },
@@ -2566,7 +2554,7 @@ private fun RelayThreadView(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(if (active) palette.fgStrong else palette.surface)
                                 .border(0.75.dp, if (active) palette.fgStrong else palette.border, RoundedCornerShape(999.dp))
-                                .clickable { selectedIdentity = id }
+                                .clickable { selectedChannel = id.channel }
                                 .padding(horizontal = 10.dp, vertical = 3.dp),
                         )
                     }
@@ -2726,7 +2714,7 @@ private fun RelayThreadView(
             }
 
             if (showAttachMenu && selectedIdentity != null) {
-                val target = selectedIdentity!!
+                val target = selectedIdentity
                 val supportsLocation = target.channel != RelayChannel.SMS || target.phoneOrHandle.isNotBlank()
                 val supportsLive = RelayLocationSharer.supportsLiveLocation(target.channel)
                 if (!showLocationSubmenu) {
@@ -2973,16 +2961,19 @@ private fun RelayThreadView(
                             }.orEmpty()
                             isSending = true
                             coroutineScope.launch {
-                                val (ok, err) = onSend(target, textToSend, replySender, replySnippet)
-                                isSending = false
+                                val (ok, err) = try {
+                                    onSend(target, textToSend, replySender, replySnippet)
+                                } finally {
+                                    isSending = false
+                                }
                                 if (ok) {
-                                    draft = ""
-                                    replyTarget = null
+                                    if (draft == textToSend) draft = ""
+                                    if (replyTarget == replyingTo) replyTarget = null
                                 } else {
                                     Toast.makeText(
                                         context,
                                         err ?: "Send failed",
-                                        Toast.LENGTH_SHORT,
+                                        Toast.LENGTH_LONG,
                                     ).show()
                                 }
                             }

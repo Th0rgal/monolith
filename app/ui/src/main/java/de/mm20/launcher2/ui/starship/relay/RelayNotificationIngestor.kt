@@ -471,15 +471,9 @@ object RelayNotificationIngestor {
         val clean = text.trim()
         if (clean.isEmpty()) return false to "Empty message"
 
-        val cached = actionCache[cacheKey(identity.channel, identity.conversationKey)]
-        if (cached?.replyAction != null && cached.replyRemoteInput != null) {
+        // A local write failure after dispatch must never trigger a second send.
+        fun recordAccepted() {
             try {
-                val fillIn = Intent()
-                val bundle = Bundle().apply {
-                    putCharSequence(cached.replyRemoteInput.resultKey, clean)
-                }
-                RemoteInput.addResultsToIntent(arrayOf(cached.replyRemoteInput), fillIn, bundle)
-                cached.replyAction.actionIntent.send(context, 0, fillIn)
                 RelayStore.recordOutgoingMessage(
                     context = context,
                     contactId = contactId,
@@ -489,6 +483,21 @@ object RelayNotificationIngestor {
                     replyToSender = replyToSender,
                     replyToText = replyToText,
                 )
+            } catch (e: Exception) {
+                Log.w(TAG, "Local send history update failed: ${e.javaClass.simpleName}")
+            }
+        }
+
+        val cached = actionCache[cacheKey(identity.channel, identity.conversationKey)]
+        if (cached?.replyAction != null && cached.replyRemoteInput != null) {
+            try {
+                val fillIn = Intent()
+                val bundle = Bundle().apply {
+                    putCharSequence(cached.replyRemoteInput.resultKey, clean)
+                }
+                RemoteInput.addResultsToIntent(arrayOf(cached.replyRemoteInput), fillIn, bundle)
+                cached.replyAction.actionIntent.send(context, 0, fillIn)
+                recordAccepted()
                 return true to null
             } catch (t: Throwable) {
                 Log.w(TAG, "RemoteInput reply failed, falling through to gateway: ${t.message}")
@@ -500,16 +509,8 @@ object RelayNotificationIngestor {
                 val phone = identity.phoneOrHandle.ifBlank { identity.rawTitle }
                 @Suppress("DEPRECATION")
                 SmsManager.getDefault().sendTextMessage(phone, null, clean, null, null)
-                RelayStore.recordOutgoingMessage(
-                    context = context,
-                    contactId = contactId,
-                    channel = identity.channel,
-                    conversationKey = identity.conversationKey,
-                    body = clean,
-                    replyToSender = replyToSender,
-                    replyToText = replyToText,
-                )
-                RelaySmsSync.syncAsync(context)
+                recordAccepted()
+                runCatching { RelaySmsSync.syncAsync(context) }
                 true to null
             } catch (t: Throwable) {
                 Log.w(TAG, "SMS send failed: ${t.message}")
@@ -529,15 +530,7 @@ object RelayNotificationIngestor {
             replyToText = replyToText,
         )
         return if (res.ok) {
-            RelayStore.recordOutgoingMessage(
-                context = context,
-                contactId = contactId,
-                channel = identity.channel,
-                conversationKey = identity.conversationKey,
-                body = clean,
-                replyToSender = replyToSender,
-                replyToText = replyToText,
-            )
+            recordAccepted()
             true to null
         } else {
             val err = res.error.ifBlank { "Failed to send via ${identity.channel.label}" }

@@ -246,18 +246,8 @@ object RelayBridgeClient {
     ): RelaySendResult {
         val config = RelayGateway.loadConfig(context)
             ?: return RelaySendResult(ok = false, channel = channelCode, error = "Gateway not configured")
-        var conn: HttpURLConnection? = null
+        val uncertain = "Send unconfirmed. Check the conversation before retrying."
         return try {
-            val url = "${config.baseUrl}/api/relay/send"
-            conn = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = RELAY_HTTP_CONNECT_TIMEOUT_MS
-                readTimeout = 20_000
-                setRequestProperty("Authorization", "Bearer ${config.token}")
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("Accept", "application/json")
-                doOutput = true
-            }
             val payload = JSONObject().apply {
                 put("channel", channelCode.uppercase())
                 put("chat_jid", chatJid.trim())
@@ -267,33 +257,33 @@ object RelayBridgeClient {
                 if (replyToSender.isNotBlank()) put("reply_to_sender", replyToSender.trim())
                 if (replyToText.isNotBlank()) put("reply_to_text", replyToText.trim().take(240))
             }
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val (code, raw) = postRelayText(
+                "${config.baseUrl}/api/relay/send", config.token, payload.toString(),
+            )
             if (code !in 200..299) {
                 return RelaySendResult(
                     ok = false,
                     channel = channelCode,
-                    error = parseErrorDetail(raw).ifBlank { "HTTP $code" },
+                    error = if (code in 400..499) parseErrorDetail(raw).ifBlank { "HTTP $code" }
+                        else "$uncertain (HTTP $code)",
                 )
             }
             val obj = JSONObject(raw)
+            if (!obj.optBoolean("ok", false)) {
+                val reason = obj.optNonNullString("error").ifBlank { uncertain }
+                return RelaySendResult(false, channelCode, error = reason)
+            }
             RelaySendResult(
-                ok = obj.optBoolean("ok", true),
+                ok = true,
                 channel = obj.optNonNullString("channel").ifBlank { channelCode },
                 chatJid = obj.optNonNullString("chat_jid"),
                 msgId = obj.optNonNullString("msg_id"),
                 ts = obj.optLong("ts", 0L),
             )
-        } catch (t: Throwable) {
-            RelaySendResult(
-                ok = false,
-                channel = channelCode,
-                error = t.message ?: t.javaClass.simpleName,
-            )
-        } finally {
-            conn?.disconnect()
+        } catch (e: RelayConnectionException) {
+            RelaySendResult(false, channelCode, error = e.message.orEmpty())
+        } catch (e: Exception) {
+            RelaySendResult(false, channelCode, error = uncertain)
         }
     }
 
