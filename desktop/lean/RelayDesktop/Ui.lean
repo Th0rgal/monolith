@@ -85,6 +85,8 @@ def widCycleChannel : Nat := 301
 /-- The composer must be text-input entity `1` (`LeanUI.isTextInputEntity`) so the runtime
 routes committed text, IME and Return to it; `2` is its send button. -/
 def widComposerInput : Nat := 1
+/-- LeanUI reserves 701 for the native search text input. -/
+def widSearchInput : Nat := 701
 def widRestoreSend : Nat := 9901
 def widSendBtn : Nat := 2
 def widCancelReply : Nat := 304
@@ -1707,7 +1709,8 @@ def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
     atlas := acP
     scene := scene ++ pOut.prims
     hits := pOut.hitRegionsSub
-    focusOrder := pOut.focusableOrder
+    -- Arrow selection lives in PaletteState. Rows stay clickable without taking IME focus.
+    focusOrder := [widSearchInput]
 
   return (atlas, 0x00000000, scene, hits, focusOrder)
 

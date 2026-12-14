@@ -742,6 +742,11 @@ private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
   else
     w
 
+private def searchFocusChange (before after : WindowApp) (_ : Event) : Option Nat :=
+  if before.ui.kitPalette.isOpen == after.ui.kitPalette.isOpen then none
+  else if after.ui.kitPalette.isOpen then some Ui.widSearchInput
+  else some Ui.widComposerInput
+
 private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
     (w : WindowApp) (ev : Event) : WindowApp × Damage :=
   let sc := max 1 rt.wayland.scale120
@@ -860,6 +865,7 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       match filtered[idx]? with
       | some it => (applyPaletteChoice w it, full)
       | none => (w, none)
+    else if w.ui.kitPalette.isOpen then (w, none)
     else
       (stepHitActivate w hid, full)
   | .key sym mods kst =>
@@ -872,8 +878,11 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       | some it => (applyContextMenuChoice w1 it, full)
       | none => (w1, full)
     else
-      let catalog := Ui.buildPaletteCatalog w.ui theme
-      let filtered := w.ui.kitPalette.filterItems catalog
+      -- Typing already filters at render time. Only navigation and activation need results here.
+      let filtered := if w.ui.kitPalette.isOpen &&
+          [0xff0d, 0xff8d, 0xff52, 0xff97, 0xff54, 0xff99, 0xff57].contains sym then
+        w.ui.kitPalette.filterItems (Ui.buildPaletteCatalog w.ui theme)
+      else #[]
       let (pal', chosen?, consumed) := w.ui.kitPalette.onKey filtered sym mods (kst == .repeated)
       if consumed then
         let w1 := { w with ui := { w.ui with kitPalette := pal' } }
@@ -1071,6 +1080,19 @@ def runSelfTest : IO Unit := do
       let (_, _, scene, hits, _) ← Ui.composeRelayScene (toTreeShaper fonts) atlas0 1280 800 120 (demoRelayState isDark true)
       unless scene.size > 80 && hits.length >= 14 do
         throw <| IO.userError s!"relay-shell self-test: scene under-populated (dark={isDark}, prims={scene.size}, hits={hits.length})"
+      let initial : Runtime.RuntimeState WindowApp := {
+        app := { ui := reduce routed (.setComposerText "draft") }
+        focus := { owner := some Ui.widComposerInput }, focusableOrder := [Ui.widComposerInput] }
+      let opened := Runtime.applyEventBatch initial #[.key 0x46 9 .pressed] stepWindowEvent searchFocusChange
+      let (_, _, _, _, order) ← Ui.composeRelayScene (toTreeShaper fonts) atlas0 1280 800 120 opened.app.ui
+      let ready := { opened with focusableOrder := order, pendingFocusTarget := none, imeCyclePending := false }
+      let typed := Runtime.applyEventBatch ready #[.text "Cl", .imeBatch 0 0 "aire" "" 0 0]
+        stepWindowEvent searchFocusChange
+      unless typed.app.ui.kitPalette.query == "Claire" && typed.app.ui.composer.text == "draft" do
+        throw <| IO.userError "search did not receive committed text after rendering"
+      let closed := Runtime.applyEventBatch typed #[.key 0xff1b 0 .pressed] stepWindowEvent searchFocusChange
+      unless !closed.app.ui.kitPalette.isOpen && closed.focus.owner == some Ui.widComposerInput do
+        throw <| IO.userError "search did not return focus to the composer"
   finally
     fonts.close
   IO.println "relay-shell self-test: ok (operational tokens + stealth read + SMS reconnect outbox + JSON + Dark/Light scene)"
@@ -1325,6 +1347,7 @@ def runInteractive : IO Unit := do
         | none => some 1
 
     let rtFinal ← Runtime.runWindow rt0 stepWindowEvent viewFrame
+      (focusChange := searchFocusChange)
       (pollFrame := pollFrame) (images := fun w => w.atlas.toImageStore)
       (cursorShape := relayCursorShape)
       (animationVisible := fun rt => up || rt.app.sending.isSome)
