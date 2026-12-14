@@ -208,6 +208,12 @@ def ContactSummary.replyChannel (c : ContactSummary) : Channel :=
   | some ch => if c.channels.contains ch then ch else c.lastChannel
   | none => c.lastChannel
 
+structure DraftFile where
+  contactId : Nat
+  path : String
+  preview : String := ""
+  deriving Repr, Inhabited, BEq
+
 /-- Complete pure state of Relay Desktop. -/
 structure RelayState where
   isDark : Bool := true
@@ -229,6 +235,10 @@ structure RelayState where
   composerChannel : Channel := .telegram
   manualChannel : Bool := false
   localSends : List LocalSend := []
+  draftFiles : List DraftFile := []
+  savedDrafts : List (Nat × String) := []
+  uploading : Nat := 0
+  fileError : Option (Nat × String) := none
   composer : LeanUI.Widgets.ComposerBuffer := relayComposer
   composerFocused : Bool := true
   newRecipientOpen : Bool := false
@@ -326,6 +336,15 @@ inductive RelayAction where
   | escape
   deriving Repr
 
+/-- Keep the caption with its conversation even if a picker or upload is still open. -/
+def RelayState.switchDraft (st : RelayState) (cid : Nat) : RelayState :=
+  if cid == st.activeContactId then st else
+  let text := (st.savedDrafts.lookup cid).getD ""
+  let saved := st.savedDrafts.filter (fun d => d.1 != cid && d.1 != st.activeContactId)
+  let saved := if st.activeContactId == 0 || st.composer.text.isEmpty then saved
+    else (st.activeContactId, st.composer.text) :: saved
+  { st with savedDrafts := saved, composer := relayComposer.insertText text, replyDraft := none }
+
 /-- Non-recursive stealth-read contact selection helper shared by `.selectContact` and `.selectRosterRow`. -/
 def selectContactCore (st : RelayState) (cid : Nat) : RelayState :=
   let contacts' := st.contacts.map fun c =>
@@ -336,7 +355,7 @@ def selectContactCore (st : RelayState) (cid : Nat) : RelayState :=
     match contacts'.find? (·.id == cid) with
     | some c => c.replyChannel
     | none => st.composerChannel
-  { st with
+  { (st.switchDraft cid) with
     activeContactId := cid
     showBridgeSheet := false
     contacts := contacts'

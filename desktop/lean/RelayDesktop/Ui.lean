@@ -89,6 +89,7 @@ def widRestoreSend : Nat := 9901
 def widSendBtn : Nat := 2
 def widCancelReply : Nat := 304
 def widAttachFile : Nat := 305
+def widRemoveFile : Nat := 306
 def widSetChanWa : Nat := 310
 def widSetChanSg : Nat := 311
 def widSetChanTg : Nat := 312
@@ -1462,7 +1463,8 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
     -- 3. Composer: lean-ui's shared Orb pill (`buildComposerWidget`, 42px) plus a Relay
     -- under-row (`via <Channel> ⌄`, offline-SMS hint), with an optional reply chip above.
     let hasReply := st.replyDraft.isSome
-    let composerH : Nat := 10 + 42 + 30 + (if hasReply then 30 else 0)
+    let files := st.draftFiles.filter (·.contactId == st.activeContactId)
+    let composerH : Nat := (if files.isEmpty then 0 else 44) + 10 + 42 + 30 + (if hasReply then 30 else 0)
     let timelineH : Nat := stageH - min stageH (35 + smsStripH + composerH)
 
     let contactName := activeC.map (·.displayName) |>.getD ""
@@ -1509,6 +1511,27 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
       { Theme.mutedText theme with
         sizeSub := pxToSub 12, lineHeightSub := pxToSub 18, weight := w, color := col }
 
+    let fileRow : List WidgetNode :=
+      if files.isEmpty then [] else
+      let chipW := min 216 ((colW - 12) / files.length)
+      let chips := files.zipIdx.map fun (file, i) =>
+        let name := (file.path.splitOn "/").getLast?.getD "File"
+        let thumb := match texLookup file.preview with
+          | some src => WidgetNode.mk none false false
+              (BoxStyle.row 0 |>.withFixedSize (pxToSub 32) (pxToSub 32))
+              (.image 0 src (pxToSub 6) atlasGen) []
+          | none => icon "file" pal.textMuted 17
+        let removeId := widRemoveFile + i
+        WidgetNode.rrect
+          (BoxStyle.row (pxToSub 4) |>.withAlign .center |>.withJustify .spaceBetween
+            |>.withPadding (symPad (pxToSub 4) 0)
+            |>.withFixedSize (pxToSub chipW) (pxToSub 40))
+          pal.elevatedSurface (CornerRadii.uniform (pxToSub 9)) BorderStyle.none
+          [thumb, measuredLabel (pxToSub 18) [unshapedRun (metaSt pal.textPrimary)
+            (truncateChars name ((chipW - 72) / 8))],
+           iconButton removeId "close" 20 20 10 pal.textMuted pal.textStrong (st.hoveredHitId == some removeId)]
+      [WidgetNode.box (BoxStyle.row (pxToSub 6) |>.withAlign .center
+        |>.withFixedSize (pxToSub colW) (pxToSub 44)) chips]
     let replyChip : List WidgetNode :=
       match st.replyDraft with
       | some rd =>
@@ -1540,7 +1563,11 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
             (.vectorIcon WidgetNode.downChevronPaths pal.textMuted) [] ]
         (some widCycleChannel)
     let hint : List WidgetNode :=
-      if st.localSends.any (fun x => x.message.contactId == st.activeContactId &&
+      if st.uploading == st.activeContactId then
+        [measuredLabel (pxToSub 18) [unshapedRun (metaSt pal.textSecondary) "Sending attachments…"]]
+      else if let some (_, err) := st.fileError.filter (fun e => e.1 == st.activeContactId) then
+        [measuredLabel (pxToSub 18) [unshapedRun (metaSt pal.warning) (truncateChars err ((colW - 140) / 7))]]
+      else if st.localSends.any (fun x => x.message.contactId == st.activeContactId &&
           (x.message.delivery == .failed || x.message.delivery == .unconfirmed)) then
         if st.composer.text.isEmpty && st.replyDraft.isNone && st.composer.imePreeditText.isEmpty then
           [pillButton widRestoreSend 128 23 pal.elevatedSurface pal.borderSubtle pal.warning "Restore draft" true theme]
@@ -1573,7 +1600,7 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
     let composerBar :=
       WidgetNode.box
         (BoxStyle.col 0 |>.withAlign .center |>.withFixedSize (pxToSub chatW) (pxToSub composerH))
-        (replyChip ++ [pillDock])
+        (replyChip ++ fileRow ++ [pillDock])
 
     WidgetNode.box
       (BoxStyle.col 0 |>.withFixedSize (pxToSub chatW) (pxToSub stageH))

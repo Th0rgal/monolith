@@ -228,7 +228,7 @@ def applySnapshotJson (st : RelayState) (raw : String) (nowMs : Nat := 0) : Rela
         let pendingSms := jNat j "pending_sms_count" 0
         let activeChanged := activeCid != st.activeContactId
         let keepManual := !activeChanged && st.manualChannel
-        let keepDraft := !activeChanged && (!st.composer.text.isEmpty || !st.composer.imePreeditText.isEmpty || st.replyDraft.isSome)
+        let keepDraft := !activeChanged && ((st.draftFiles.any (·.contactId == activeCid)) || !st.composer.text.isEmpty || !st.composer.imePreeditText.isEmpty || st.replyDraft.isSome)
         let nextChan :=
           match contacts.find? (·.id == activeCid) with
           | some c =>
@@ -243,7 +243,7 @@ def applySnapshotJson (st : RelayState) (raw : String) (nowMs : Nat := 0) : Rela
           if st.selection.selected.length > 1 then st.selection
           else if activeCid > 0 then st.selection.plainClick (toString activeCid)
           else st.selection
-        ({ st with
+        ({ (st.switchDraft activeCid) with
            contacts := contacts
            activeContactId := activeCid
            messages := msgs
@@ -466,7 +466,10 @@ structure WindowApp where
   pendingOpenUrl : Option String := none
   pendingOpenMedia : Option String := none
   pendingSaveMedia : Option String := none
-  pendingAttachPick : Bool := false
+  pendingAttachPick : Nat := 0
+  picking : Option (Nat × Task (Except IO.Error String)) := none
+  mediaQueue : List (DraftFile × Channel × String) := []
+  upload : Option (Task (Except IO.Error String)) := none
   atlas : ImageAtlas := {}
   /-- Last logical pointer position, used to anchor the `•••` thread menu & route scroll events. -/
   pointerX : Int := 0
@@ -476,6 +479,9 @@ structure WindowApp where
 /-- Incrementally pack any newly-synced avatar or media `.rgba` files into the single GPU atlas. -/
 private def syncImageCache (w : WindowApp) : IO (WindowApp × Bool) := do
   let mut paths : List String := []
+  for file in w.ui.draftFiles do
+    if !file.preview.isEmpty && (w.atlas.lookup file.preview).isNone then
+      paths := file.preview :: paths
   for c in w.ui.contacts do
     if !c.avatarPath.isEmpty && (w.atlas.lookup c.avatarPath).isNone then
       paths := c.avatarPath :: paths
@@ -564,7 +570,16 @@ private def applyContextMenuChoice (w : WindowApp) (it : MenuItem) : WindowApp :
 private def triggerComposerSend (w : WindowApp) : WindowApp :=
   let st := w.ui
   let body := st.composer.text.trimAscii.toString
-  if body.isEmpty || st.activeContactId == 0 || !st.composer.imePreeditText.isEmpty then w
+  let files := st.draftFiles.filter (·.contactId == st.activeContactId)
+  if st.activeContactId == 0 || !st.composer.imePreeditText.isEmpty then w
+  else if !files.isEmpty then
+    if st.uploading != 0 then w
+    else if st.composerChannel == .sms then
+      { w with ui := { st with fileError := some (st.activeContactId, "Choose Telegram, Signal or WhatsApp") } }
+    else
+      let queue := files.zipIdx.map fun (file, i) => (file, st.composerChannel, if i == 0 then body else "")
+      { w with mediaQueue := queue, ui := { st with uploading := st.activeContactId, fileError := none } }
+  else if body.isEmpty then w
   else
     let m : ChatMessage := {
       id := st.nextLocalMsgId, contactId := st.activeContactId, channel := st.composerChannel
@@ -689,7 +704,15 @@ private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
   else if hid == Ui.widCancelReply then
     { w with ui := reduce st .cancelReply }
   else if hid == Ui.widAttachFile then
-    { w with pendingAttachPick := true }
+    if w.picking.isSome || st.uploading == st.activeContactId then w
+    else { w with pendingAttachPick := st.activeContactId }
+  else if hid >= Ui.widRemoveFile && hid < Ui.widRemoveFile + 3 then
+    let files := st.draftFiles.filter (·.contactId == st.activeContactId)
+    match files[hid - Ui.widRemoveFile]? with
+    | some file =>
+      if st.uploading == st.activeContactId then w
+      else { w with ui := { st with draftFiles := st.draftFiles.erase file, fileError := none } }
+    | none => w
   else if hid >= Ui.widMsgMediaBase then
     let mid := hid - Ui.widMsgMediaBase
     match st.messages.find? (·.id == mid) with
@@ -1014,6 +1037,21 @@ def runSelfTest : IO Unit := do
   unless routed.composerChannel == .telegram &&
       (applySnapshotJson (reduce routed (.setComposerChannel .sms)) incoming).1.composerChannel == .sms do
     throw <| IO.userError "last inbound channel or manual override lost"
+  let photo : DraftFile := ⟨7, "/photo.jpg", ""⟩
+  let doc : DraftFile := ⟨7, "/doc.pdf", ""⟩
+  let other : DraftFile := ⟨8, "/other.png", ""⟩
+  let staged := { routed with draftFiles := [photo, other, doc] }
+  let removed := stepHitActivate { ui := staged } Ui.widRemoveFile
+  unless removed.ui.draftFiles == [other, doc] && removed.mediaQueue.isEmpty &&
+      (triggerComposerSend removed).mediaQueue == [(doc, .telegram, "")] do
+    throw <| IO.userError "file removal or attachment-only send failed"
+  let batch := triggerComposerSend { ui := reduce staged (.setComposerText "caption") }
+  unless batch.mediaQueue == [(photo, .telegram, "caption"), (doc, .telegram, "")] &&
+      (triggerComposerSend batch).mediaQueue == batch.mediaQueue do
+    throw <| IO.userError "attachment recipient or caption mismatch"
+  let away := selectContactCore batch.ui 8
+  unless away.composer.text.isEmpty && (selectContactCore away 7).composer.text == "caption" do
+    throw <| IO.userError "attachment caption moved between contacts"
   let pending := (triggerComposerSend { ui := reduce routed (.setComposerText "test") }).ui
   let rejected := finishSend pending routed.nextLocalMsgId "{\"ok\":false,\"contacts\":[],\"active_contact_id\":7}"
   let polled := (applySnapshotJson rejected incoming).1
@@ -1170,22 +1208,51 @@ def runInteractive : IO Unit := do
             ]
             let _ ← callLocald sockPath req 2000
         catch _ => pure ()
-      if w.pendingAttachPick then
-        w := { w with pendingAttachPick := false }
-        if w.ui.activeContactId > 0 then
-          try
-            let cap := w.ui.composer.text.trimAscii.toString
-            let req := Json.mkObj [
-              ("op", .str "pick_and_send_media"),
-              ("contact_id", jNum w.ui.activeContactId),
-              ("channel", .str w.ui.composerChannel.code),
-              ("caption", .str cap)
-            ]
-            let _ ← callLocald sockPath req 2000
-            if !cap.isEmpty then
-              w := { w with ui := { w.ui with composer := clearedComposer w.ui.composer } }
-              dirty := true
-          catch _ => pure ()
+      if w.pendingAttachPick != 0 then
+        let cid := w.pendingAttachPick
+        w := { w with pendingAttachPick := 0 }
+        if (w.ui.draftFiles.filter (·.contactId == cid)).length >= 3 then
+          w := { w with ui := { w.ui with fileError := some (cid, "Attach up to three files") } }
+        else
+          let req := Json.mkObj [("op", .str "pick_media")]
+          let task ← IO.asTask (prio := .dedicated) (callLocald sockPath req 310000)
+          w := { w with picking := some (cid, task) }
+        dirty := true
+      if let some (cid, task) := w.picking then
+        if ← IO.hasFinished task then
+          let j := (Json.parse (task.get.toOption.getD "")).toOption.getD Json.null
+          let path := jStr j "file_path"
+          let file : DraftFile := ⟨cid, path, jStr j "preview"⟩
+          let files := w.ui.draftFiles
+          let next := if path.isEmpty || files.any (fun f => f.contactId == cid && f.path == path)
+            then files else files ++ [file]
+          let err := if jBool j "ok" then none else some (cid, jStr j "error" "Could not open picker")
+          w := { w with picking := none, ui := { w.ui with draftFiles := next, fileError := err } }
+          dirty := true
+      if let (file, ch, caption) :: rest := w.mediaQueue then
+        let cid := file.contactId
+        if let some task := w.upload then
+          if ← IO.hasFinished task then
+            let raw := task.get.toOption.getD ""
+            let j := (Json.parse raw).toOption.getD Json.null
+            if jBool j "ok" then
+              let st := w.ui
+              let clear := st.activeContactId == cid && st.composer.text.trimAscii.toString == caption
+              let saved := st.savedDrafts.filter fun d => d.1 != cid || d.2.trimAscii.toString != caption
+              let next := { st with draftFiles := st.draftFiles.erase file
+                                    savedDrafts := saved
+                                    uploading := if rest.isEmpty then 0 else cid
+                                    composer := if clear then clearedComposer st.composer else st.composer }
+              w := { w with upload := none, mediaQueue := rest, ui := next }
+            else
+              let err := jStr j "error" "Delivery unconfirmed. Check before retrying."
+              w := { w with upload := none, mediaQueue := []
+                            ui := { w.ui with uploading := 0, fileError := some (cid, err) } }
+            dirty := true
+        else
+          let req := mkRpcSendMedia cid ch file.path caption
+          let task ← IO.asTask (prio := .dedicated) (callLocald sockPath req 85000)
+          w := { w with upload := some task }
       -- Serialize sends off the render thread. A timeout is not permission to resend.
       if let some (mid, task) := w.sending then
         if ← IO.hasFinished task then
@@ -1261,7 +1328,7 @@ def runInteractive : IO Unit := do
       (pollFrame := pollFrame) (images := fun w => w.atlas.toImageStore)
       (cursorShape := relayCursorShape)
       (animationVisible := fun rt => up || rt.app.sending.isSome)
-      (animationPeriodMs := fun rt => if rt.app.sending.isSome then 80 else 1000)
+      (animationPeriodMs := fun rt => if rt.app.sending.isSome || rt.app.picking.isSome || rt.app.ui.uploading != 0 then 80 else 1000)
     Runtime.shutdownRuntime rtFinal
   finally
     fonts.close

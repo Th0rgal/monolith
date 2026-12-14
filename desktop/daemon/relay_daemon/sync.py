@@ -1064,7 +1064,7 @@ class RelaySyncEngine:
                 "caption": caption.strip(),
                 "data_b64": base64.b64encode(raw_bytes).decode("ascii"),
             },
-            timeout_sec=30.0,
+            timeout_sec=75.0,
         )
         if code != 200 or not isinstance(data, dict) or not data.get("ok"):
             return {"ok": False, "error": err or f"Gateway {ch} send_media failed"}

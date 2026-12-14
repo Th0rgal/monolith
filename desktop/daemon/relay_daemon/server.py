@@ -9,13 +9,14 @@ import signal
 import socket
 import socketserver
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
 
 from .store import RelayDesktopStore, default_data_dir
-from .sync import RelaySyncEngine
+from .sync import RelaySyncEngine, _encode_premul_rgba
 from .portal import portal_open_file, portal_save_file
 
 
@@ -41,6 +42,7 @@ class RelayDaemonApp:
         peer_urls: Optional[list[str]] = None,
         background_poll_sec: float = 4.0,
     ) -> None:
+        self.previews = tempfile.TemporaryDirectory(prefix="relay-previews-")
         self.store = RelayDesktopStore(db_path=db_path)
         self.engine = RelaySyncEngine(
             self.store,
@@ -198,23 +200,20 @@ class RelayDaemonApp:
                     ).start()
                 return {"ok": True}
 
-            if op == "pick_and_send_media":
-                cid = int(req.get("contact_id") or self._active_contact_id or 0)
-                ch = str(req.get("channel") or "SG")
-                cap = str(req.get("caption") or "")
-
-                def _pick_and_send() -> None:
-                    chosen = portal_open_file("Send photo or file via Relay")
-                    if chosen and cid > 0:
-                        self.engine.send_media(
-                            contact_id=cid,
-                            channel=ch,
-                            file_path=chosen,
-                            caption=cap,
-                        )
-
-                threading.Thread(target=_pick_and_send, daemon=True).start()
-                return {"ok": True}
+            if op == "pick_media":
+                chosen = portal_open_file("Attach photo or file")
+                if not chosen:
+                    return {"ok": True, "file_path": ""}
+                path = Path(chosen)
+                if not path.is_file() or not 0 < path.stat().st_size <= 15 * 1024 * 1024:
+                    return {"ok": False, "error": "Select a nonempty file up to 15 MB"}
+                preview = ""
+                encoded = _encode_premul_rgba(path.read_bytes(), 76, 76, square_crop=True)
+                if encoded:
+                    with tempfile.NamedTemporaryFile(dir=self.previews.name, suffix=".rgba", delete=False) as f:
+                        f.write(encoded[0])
+                        preview = f.name
+                return {"ok": True, "file_path": chosen, "preview": preview}
 
             if op == "react":
                 res = self.engine.send_reaction(
@@ -288,8 +287,6 @@ def serve_unix_socket(app: RelayDaemonApp, socket_path: Path) -> None:
 
 
 def run_self_test() -> int:
-    import tempfile
-
     with tempfile.TemporaryDirectory(prefix="relay_locald_test_") as td:
         tmp = Path(td)
         sent_peer_sms: list[dict[str, Any]] = []
@@ -407,6 +404,29 @@ def run_self_test() -> int:
                 with _PILImage.open(args[args.index("-i") + 1]) as icon:
                     assert icon.getpixel((0, 0)) == (255, 0, 0, 128)
         app.store.set_pinned(cid, False)
+
+        with patch(__name__ + ".portal_open_file") as picker, patch.object(app.engine, "send_media") as upload:
+            picker.return_value = None
+            assert app.handle_rpc({"op": "pick_media"})["file_path"] == ""
+            document = tmp / "draft.pdf"
+            document.write_bytes(b"test document")
+            picker.return_value = str(document)
+            assert app.handle_rpc({"op": "pick_media"}) == {
+                "ok": True, "file_path": str(document), "preview": "",
+            }
+            if _PILImage is not None:
+                picker.return_value = str(avatar.with_suffix(".png"))
+                picked = app.handle_rpc({"op": "pick_media"})
+                assert Path(picked["preview"]).stat().st_size == 4 + 76 * 76 * 4
+            upload.assert_not_called()
+            upload.return_value = {"ok": False, "error": "offline"}
+            failed = app.handle_rpc({
+                "op": "send_media", "contact_id": cid, "channel": "TG",
+                "file_path": str(document), "caption": "Draft",
+            })
+            assert not failed["ok"] and failed["error"] == "offline"
+            upload.assert_called_once_with(contact_id=cid, channel="TG", file_path=str(document), caption="Draft")
+
         r_sel = app.handle_rpc({"op": "select_contact", "contact_id": cid})
         c_after = r_sel["contacts"][0]
         assert c_after["unread_local"] == 0 and c_after["has_unacked_remote"] is True

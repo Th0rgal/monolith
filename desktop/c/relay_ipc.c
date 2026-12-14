@@ -28,7 +28,7 @@ LEAN_EXPORT lean_obj_res relay_locald_request(b_lean_obj_arg sock_path_obj,
         return lean_io_result_mk_ok(lean_mk_string(""));
     }
 
-    uint32_t tms = timeout_ms < 100 ? 100 : (timeout_ms > 25000 ? 25000 : timeout_ms);
+    uint32_t tms = timeout_ms < 100 ? 100 : (timeout_ms > 310000 ? 310000 : timeout_ms);
     struct timeval tv;
     tv.tv_sec = (time_t)(tms / 1000);
     tv.tv_usec = (suseconds_t)((tms % 1000) * 1000);
