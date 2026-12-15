@@ -1981,7 +1981,7 @@ private fun RelayThreadView(
                     val prevIsReaction = prev != null && !prev.isOutgoing && prev.kind == RelayAttachments.Kind.TEXT && RelayReactions.parseReaction(prev.body) != null
                     val nextIsReaction = next != null && !next.isOutgoing && next.kind == RelayAttachments.Kind.TEXT && RelayReactions.parseReaction(next.body) != null
 
-                    val groupedWithPrev = prev != null &&
+                    val groupedWithPrev = prev != null && prev.kind != RelayAttachments.Kind.CALL &&
                         !showDateDivider &&
                         !showUnreadDivider &&
                         !showChannelSwitch &&
@@ -1991,7 +1991,7 @@ private fun RelayThreadView(
                         prev.sender.equals(m.sender, ignoreCase = true) &&
                         (m.timestamp - prev.timestamp) in 0L..180_000L
 
-                    val groupedWithNext = next != null &&
+                    val groupedWithNext = next != null && next.kind != RelayAttachments.Kind.CALL &&
                         (idx + 1) != firstUnreadIdx &&
                         isSameDay(m.timestamp, next.timestamp) &&
                         (!isMultiChannel || m.channel == next.channel) &&
@@ -2063,6 +2063,19 @@ private fun RelayThreadView(
                     val isUnseenBySender = !m.isOutgoing && !isUnreadByMe && !m.isReadReceiptSent
                     val isHighlighted = highlightedMessageId == m.id
                     val timeStr = timeFmt.format(Date(m.timestamp))
+                    if (m.kind == RelayAttachments.Kind.CALL) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("☎︎  ", color = if (m.body.startsWith("Missed")) palette.red else palette.fgMuted)
+                            Text(m.body, fontFamily = OrbBodyFontFamily, fontSize = 13.sp, color = palette.fgStrong)
+                            Text("   $timeStr · ${m.channel.code}", fontFamily = OrbMonoFontFamily,
+                                fontSize = 11.sp, color = palette.fgMuted)
+                        }
+                        return@itemsIndexed
+                    }
 
                     // Fallback compact muted pill ONLY for orphaned reactions whose target message isn't in view
                     if (reactionParsed != null) {
@@ -2106,10 +2119,11 @@ private fun RelayThreadView(
 
                     // v2 (Orb transcript + Signal calm): incoming text sits on the canvas with a
                     // 3dp accent rail while unread; outgoing is an Orb user card (radius 10, hairline).
-                    val bubbleBg = if (m.isOutgoing) palette.outgoingBubble else Color.Transparent
+                    val sticker = m.kind == RelayAttachments.Kind.IMAGE && RelayAttachments.isSticker(m.body)
+                    val bubbleBg = if (m.isOutgoing && !sticker) palette.outgoingBubble else Color.Transparent
                     val bubbleBorder: Color? = when {
                         isHighlighted -> palette.blue
-                        m.isOutgoing -> palette.outgoingBorder
+                        m.isOutgoing && !sticker -> palette.outgoingBorder
                         else -> null
                     }
                     val bubbleBorderWidth = if (isHighlighted) 1.25.dp else 0.75.dp
@@ -2145,7 +2159,7 @@ private fun RelayThreadView(
                     }
 
                     val bubbleMaxWidth = if (isGroupThread && !m.isOutgoing) 278.dp else 310.dp
-                    val showTimestamp = !groupedWithNext || hasEditHistory || isUnreadByMe
+                    val showTimestamp = sticker || !groupedWithNext || hasEditHistory || isUnreadByMe
                     val isShortSingleLineText = !hasReplyQuote &&
                         !hasEditHistory &&
                         m.kind == RelayAttachments.Kind.TEXT &&
@@ -3246,6 +3260,7 @@ private fun RelayMessageBubbleContent(
         isAvailable && mediaFile != null && (message.kind == RelayAttachments.Kind.IMAGE || message.kind == RelayAttachments.Kind.VIDEO) -> {
             val context = LocalContext.current
             val isVideo = message.kind == RelayAttachments.Kind.VIDEO
+            val sticker = !isVideo && RelayAttachments.isSticker(message.body)
             val imageRequest = remember(mediaFile.absolutePath) {
                 ImageRequest.Builder(context)
                     .data(mediaFile)
@@ -3254,11 +3269,11 @@ private fun RelayMessageBubbleContent(
                     .build()
             }
             Box(
-                modifier = Modifier
+                modifier = (if (sticker) Modifier.size(136.dp) else Modifier
                     .width(224.dp)
                     .heightIn(min = 132.dp, max = 224.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(palette.surfaceHover)
+                    .background(palette.surfaceHover))
                     .clickable {
                         context.startActivity(
                             Intent(context, SecureImageActivity::class.java)
@@ -3266,14 +3281,18 @@ private fun RelayMessageBubbleContent(
                         )
                     },
             ) {
-                AsyncImage(
-                    model = imageRequest,
-                    contentDescription = if (isVideo) "Video preview" else "Attachment",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 132.dp, max = 224.dp),
-                )
+                if (sticker && android.os.Build.VERSION.SDK_INT >= 28) {
+                    RelaySticker(mediaFile)
+                } else {
+                    AsyncImage(
+                        model = imageRequest,
+                        contentDescription = if (sticker) "Sticker" else if (isVideo) "Video preview" else "Attachment",
+                        contentScale = if (sticker) ContentScale.Fit else ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 132.dp, max = 224.dp),
+                    )
+                }
                 if (isVideo) {
                     Box(
                         modifier = Modifier
@@ -3323,7 +3342,7 @@ private fun RelayMessageBubbleContent(
                 }
             }
             val cleanedCaption = cleanMediaCaption(message.body)
-            if (cleanedCaption.isNotEmpty()) {
+            if (!sticker && cleanedCaption.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 LinkifiedMessageText(text = cleanedCaption, palette = palette)
             }
@@ -3736,6 +3755,7 @@ private fun attachmentKindLabel(kind: RelayAttachments.Kind): String = when (kin
     RelayAttachments.Kind.VIDEO -> "Video"
     RelayAttachments.Kind.AUDIO -> "Audio"
     RelayAttachments.Kind.DOCUMENT -> "Document"
+    RelayAttachments.Kind.CALL -> "Call"
     RelayAttachments.Kind.TEXT -> "Media"
 }
 

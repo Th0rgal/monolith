@@ -146,6 +146,7 @@ structure ChatMessage where
   isOutgoing : Bool := false
   isReadLocally : Bool := true
   isReadReceiptSent : Bool := true
+  isCall : Bool := false
   delivery : DeliveryState := .sent
   replyToSender : String := ""
   replyToText : String := ""

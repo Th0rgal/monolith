@@ -326,6 +326,8 @@ def run_self_test() -> int:
                 if not mobile_online:
                     return 0, None, "offline"
                 return 200, {"ok": True, "device": "Motorola Razr 60 Ultra", "sms_ready": True}, ""
+            if "channel=CALLS" in url:
+                return 200, {"messages": [call]}, ""
             if "/relay/peer/messages?" in url:
                 return 200, {
                     "ok": True,
@@ -442,13 +444,26 @@ def run_self_test() -> int:
 
         # 2. Razr connects! Sync pulls mobile incoming + mobile-sent SMS (auto-merged into Claire Martin!)
         #    AND automatically transmits the queued Mac -> Razr SMS!
+        call = {"msg_id": "call:TG:1", "channel": "TG", "chat_jid": "tg:424242",
+                "chat_name": "Claire Martin", "text": "Incoming video call",
+                "ts_ms": int(time.time() * 1000) - 30000}
         mobile_online = True
         r2 = app.handle_rpc({"op": "sync"})
         assert r2["ok"] and r2["pending_sms_count"] == 0
         assert len(sent_peer_sms) == 1 and sent_peer_sms[0]["text"] == "Queued from Mac"
         assert len(r2["contacts"]) == 1  # TG + SMS merged under Claire Martin!
         assert set(r2["contacts"][0]["channels"]) == {"TG", "SMS"}
-        assert len(r2["messages"]) == 4  # TG in + SMS in + SMS sent-from-Razr + SMS sent-from-Mac!
+        assert len(r2["messages"]) == 5
+        calls = [m for m in r2["messages"] if m["is_call"]]
+        assert len(calls) == 1 and calls[0]["is_read_receipt_sent"]
+        call["text"] = "Missed video call"
+        replay = app.handle_rpc({"op": "sync"})
+        assert [(m["id"], m["body"]) for m in replay["messages"] if m["is_call"]] == [
+            (calls[0]["id"], "Missed video call")]
+        call["msg_id"] = "call:TG:2"
+        call["ts_ms"] += 2000
+        repeated = app.handle_rpc({"op": "sync"})
+        assert len([m for m in repeated["messages"] if m["is_call"]]) == 2
         sms_bridge = next(b for b in r2["bridges"] if b["channel"] == "SMS")
         assert sms_bridge["connected"] is True
 

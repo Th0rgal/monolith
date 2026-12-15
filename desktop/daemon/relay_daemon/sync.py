@@ -537,6 +537,23 @@ class RelaySyncEngine:
                                 inserted_count += 1
                     if max_ms > peer_since_ms:
                         self.store.set_meta("peer_sms_since_ms", str(max_ms))
+                # Calls have their own cursor. Replay the ringing window to catch a
+                # later missed-call update even after the desktop has gone offline.
+                cursor = int(self.store.get_meta("peer_calls_ms", "0") or 0)
+                since = max(0, cursor - 180_000)
+                code, payload, _ = self._http(
+                    f"{peer_base}/relay/peer/messages?since_ms={since}&channel=CALLS&limit=300",
+                    token=tok, method="GET", timeout_sec=5.0,
+                )
+                if code == 200 and isinstance(payload, dict):
+                    for call in payload.get("messages") or []:
+                        if not isinstance(call, dict) or not str(call.get("msg_id")).startswith("call:"):
+                            continue
+                        if self.store.ingest_remote_message(call):
+                            inserted_count += 1
+                        cursor = max(cursor, int(call.get("ts_ms") or 0))
+                    if cursor:
+                        self.store.set_meta("peer_calls_ms", str(cursor))
                 # Direct peer-to-peer favorites sync with Razr (works even if Spark gateway hasn't enabled /api/relay/favorites)
                 self._last_peer_base = peer_base
                 pf_code, pf_data, _ = self._http(

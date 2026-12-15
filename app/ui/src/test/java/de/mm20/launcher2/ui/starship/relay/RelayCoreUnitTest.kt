@@ -8,6 +8,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RelayCoreUnitTest {
+    @Test
+    fun callNotificationsRequireDirectionOrMissedEvidence() {
+        assertNull(RelayCalls.label("Outgoing voice call", false, false, false))
+        assertNull(RelayCalls.label("Ongoing call", false, false, false))
+        assertEquals("Missed video call", RelayCalls.label("Appel vidéo manqué", false, false, false))
+        assertEquals("Incoming voice call", RelayCalls.label("", false, true, false))
+        assertEquals("Missed call", RelayCalls.label("", true, false, false))
+    }
+
+    @Test
+    fun stickerMarkersAreWholeLabels() {
+        for (channel in listOf(RelayChannel.WHATSAPP, RelayChannel.SIGNAL, RelayChannel.TELEGRAM)) {
+            for (label in listOf("💟 Sticker", "[Sticker]", "Sent a sticker", "Autocollant")) {
+                assertTrue(RelayAttachments.isSticker(label))
+                assertEquals(RelayAttachments.Kind.IMAGE, RelayAttachments.classify(channel, label).kind)
+            }
+        }
+        assertFalse(RelayAttachments.isSticker("Sticker collection"))
+        assertFalse(RelayAttachments.isSticker("[Sticker] my caption"))
+    }
+
 
     private fun msg(
         id: Long,

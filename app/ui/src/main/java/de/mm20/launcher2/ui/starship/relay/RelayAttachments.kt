@@ -11,6 +11,7 @@ object RelayAttachments {
 
     enum class Kind(val dbValue: String) {
         TEXT("text"),
+        CALL("call"),
         IMAGE("image"),
         VIDEO("video"),
         AUDIO("audio"),
@@ -171,6 +172,12 @@ object RelayAttachments {
 
     private val PLAIN_TEXT = Attachment(Kind.TEXT, Ephemeral.NONE, State.FINAL)
 
+    private val stickerLabel = Regex(
+        """(?i)(?:💟\s*|sent (?:a )?|a envoyé un )?(?:sticker|autocollant)|\[sticker]""",
+    )
+
+    fun isSticker(body: String): Boolean = stickerLabel.matches(body.trim())
+
     fun classify(
         channel: RelayChannel,
         text: String?,
@@ -193,6 +200,9 @@ object RelayAttachments {
 
         if (hasNotificationImage) {
             return Attachment(Kind.IMAGE, ephemeral, State.AVAILABLE)
+        }
+        if (channel != RelayChannel.SMS && isSticker(trimmed)) {
+            return Attachment(Kind.IMAGE, ephemeral, State.PLACEHOLDER)
         }
         if (trimmed.isEmpty()) return PLAIN_TEXT
 

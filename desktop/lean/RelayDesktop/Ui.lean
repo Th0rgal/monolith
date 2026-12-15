@@ -1010,11 +1010,13 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
     : WidgetNode × Nat :=
   let pal := theme.palette
   let colW := threadColW chatW
+  let sticker := ["💟 sticker", "sticker", "[sticker]", "sent a sticker", "autocollant",
+                  "a envoyé un autocollant", "a envoyé un sticker"].contains m.body.trimAscii.toString.toLower
   let sameRun (o? : Option ChatMessage) : Bool :=
     match o? with
-    | some o => o.isOutgoing == m.isOutgoing && o.sender == m.sender && dayOf o.timestampMs == dayOf m.timestampMs
+    | some o => !o.isCall && o.isOutgoing == m.isOutgoing && o.sender == m.sender && dayOf o.timestampMs == dayOf m.timestampMs
     | none => false
-  let runStart := !sameRun prev?
+  let runStart := sticker || !sameRun prev?
   let runEnd := !sameRun next?
   let newDay : Option Nat :=
     match dayOf m.timestampMs, prev? with
@@ -1031,23 +1033,24 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
   let maxTextW : Nat := if m.isOutgoing then (colW - actW) * 78 / 100 else colW - actW - 14
   let mediaInfo? := texLookup m.mediaPath
   let docInfo? := if mediaInfo?.isSome then none else extractDocumentInfo m.body m.mediaPath
-  let hideCaption := (mediaInfo?.isSome && isPhotoPlaceholderBody m.body) || docInfo?.isSome
+  let hideCaption := (mediaInfo?.isSome && (sticker || isPhotoPlaceholderBody m.body)) || docInfo?.isSome
+  let stickerSize (w h : Nat) := (max 1 (w * 152 / max 1 (max w h)), max 1 (h * 152 / max 1 (max w h)))
   let mediaNode : List WidgetNode :=
     match mediaInfo? with
     | some srcRect =>
       let iw := srcRect.w.toNat
       let ih := srcRect.h.toNat
-      let dispW := min 280 (max 64 (if m.mediaW > 0 then m.mediaW else iw))
-      let dispH := min 210 (max 64 (if m.mediaH > 0 then m.mediaH else ih))
+      let dispW := if sticker then (stickerSize iw ih).1 else min 280 (max 64 (if m.mediaW > 0 then m.mediaW else iw))
+      let dispH := if sticker then (stickerSize iw ih).2 else min 210 (max 64 (if m.mediaH > 0 then m.mediaH else ih))
       let imgWidget :=
         WidgetNode.rrect
           (BoxStyle.row 0 |>.withFixedSize (pxToSub dispW) (pxToSub dispH))
           0x00000000
-          (CornerRadii.uniform (pxToSub 12))
-          (BorderStyle.uniform (pxToSub 1) pal.borderSubtle)
+          (CornerRadii.uniform (pxToSub (if sticker then 0 else 12)))
+          (BorderStyle.uniform (pxToSub (if sticker then 0 else 1)) pal.borderSubtle)
           [ WidgetNode.mk none false false
               (BoxStyle.row 0 |>.withFixedSize (pxToSub dispW) (pxToSub dispH))
-              (.image 0 srcRect (pxToSub 11) atlasGen)
+              (.image 0 srcRect (pxToSub (if sticker then 0 else 11)) atlasGen)
               [] ]
           (some (widMsgMediaBase + m.id))
       [ WidgetNode.box (BoxStyle.row 0 |>.withPadding (Edges.trbl 0 0 (pxToSub (if hideCaption then 0 else 6)) 0))
@@ -1097,7 +1100,7 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
       | none => []
   let mediaH : Nat :=
     match mediaInfo? with
-    | some srcRect => min 210 (max 64 (if m.mediaH > 0 then m.mediaH else srcRect.h.toNat)) + (if hideCaption then 0 else 6)
+    | some srcRect => if sticker then (stickerSize srcRect.w.toNat srcRect.h.toNat).2 else min 210 (max 64 (if m.mediaH > 0 then m.mediaH else srcRect.h.toNat)) + (if hideCaption then 0 else 6)
     | none => if docInfo?.isSome then 48 else 0
   let lines := if hideCaption then [] else wrapTextLines m.body ((maxTextW - 24) / 7) 60
   let lineH : Nat := 20
@@ -1188,7 +1191,14 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
   let chTag := m.channel.code
 
   let (content, contentH) : WidgetNode × Nat :=
-    if m.isOutgoing then
+    if m.isCall then
+      let tint := if m.body.startsWith "Missed" then pal.danger else pal.textSecondary
+      (WidgetNode.box (BoxStyle.row (pxToSub 8) |>.withAlign .center |>.withJustify .center
+        |>.withFixedSize (pxToSub colW) (pxToSub 30))
+        [ measuredLabel (pxToSub 16) [unshapedRun (metaSt tint) "☎"]
+        , measuredLabel (pxToSub 16) [unshapedRun (metaSt pal.textPrimary) m.body]
+        , measuredLabel (pxToSub 16) [unshapedRun (metaSt pal.textSecondary) (m.timeLabel ++ " · " ++ chTag)] ], 30)
+    else if m.isOutgoing then
       let (cardBg, bd, bw) : Color × Color × Nat :=
         match m.delivery with
         | .queued => (pal.elevatedSurface, withAlpha pal.warning 0xA0, 1)
@@ -1210,7 +1220,7 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
             outRadii
             (BorderStyle.uniform (pxToSub bw) bd)
             (quoteNode ++ mediaNode ++ textColList)
-      let showMeta := runEnd || statusTag.isSome || m.edited
+      let showMeta := sticker || runEnd || statusTag.isSome || m.edited
       let metaTxt :=
         String.intercalate " · " ([m.timeLabel, chTag] ++ (if m.edited then ["edited"] else [])
           ++ (statusTag.map (·.1)).toList |>.filter (!·.isEmpty))
@@ -1264,14 +1274,14 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
       let inCardBd : Color :=
         if unread then withAlpha pal.accent (if theme.isDark then 0x60 else 0x48)
         else pal.borderSubtle
-      let isPurePhoto := hideCaption && !hasQuote && !runStart
+      let isPurePhoto := hideCaption && !hasQuote && (sticker || !runStart)
       let avColW : Nat := 30
       let inMaxW : Nat := colW - avColW - 14 - actW
       let inRadii : CornerRadii :=
         { topLeft := pxToSub 18, topRight := pxToSub 18, bottomRight := pxToSub 18, bottomLeft := pxToSub 5 }
       let inCard :=
         if isPurePhoto then
-          WidgetNode.box (BoxStyle.col 0) mediaNode
+          WidgetNode.box (BoxStyle.col 0) (headNode ++ mediaNode)
         else
           WidgetNode.rrect
             ({ (BoxStyle.col 0 |>.withPadding (symPad (pxToSub 14) (pxToSub 9))) with

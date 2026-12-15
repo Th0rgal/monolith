@@ -162,7 +162,7 @@ private def parseContactSummary (nowMs : Nat) (j : Json) : Option ContactSummary
       lastOutgoing := jBool j "last_outgoing" false
     }
 
-private def parseChatMessage (nowMs : Nat) (j : Json) : Option ChatMessage :=
+private def parseChatMessage (_nowMs : Nat) (j : Json) : Option ChatMessage :=
   let mid := jNat j "id" 0
   if mid == 0 then none
   else
@@ -174,7 +174,8 @@ private def parseChatMessage (nowMs : Nat) (j : Json) : Option ChatMessage :=
       channel := Channel.fromCode (jStr j "channel" "WA")
       sender := jStr j "sender" ""
       body := jStr j "body" ""
-      timeLabel := formatTimestampLabel tsMs nowMs
+      isCall := jBool j "is_call" false
+      timeLabel := jStr j "local_time" (formatTimestampLabel tsMs)
       timestampMs := tsMs
       isOutgoing := jBool j "is_outgoing" false
       isReadLocally := jBool j "is_read_locally" true

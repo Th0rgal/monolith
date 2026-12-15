@@ -70,3 +70,22 @@ nix build .#relay-desktop
 ./result/bin/relay-shell --self-test
 ./result/bin/relay-shell --headless-golden-suite /tmp/relay-goldens
 ```
+
+## Calls and stickers in the timeline
+
+Relay records incoming and missed call notifications from WhatsApp, Telegram and Signal on
+Android. Keep notification access enabled and allow the source apps to post call notifications.
+A ringing notification is an incoming attempt. A later missed notification can update it for
+up to two minutes without changing its original timestamp. Ending or dismissing a notification
+does not establish an answer, a decline or a duration. Ordinary chats that mention a call
+remain text. No phone log permission is needed and the OS call log is not imported.
+
+Desktop requests the call stream over the existing authenticated mobile peer endpoint with
+`channel=CALLS`. Its independent cursor overlaps the previous three minutes. The phone row ID
+and start time identify a call across retries, including rapid successive attempts. The desktop
+receives these events when the phone is reachable. The gateway does not archive them.
+
+The clients recognize whole sticker labels on image attachments. Android uses the platform
+image decoder for animated artwork on Android 9 and later. Desktop displays a still preview.
+Both depend on the provider supplying artwork. A Telegram animated or video sticker may arrive
+as a thumbnail. The ordinary attachment viewer opens on selection.

@@ -155,6 +155,52 @@ object RelayStore {
         _messagesVersion.value = maxOf(_messagesVersion.value + 1L, System.currentTimeMillis())
     }
 
+    // A missed notification commonly replaces the ringing notification with a new post time.
+    // Keep the original row and start time so both devices can update it idempotently.
+    @Synchronized
+    internal fun recordCall(
+        context: Context, channel: RelayChannel, caller: String, phone: String,
+        external: String, label: String, timestamp: Long,
+    ) {
+        val database = db(context)
+        val key = external.ifBlank { phone.ifBlank { caller } }
+        val identity = database.rawQuery(
+            """SELECT contact_id, conversation_key FROM identities WHERE channel=? AND
+               (external_key=? OR conversation_key=? OR (?='' AND lower(raw_title)=lower(?)))
+               ORDER BY (external_key=?) DESC, (conversation_key=?) DESC LIMIT 1""",
+            arrayOf(channel.code, key, key, external, caller, key, key),
+        ).use { if (it.moveToFirst()) it.getLong(0) to it.getString(1) else null }
+        val cid = identity?.first ?: findOrCreateContactForIdentity(
+            database, channel, key, caller, phone, external,
+        )
+        val missed = label.startsWith("Missed")
+        val previous = database.rawQuery(
+            """SELECT id, body FROM messages WHERE kind='call' AND contact_id=? AND channel=?
+               AND (timestamp=? OR (body LIKE 'Incoming%' AND timestamp BETWEEN ? AND ?))
+               ORDER BY timestamp DESC LIMIT 1""",
+            arrayOf(cid.toString(), channel.code, timestamp.toString(),
+                (timestamp - if (missed) 120_000L else 0L).toString(), timestamp.toString()),
+        ).use { if (it.moveToFirst()) it.getLong(0) to it.getString(1) else null }
+        if (previous != null) {
+            if (!missed || previous.second.startsWith("Missed")) return
+            val updated = if (label == "Missed call") previous.second.replaceFirst("Incoming", "Missed") else label
+            database.update("messages", ContentValues().apply { put("body", updated) },
+                "id=?", arrayOf(previous.first.toString()))
+        } else {
+            database.insertOrThrow("messages", null, ContentValues().apply {
+                put("contact_id", cid)
+                put("channel", channel.code)
+                put("conversation_key", identity?.second ?: key)
+                put("sender", caller)
+                put("body", label)
+                put("timestamp", timestamp)
+                put("kind", RelayAttachments.Kind.CALL.dbValue)
+                put("is_read_receipt_sent", 1)
+            })
+        }
+        notifyMessagesChanged()
+    }
+
     /**
      * Ingests an incoming notification message and returns the resolved `contactId`
      * (or `-1L` if ignored because the message was blank).
@@ -1426,7 +1472,7 @@ object RelayStore {
             database.rawQuery(
                 "SELECT $MESSAGE_COLUMNS FROM messages " +
                     "WHERE contact_id=? AND channel IN ('WA','TG','SG') " +
-                    "AND (media_path IS NULL OR media_path='') AND state != 'purged' " +
+                    "AND (media_path IS NULL OR media_path='') AND state != 'purged' AND kind != 'call' " +
                     "AND timestamp >= ? ORDER BY timestamp DESC LIMIT ?",
                 arrayOf(contactId.toString(), sinceMs.toString(), limit.toString()),
             )
@@ -1434,7 +1480,7 @@ object RelayStore {
             database.rawQuery(
                 "SELECT $MESSAGE_COLUMNS FROM messages " +
                     "WHERE channel IN ('WA','TG','SG') " +
-                    "AND (media_path IS NULL OR media_path='') AND state != 'purged' " +
+                    "AND (media_path IS NULL OR media_path='') AND state != 'purged' AND kind != 'call' " +
                     "AND timestamp >= ? ORDER BY timestamp DESC LIMIT ?",
                 arrayOf(sinceMs.toString(), limit.toString()),
             )
@@ -2042,12 +2088,17 @@ object RelayStore {
         val database = db(context)
         val cap = limit.coerceIn(1, 500)
         val cleanChannel = channelFilter.trim().uppercase()
-        val args = if (cleanChannel.isNotEmpty()) {
+        val calls = cleanChannel == "CALLS"
+        val args = if (!calls && cleanChannel.isNotEmpty()) {
             arrayOf(sinceMs.toString(), cleanChannel)
         } else {
             arrayOf(sinceMs.toString())
         }
-        val chClause = if (cleanChannel.isNotEmpty()) "AND m.channel = ?" else ""
+        val chClause = when {
+            calls -> "AND m.kind='call'"
+            cleanChannel.isNotEmpty() -> "AND m.channel = ?"
+            else -> ""
+        }
         val out = ArrayList<org.json.JSONObject>()
         database.rawQuery(
             """
@@ -2056,9 +2107,11 @@ object RelayStore {
                    c.display_name, c.is_pinned, c.is_archived,
                    COALESCE((SELECT i.phone_or_handle FROM identities i
                              WHERE i.contact_id = m.contact_id AND i.channel = m.channel
+                             AND (m.kind != 'call' OR i.conversation_key = m.conversation_key)
                              ORDER BY LENGTH(i.phone_or_handle) DESC LIMIT 1), '') AS phone_handle,
                    COALESCE((SELECT i.external_key FROM identities i
                              WHERE i.contact_id = m.contact_id AND i.channel = m.channel
+                             AND (m.kind != 'call' OR i.conversation_key = m.conversation_key)
                              ORDER BY LENGTH(i.external_key) DESC LIMIT 1), '') AS ext_key
             FROM messages m
             JOIN contacts c ON c.id = m.contact_id
@@ -2083,8 +2136,8 @@ object RelayStore {
                 val isArchived = cur.getInt(11) != 0
                 val phoneHandle = cur.getString(12).orEmpty()
                 val extKey = cur.getString(13).orEmpty()
-                val digits = normalizePhoneDigits(phoneHandle).ifBlank { normalizePhoneDigits(convKey) }
-                val chatJid = extKey.ifBlank { digits.ifBlank { convKey } }
+                val digits = normalizePhoneDigits(phoneHandle).ifBlank { if (calls) "" else normalizePhoneDigits(convKey) }
+                val chatJid = extKey.ifBlank { if (calls) convKey else digits.ifBlank { convKey } }
                 val dirTag = if (fromMe) "out" else "in"
                 val digest = java.security.MessageDigest.getInstance("SHA-256")
                     .digest("$ch|$dirTag|$chatJid|${tsMs / 1000L}|$body".toByteArray(Charsets.UTF_8))
@@ -2092,7 +2145,8 @@ object RelayStore {
                     .joinToString("") { "%02x".format(it) }
                 out.add(
                     org.json.JSONObject()
-                        .put("msg_id", "${ch.lowercase()}:$dirTag:${tsMs / 1000L}:$digest")
+                        .put("msg_id", if (calls) "call:$ch:$tsMs:${cur.getLong(0)}"
+                            else "${ch.lowercase()}:$dirTag:${tsMs / 1000L}:$digest")
                         .put("channel", ch)
                         .put("chat_jid", chatJid)
                         .put("chat_phone", digits)
