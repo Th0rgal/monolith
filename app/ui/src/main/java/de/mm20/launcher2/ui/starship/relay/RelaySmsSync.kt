@@ -152,7 +152,7 @@ object RelaySmsSync {
             val chatKey = digits.ifBlank { row.address }
 
             val inserted = if (row.type == Telephony.Sms.MESSAGE_TYPE_SENT) {
-                RelayStore.insertOutgoingMessage(
+                RelayStore.insertSyncedMessage(
                     context = context,
                     channel = RelayChannel.SMS,
                     chatJid = chatKey,
