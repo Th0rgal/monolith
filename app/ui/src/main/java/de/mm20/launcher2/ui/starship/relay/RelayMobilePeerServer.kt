@@ -311,7 +311,7 @@ object RelayMobilePeerServer {
                     val sinceMs = params["since_ms"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
                     val channelFilter = params["channel"]?.trim()?.uppercase().orEmpty()
                     val limit = params["limit"]?.toIntOrNull()?.coerceIn(1, 500) ?: 300
-                    runCatching { RelaySmsSync.syncBlocking(ctx, pushGateway = false) }
+                    if (channelFilter != "CALLS") runCatching { RelaySmsSync.syncBlocking(ctx, pushGateway = false) }
                     val exported = RelayStore.exportMessagesForSync(
                         context = ctx,
                         sinceMs = sinceMs,

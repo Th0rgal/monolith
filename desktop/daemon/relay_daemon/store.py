@@ -424,6 +424,7 @@ class RelayDesktopStore:
         from_me = bool(item.get("from_me", False))
         remote_id = str(item.get("msg_id") or "").strip()
 
+        is_call = remote_id.startswith("call:")
         react_emoji = str(item.get("reaction_emoji") or "").strip()
         react_target_raw = int(item.get("reaction_target_ts") or 0)
         react_remove = bool(item.get("reaction_remove", False))
@@ -536,10 +537,14 @@ class RelayDesktopStore:
             # 3. Exact remote_msg_id or 5-second body+direction deduplication
             if remote_id:
                 dup = conn.execute(
-                    "SELECT id, delivery_status FROM messages WHERE remote_msg_id = ? LIMIT 1",
+                    "SELECT id, delivery_status, body FROM messages WHERE remote_msg_id = ? LIMIT 1",
                     (remote_id,),
                 ).fetchone()
                 if dup is not None:
+                    if is_call and dup["body"].startswith("Incoming") and text.startswith("Missed"):
+                        conn.execute("UPDATE messages SET body=? WHERE id=?", (text, dup["id"]))
+                        conn.commit()
+                        return True
                     if dup["delivery_status"] in ("queued", "sending"):
                         conn.execute("UPDATE messages SET delivery_status = 'sent' WHERE id = ?", (int(dup["id"]),))
                         conn.commit()
@@ -554,7 +559,7 @@ class RelayDesktopStore:
                 """,
                 (contact_id, ch, 1 if from_me else 0, text, ts_ms),
             ).fetchall()
-            if near:
+            if near and not is_call:
                 row0 = near[0]
                 if row0["delivery_status"] in ("queued", "sending"):
                     conn.execute(
@@ -568,7 +573,7 @@ class RelayDesktopStore:
             # so a fresh desktop install only highlights genuinely recent unread threads.
             age_ms = max(0, int(time.time() * 1000) - ts_ms)
             read_local = 1 if (from_me or age_ms > 18 * 3600 * 1000) else 0
-            read_remote = 1 if (from_me or age_ms > 18 * 3600 * 1000) else 0
+            read_remote = 1 if (is_call or from_me or age_ms > 18 * 3600 * 1000) else 0
             delivery = "sent_mobile" if (from_me and ch == "SMS" and "out:smsq_" not in remote_id) else "sent"
 
             conn.execute(
@@ -1058,7 +1063,7 @@ class RelayDesktopStore:
     def list_messages_needing_media(self, contact_id: int = 0, limit: int = 30) -> list[dict[str, Any]]:
         media_sql = (
             "(body LIKE '%[Image]%' OR body LIKE '%[Photo]%' OR body LIKE '%Photo%' OR "
-            "body LIKE '%Sticker%' OR body LIKE '%🖼%' OR body LIKE '%📷%' OR body LIKE '%💌%' OR "
+            "body LIKE '%Sticker%' OR body LIKE '%autocollant%' OR body LIKE '%🖼%' OR body LIKE '%📷%' OR body LIKE '%💌%' OR "
             "body LIKE '%[Document]%' OR body LIKE '%[File]%' OR body LIKE '%📄%' OR body LIKE '%📎%')"
         )
         with self._lock, self._connect() as conn:
@@ -1277,6 +1282,8 @@ class RelayDesktopStore:
                             "is_read_locally": bool(r["is_read_locally"]),
                             "is_read_receipt_sent": bool(r["is_read_receipt_sent"]),
                             "delivery_status": str(r["delivery_status"]),
+                            "is_call": str(r["remote_msg_id"]).startswith("call:"),
+                            "local_time": time.strftime("%H:%M", time.localtime(r["timestamp_ms"] / 1000)),
                             "reply_to_sender": str(r["reply_to_sender"]),
                             "reply_to_text": str(r["reply_to_text"]),
                             "edited_at_ms": int(r["edited_at_ms"]),

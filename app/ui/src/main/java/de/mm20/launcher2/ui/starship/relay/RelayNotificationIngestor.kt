@@ -75,10 +75,40 @@ object RelayNotificationIngestor {
 
     private fun cacheKey(channel: RelayChannel, conversationKey: String) = "${channel.code}:$conversationKey"
 
+    private fun isCall(n: Notification) =
+        n.category == Notification.CATEGORY_CALL || n.category == Notification.CATEGORY_MISSED_CALL
+
+    @Suppress("DEPRECATION")
+    private fun recordCall(context: Context, sbn: StatusBarNotification, channel: RelayChannel) {
+        if (channel == RelayChannel.SMS) return
+        val n = sbn.notification
+        val extras = n.extras ?: return
+        val person = extras.getParcelable<android.app.Person>(Notification.EXTRA_CALL_PERSON)
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim()
+        val titleIsStatus = RelayCalls.label(title, false, false, false) != null &&
+            Regex("(?i)call|appel|chamada").containsMatchIn(title)
+        val caller = sanitizeDisplayName(person?.name?.toString() ?: if (titleIsStatus) text else title)
+        if (caller.isBlank() || caller.lowercase() in SYSTEM_NOISE_TITLES) return
+        val label = RelayCalls.label(
+            if (titleIsStatus) title else text,
+            n.category == Notification.CATEGORY_MISSED_CALL,
+            extras.getInt(Notification.EXTRA_CALL_TYPE) == Notification.CallStyle.CALL_TYPE_INCOMING,
+            extras.getBoolean(Notification.EXTRA_CALL_IS_VIDEO),
+        ) ?: return
+        val shortcut = n.shortcutId.orEmpty()
+        val external = resolveExternalKey(channel, shortcut)
+        val phone = person?.uri?.let { RelayAvatars.resolvePhoneFromPersonUri(context, it) }
+            .orEmpty().ifBlank { resolvePhoneOrHandle(context, channel, shortcut, caller, null) }
+        RelayStore.recordCall(context, channel, caller, phone, external, label,
+            n.`when`.takeIf { it in 1..sbn.postTime } ?: sbn.postTime)
+    }
+
     fun onNotificationPosted(context: Context, sbn: StatusBarNotification) {
         val channel = RelayChannel.fromPackage(sbn.packageName) ?: return
         val notif = sbn.notification ?: return
         if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        if (isCall(notif)) return recordCall(context, sbn, channel)
         if ((notif.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
 
         val extras = notif.extras ?: return
@@ -305,6 +335,7 @@ object RelayNotificationIngestor {
         val notif = sbn.notification ?: return
         if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
+        if (isCall(notif)) return
         val extras = notif.extras
         val rawTitleUnstripped = extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
             ?: extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
