@@ -6,72 +6,11 @@ data class RelayEditVersion(
 )
 
 /**
- * Pure-Kotlin edit-history serialization and conservative edit detection for Signal,
+ * Pure-Kotlin edit-history serialization for Signal,
  * Telegram, and WhatsApp messages (zero Android runtime dependencies so JVM unit tests run cleanly).
  */
 internal object RelayEdits {
-    const val EDIT_WINDOW_MS = 15L * 60L * 1000L
-    const val SAME_TS_TOLERANCE_MS = 2_500L
     private const val MAX_HISTORY_VERSIONS = 10
-
-    /**
-     * Conservative heuristic determining whether [newerBody] from the same sender on the same
-     * channel is an edit of [olderBody] rather than a separate follow-up message.
-     */
-    fun isLikelyEditOf(
-        olderBody: String,
-        newerBody: String,
-        deltaMs: Long,
-    ): Boolean {
-        val oldTrim = olderBody.trim()
-        val newTrim = newerBody.trim()
-        if (oldTrim.isEmpty() || newTrim.isEmpty()) return false
-        if (oldTrim == newTrim) return false
-
-        // Same notification timestamp updated in-place by Android MessagingStyle
-        if (deltaMs in -SAME_TS_TOLERANCE_MS..SAME_TS_TOLERANCE_MS) {
-            return true
-        }
-        if (deltaMs < 0L || deltaMs > EDIT_WINDOW_MS) return false
-
-        val a = oldTrim.replace(Regex("\\s+"), " ").lowercase()
-        val b = newTrim.replace(Regex("\\s+"), " ").lowercase()
-        if (a == b) return false
-
-        val minLen = minOf(a.length, b.length)
-        val maxLen = maxOf(a.length, b.length)
-        if (minLen < 12) return false
-
-        // 1. Direct prefix relationship (e.g. stripping URL query params `?a=...` or appending a word)
-        if ((a.startsWith(b) || b.startsWith(a)) && minLen.toDouble() / maxLen.toDouble() >= 0.65) {
-            return true
-        }
-
-        // 2. Common prefix + common suffix covering >= 68% of the longer text (typo / mid-sentence edit)
-        var prefix = 0
-        while (prefix < minLen && a[prefix] == b[prefix]) prefix++
-        var suffix = 0
-        val remA = a.length - prefix
-        val remB = b.length - prefix
-        val maxSuffix = minOf(remA, remB)
-        while (suffix < maxSuffix && a[a.length - 1 - suffix] == b[b.length - 1 - suffix]) suffix++
-        val preserved = prefix + suffix
-        if (preserved >= 10 && preserved.toDouble() / maxLen.toDouble() >= 0.68) {
-            return true
-        }
-
-        // 3. High word-set overlap (>= 4 shared words and Jaccard >= 0.72)
-        val wordsA = a.split(' ').filter { it.length >= 2 }.toSet()
-        val wordsB = b.split(' ').filter { it.length >= 2 }.toSet()
-        if (wordsA.size >= 4 && wordsB.size >= 4) {
-            val shared = wordsA.intersect(wordsB).size
-            val union = wordsA.union(wordsB).size
-            if (shared >= 4 && union > 0 && shared.toDouble() / union.toDouble() >= 0.72) {
-                return true
-            }
-        }
-        return false
-    }
 
     /** Appends [oldBody] at [oldTimestamp] to [existing] unless it duplicates the latest entry. */
     fun appendVersion(

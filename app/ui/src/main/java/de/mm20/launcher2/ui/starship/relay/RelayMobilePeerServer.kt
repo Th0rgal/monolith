@@ -218,7 +218,7 @@ object RelayMobilePeerServer {
         val resolved = RelayAvatars.resolveNameByPhone(context, toPhone).orEmpty()
         val displayTitle = sanitizeDisplayName(chatName).ifBlank { resolved.ifBlank { toPhone } }
         val tsMs = System.currentTimeMillis()
-        RelayStore.insertOutgoingMessage(
+        RelayStore.insertSyncedMessage(
             context = context,
             channel = RelayChannel.SMS,
             chatJid = digits.ifBlank { toPhone },

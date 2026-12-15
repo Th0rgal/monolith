@@ -167,27 +167,8 @@ class RelayCoreUnitTest {
     }
 
     @Test
-    fun relayEdits_detectsEstebanUrlEditAndRoundTripsHistory() {
+    fun relayEdits_roundTripsHistory() {
         val original = "Have you seen this https://x.com/superalesha/status/2126747754898579601?a=C_tJ73S2FBSHKImsJlg&s=20"
-        val edited = "Have you seen this https://x.com/superalesha/status/2126747754898579601"
-        assertTrue(RelayEdits.isLikelyEditOf(original, edited, 16_903L))
-
-        // Mid-sentence typo correction
-        assertTrue(
-            RelayEdits.isLikelyEditOf(
-                "Let's meet tomorrow morning at the cafe near the station",
-                "Let's meet tomorrow afternoon at the cafe near the station",
-                45_000L,
-            ),
-        )
-
-        // Same timestamp update in place
-        assertTrue(RelayEdits.isLikelyEditOf("ok", "ok!", 500L))
-
-        // Unrelated consecutive messages must NOT fold
-        assertFalse(RelayEdits.isLikelyEditOf("Nice!!", original, 3_400L))
-        assertFalse(RelayEdits.isLikelyEditOf("See you tomorrow at 9", "Sounds good to me", 20_000L))
-
         // Multi-version JSON serialization round-trip (with quotes, newlines, backslashes)
         val hist1 = RelayEdits.appendVersion(emptyList(), "First \"draft\"\nline 2", 1_795_970_923_316L)
         val hist2 = RelayEdits.appendVersion(hist1, original, 1_795_970_930_000L)
