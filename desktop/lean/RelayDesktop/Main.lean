@@ -1147,7 +1147,9 @@ def runInteractive : IO Unit := do
     if up then { isDark := isDark0 }
     else demoRelayState isDark0 (mobileConnected := false)
   if up then
-    let snap0 ← callLocald sockPath (mkRpcSync 0 false) 12000
+    -- The daemon refreshes in the background. Keep network I/O off the first frame.
+    -- If the local store is busy, the regular snapshot poll below retries.
+    let snap0 ← callLocald sockPath (mkRpcSnapshot 0) 350
     let (loaded, ok) := applySnapshotJson initUi snap0 0
     if ok then initUi := loaded
 
