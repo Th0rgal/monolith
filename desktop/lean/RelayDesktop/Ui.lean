@@ -102,17 +102,21 @@ def widRosterBase : Nat := 10000      -- 10000 + contact.id
 def widMsgRowBase : Nat := 40000      -- 40000 + msg.id  (hover-only bubble row, no click action)
 def widMsgReplyBase : Nat := 100000   -- 100000 + msg.id
 def widMsgHeartBase : Nat := 200000   -- 200000 + msg.id
-def widMsgLinkBase : Nat := 300000    -- 300000 + msg.id (open first URL in message)
+-- Keep link hits separate from media and voice controls, including local send IDs.
+def widMsgLinkBase : Nat := 30000000
+def linkHit (mid index : Nat) := widMsgLinkBase + mid * 1024 + index
+def linkMessage (hid : Nat) := (hid - widMsgLinkBase) / 1024
+
 def widMsgMediaBase : Nat := 400000   -- 400000 + msg.id (click to zoom, right-click to save)
 
 /-- Pure texture lookup (`filePath → Rect` inside the single GPU atlas at `tex = 0`). -/
 abbrev TexLookup := String → Option Rect
 
-/-- `true` when the message text is just a redundant photo placeholder (`🖼 Photo`, `[Photo]`, etc.). -/
-private def isPhotoPlaceholderBody (s : String) : Bool :=
-  let t := s.trimAscii.toString
-  t.isEmpty || t == "Photo" || t == "[Photo]" || t == "🖼 Photo" || t == "📷 Photo" ||
-  t == "🖼" || t == "📷" || t == "Image" || t == "[Image]"
+def photoCaption (raw : String) : String := Id.run do
+  let mut t := raw.trimAscii.toString
+  for marker in ["①", "🖼️", "🖼", "📷️", "📷", "[Photo]", "[Image]"] do
+    if t.startsWith marker then t := (t.drop marker.length).trimAscii.toString
+  return if ["photo", "image", "sent a photo"].contains t.toLower then "" else t
 
 /-- Context menu shown when right-clicking an inline image or document attachment. -/
 def buildMediaContextMenu (mediaPath : String) (x y : Int) : ContextMenuState :=
@@ -156,41 +160,31 @@ private def extractDocumentInfo (body mediaPath : String) : Option (String × St
 private def sanitizePreview (s : String) : String :=
   ((s.replace "\r\n" " ").replace "\n" " ").replace "\r" " " |>.replace "\t" " "
 
-/-- Extract the first `http://` or `https://` URL in a message body, if any. -/
-def extractFirstUrl? (s : String) : Option String := Id.run do
-  for tok in (s.replace "\n" " ").splitOn " " do
-    let clean := tok.trimAscii.toString
-    if clean.startsWith "https://" || clean.startsWith "http://" then
-      -- Strip trailing punctuation
-      let trimmed := clean.dropEndWhile fun c => c == ')' || c == ']' || c == ',' || c == '.' || c == ';'
-      return some trimmed.toString
+private def linkTarget? (word : String) : Option String := Id.run do
+  let t := (word.dropWhile fun c => "([<".toList.contains c).toString
+  let lower := t.toLower
+  let address ←
+    if lower.startsWith "https://" then pure ("https://" ++ (t.drop 8).toString)
+    else if lower.startsWith "http://" then pure ("http://" ++ (t.drop 7).toString)
+    else if ["www.", "x.com/", "twitter.com/", "mobile.x.com/", "mobile.twitter.com/"].any
+        (fun pre => lower.startsWith pre) then pure ("https://" ++ t)
+    else return none
+  let clean := (address.dropEndWhile fun c => ".,;:!?]>".toList.contains c).toString
+  let extra := (clean.splitOn ")").length - (clean.splitOn "(").length
+  let target := (clean.dropEnd (min extra (clean.toList.reverse.takeWhile (· == ')')).length)).toString
+  if (target.splitOn "://")[1]?.any (fun rest => !rest.isEmpty && !rest.startsWith "/") then
+    return some target
   return none
 
-/-- Split a wrapped text line into normal and accent-tinted URL inline runs. -/
-private def splitUrlRuns (bodySt linkSt : TextStyle) (ln : String) : List InlineRun :=
-  if ln.isEmpty then [unshapedRun bodySt " "]
-  else if !((ln.splitOn "https://").length > 1 || (ln.splitOn "http://").length > 1) then
-    [unshapedRun bodySt ln]
-  else Id.run do
-    let words := ln.splitOn " "
-    let mut runs : List InlineRun := []
-    let mut acc := ""
-    let mut first := true
-    for w in words do
-      let sep := if first then "" else " "
-      first := false
-      if w.startsWith "https://" || w.startsWith "http://" then
-        if !acc.isEmpty then
-          runs := runs ++ [unshapedRun bodySt (acc ++ sep)]
-          acc := ""
-        else if !sep.isEmpty then
-          runs := runs ++ [unshapedRun bodySt sep]
-        runs := runs ++ [unshapedRun linkSt w]
-      else
-        acc := acc ++ sep ++ w
-    if !acc.isEmpty then
-      runs := runs ++ [unshapedRun bodySt acc]
-    return if runs.isEmpty then [unshapedRun bodySt ln] else runs
+private def normalizedCaption (s : String) : String :=
+  ((s.replace "\r\n" "\n").replace "\r" "\n").replace "\t" " "
+
+private def messageCaption (m : ChatMessage) : String :=
+  if m.mediaPath.endsWith ".rgba" then photoCaption m.body else m.body
+
+def linkForHit? (m : ChatMessage) (hid : Nat) : Option String :=
+  let words := ((normalizedCaption (messageCaption m)).replace "\n" " ").splitOn " "
+  (words.filterMap linkTarget?)[(hid - widMsgLinkBase) % 1024]?
 
 -- =============================================================================
 -- Pure Layout & Typography Helpers
@@ -209,38 +203,55 @@ private def truncateChars (s : String) (maxChars : Nat) : String :=
   else if maxChars <= 1 then "…"
   else String.ofList (cs.take (maxChars - 1)) ++ "…"
 
-/-- Word-wrap a message body into at most `maxLines` lines of `maxCols` characters so bubbles
-never clip horizontally. -/
-def wrapTextLines (raw : String) (maxCols : Nat) (maxLines : Nat := 4) : List String := Id.run do
-  let cols := max 18 maxCols
-  let clean := raw.replace "\r" ""
-  let paragraphs := clean.splitOn "\n"
-  let mut out : Array String := #[]
-  for para in paragraphs do
+-- Thread scrolling needs line counts before the font atlas is available.
+-- Allow extra width for capitals, full-width scripts and emoji.
+private def charWidth (c : Char) : Nat :=
+  if c.toNat >= 0x2e80 then 14
+  else if "MWmw@%&".toList.contains c then 12
+  else if c.isUpper then 10
+  else if ".,:;il!| '".toList.contains c then 4
+  else 8
+
+/-- A URL gets its own measured, clickable line. Only its display can be ellipsized.
+Use the same line list for layout, painting and scroll offsets. -/
+private def messageLines (caption : String) (width limit : Nat) :
+    Array (String × Option Nat) := Id.run do
+  let mut lines := #[]
+  let mut index := 0
+  for para in (normalizedCaption caption).splitOn "\n" do
+    let mut cur := ""
+    let mut used := 0
     let words := (para.splitOn " ").filter (!·.isEmpty)
-    if words.isEmpty then
-      if !out.isEmpty && out.size < maxLines then
-        out := out.push ""
-    else
-      let mut cur := ""
-      for w in words do
-        let wFit := if w.toList.length > cols then truncateChars w cols else w
-        let cand := if cur.isEmpty then wFit else cur ++ " " ++ wFit
-        if cand.toList.length <= cols then
-          cur := cand
-        else
-          if !cur.isEmpty then
-            out := out.push cur
-          cur := wFit
-      if !cur.isEmpty then
-        out := out.push cur
-  if out.isEmpty then
-    return [truncateChars raw cols]
-  if out.size <= maxLines then
-    return out.toList
-  let kept := (out.toList.take (maxLines - 1))
-  let lastLine := truncateChars (out[maxLines - 1]!) (cols - 1) ++ "…"
-  return kept ++ [lastLine]
+    if words.isEmpty then lines := lines.push (" ", none)
+    for word in words do
+      if lines.size >= limit then return lines
+      if let some url := linkTarget? word then
+        if !cur.isEmpty then lines := lines.push (cur, none)
+        cur := ""
+        used := 0
+        lines := lines.push (url, some index)
+        index := index + 1
+      else
+        let chars := word.toList
+        let advance := chars.foldl (fun w c => w + charWidth c) 0
+        if !cur.isEmpty && used + 4 + advance > width then
+          lines := lines.push (cur, none)
+          cur := ""
+          used := 0
+        if !cur.isEmpty then
+          cur := cur.push ' '
+          used := used + 4
+        for c in chars do
+          if used > 0 && used + charWidth c > width then
+            lines := lines.push (cur, none)
+            if lines.size >= limit then return lines
+            cur := ""
+            used := 0
+          cur := cur.push c
+          used := used + charWidth c
+    if !cur.isEmpty then lines := lines.push (cur, none)
+    if lines.size >= limit then break
+  return lines.extract 0 limit
 
 /-- Semantic channel tint matching `ui-style` (`WA` green, `SG` blue, `TG` sky, `SMS` amber). -/
 def channelTint (theme : Theme) : Channel → Color
@@ -1025,20 +1036,25 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
     st.hoveredHitId == some (widMsgRowBase + m.id) ||
     st.hoveredHitId == some (widMsgReplyBase + m.id) ||
     st.hoveredHitId == some (widMsgHeartBase + m.id) ||
-    st.hoveredHitId == some (widMsgLinkBase + m.id) ||
+    st.hoveredHitId.any (fun id => id >= widMsgLinkBase && linkMessage id == m.id) ||
     st.hoveredHitId == some (widMsgMediaBase + m.id)
   let actW : Nat := 52
-  let maxTextW : Nat := if m.isOutgoing then (colW - actW) * 78 / 100 else colW - actW - 14
+  let cardLimit := if m.isOutgoing then (colW - actW - 6) * 78 / 100 else colW - actW - 30 - 16
+  let maxTextW := max 1 (cardLimit - 28)
   let mediaInfo? := texLookup m.mediaPath
   let docInfo? := if mediaInfo?.isSome then none else extractDocumentInfo m.body m.mediaPath
-  let hideCaption := (mediaInfo?.isSome && isPhotoPlaceholderBody m.body) || docInfo?.isSome
+  let caption := messageCaption m
+  let hideCaption := (mediaInfo?.isSome && caption.isEmpty) || docInfo?.isSome
+  let (dispW, dispH) := match mediaInfo? with
+    | none => (0, 0)
+    | some src =>
+      let w := max 1 (if m.mediaW > 0 then m.mediaW else src.w.toNat)
+      let h := max 1 (if m.mediaH > 0 then m.mediaH else src.h.toNat)
+      let width := max 1 (min maxTextW (min 280 (min w (210 * w / h))))
+      (width, max 1 (min 210 (width * h / w)))
   let mediaNode : List WidgetNode :=
     match mediaInfo? with
     | some srcRect =>
-      let iw := srcRect.w.toNat
-      let ih := srcRect.h.toNat
-      let dispW := min 280 (max 64 (if m.mediaW > 0 then m.mediaW else iw))
-      let dispH := min 210 (max 64 (if m.mediaH > 0 then m.mediaH else ih))
       let imgWidget :=
         WidgetNode.rrect
           (BoxStyle.row 0 |>.withFixedSize (pxToSub dispW) (pxToSub dispH))
@@ -1097,9 +1113,11 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
       | none => []
   let mediaH : Nat :=
     match mediaInfo? with
-    | some srcRect => min 210 (max 64 (if m.mediaH > 0 then m.mediaH else srcRect.h.toNat)) + (if hideCaption then 0 else 6)
+    | some _ => dispH + (if hideCaption then 0 else 6)
     | none => if docInfo?.isSome then 48 else 0
-  let lines := if hideCaption then [] else wrapTextLines m.body ((maxTextW - 24) / 7) 60
+  let captionW := if mediaInfo?.isSome then min maxTextW (max 180 dispW) else maxTextW
+  let lines := if hideCaption || caption.isEmpty then #[]
+    else messageLines caption captionW 60
   let lineH : Nat := 20
   let bodySt : TextStyle :=
     { Theme.bodyText theme with
@@ -1109,13 +1127,13 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
   let metaSt (col : Color) : TextStyle :=
     { Theme.mutedText theme with
       sizeSub := pxToSub 11, lineHeightSub := pxToSub 16, weight := 400, color := col }
-  let hasUrl := !hideCaption && (extractFirstUrl? m.body).isSome
-  let textColList : List WidgetNode :=
-    if hideCaption then []
-    else
-      [ WidgetNode.box (BoxStyle.col 0)
-          (lines.map fun ln => measuredLabel (pxToSub lineH) (splitUrlRuns bodySt linkSt ln))
-          (if hasUrl then some (widMsgLinkBase + m.id) else none) ]
+  let textColList : List WidgetNode := lines.toList.map fun (line, index) =>
+    WidgetNode.text
+      { BoxStyle.row 0 with
+        minHeight := pxToSub lineH, maxHeight := pxToSub lineH
+        maxWidth := pxToSub captionW, clip := true }
+      (pxToSub lineH) [unshapedRun (if index.isSome then linkSt else bodySt) line]
+      (index.map (linkHit m.id))
 
   -- Compact quote: a 2px channel-tinted bar and one muted line (hide raw Signal UUIDs).
   let hasQuote := !m.replyToText.isEmpty
@@ -1220,7 +1238,7 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
           [ WidgetNode.box (BoxStyle.row 0 |>.withPadding (Edges.trbl (pxToSub 3) (pxToSub 4) 0 0))
               [measuredLabel (pxToSub 16) [unshapedRun (metaSt metaCol) metaTxt]] ]
         else []
-      let h := (if isPurePhoto then 0 else 18) + quoteH + mediaH + lines.length * lineH + reactH + (if showMeta then 19 else 0)
+      let h := (if isPurePhoto then 0 else 18) + quoteH + mediaH + lines.size * lineH + reactH + (if showMeta then 19 else 0)
       (WidgetNode.box (BoxStyle.row (pxToSub 6) |>.withAlign .start |>.withJustify .end_
           |>.withFixedSize (pxToSub colW) (pxToSub h))
         [ actions
@@ -1266,7 +1284,7 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
         else pal.borderSubtle
       let isPurePhoto := hideCaption && !hasQuote && !runStart
       let avColW : Nat := 30
-      let inMaxW : Nat := colW - avColW - 14 - actW
+      let inMaxW := cardLimit
       let inRadii : CornerRadii :=
         { topLeft := pxToSub 18, topRight := pxToSub 18, bottomRight := pxToSub 18, bottomLeft := pxToSub 5 }
       let inCard :=
@@ -1280,7 +1298,7 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
             inRadii
             (BorderStyle.uniform (pxToSub 1) inCardBd)
             (headNode ++ quoteNode ++ mediaNode ++ textColList)
-      let bubbleH := (if isPurePhoto then 0 else 18) + (if runStart then 20 else 0) + quoteH + mediaH + lines.length * lineH
+      let bubbleH := (if isPurePhoto then 0 else 18) + (if runStart then 20 else 0) + quoteH + mediaH + lines.size * lineH
       let senderAvatarPath : String :=
         if !isGroupSender then contactAvatarPath
         else (st.contacts.find? (fun c => !c.isGroup && c.displayName == m.sender)).map (·.avatarPath) |>.getD ""
@@ -1371,6 +1389,9 @@ private def buildBridgeSheetView (st : RelayState) (theme : Theme) (chatW bodyH 
        pillButton widSyncNow 236 32 pal.textStrong pal.textStrong pal.canvas
          "Sync Bridges & Probe Razr Now" false theme
      ])
+
+def threadMessages (st : RelayState) : List ChatMessage :=
+  (st.messages ++ st.localSends.map (·.message)).filter (·.contactId == st.activeContactId)
 
 private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup : TexLookup) (atlasGen : Nat) (chatW stageH : Nat) : WidgetNode :=
   let pal := theme.palette
@@ -1471,8 +1492,7 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
 
     let contactName := activeC.map (·.displayName) |>.getD ""
     let contactAvatarPath := activeC.map (·.avatarPath) |>.getD ""
-    let localMsgs := st.localSends.map (·.message)
-    let threadMsgs := ((st.messages ++ localMsgs).filter fun m => m.contactId == st.activeContactId).toArray
+    let threadMsgs := (threadMessages st).toArray
     let builtAll : List (WidgetNode × Nat) := (List.range threadMsgs.size).map fun i =>
       buildMessageBubble st theme texLookup atlasGen chatW contactName contactAvatarPath
         (if i == 0 then none else threadMsgs[i - 1]?) threadMsgs[i + 1]? threadMsgs[i]!
