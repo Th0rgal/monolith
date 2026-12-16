@@ -96,6 +96,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -212,10 +213,6 @@ private fun relayPalette(isDark: Boolean): RelayPalette = if (isDark) {
     )
 }
 
-private val URL_REGEX = Regex(
-    "(?:https?://|(?:www\\.|(?:mobile\\.)?(?:x|twitter)\\.com/))[^\\s<>\"'\\)]+",
-    RegexOption.IGNORE_CASE,
-)
 private val MONOLITH_HEART_ROSE = Color(0xFFEF7F8B)
 private val MONOLITH_FROSTED_HAIRLINE_DARK = Color(0xFFEAE5DC).copy(alpha = 0.20f)
 private val MONOLITH_FROSTED_HAIRLINE_LIGHT = Color(0xFF171614).copy(alpha = 0.12f)
@@ -2131,7 +2128,7 @@ private fun RelayThreadView(
                     val hasReplyQuote = !m.replyToText.isNullOrBlank()
                     val hasEditHistory = m.editHistory.isNotEmpty()
                     val isEditExpanded = hasEditHistory && m.id in expandedEditIds
-                    val firstUrl = remember(m.body) { URL_REGEX.find(m.body)?.value }
+                    val firstUrl = remember(m.body) { messageLinks(m.body).firstOrNull()?.url }
                     var showBubbleMenu by remember(m.id) { mutableStateOf(false) }
 
                     val toggleEditExpanded: () -> Unit = {
@@ -2179,7 +2176,7 @@ private fun RelayThreadView(
                         )
                         .padding(
                             start = if (m.isOutgoing) 12.dp else 11.dp,
-                            end = if (m.isOutgoing) 12.dp else 4.dp,
+                            end = if (m.isOutgoing) 12.dp else 11.dp,
                             top = if (m.isOutgoing) 8.dp else 3.dp,
                             bottom = if (m.isOutgoing) 8.dp else 3.dp,
                         )
@@ -3325,7 +3322,11 @@ private fun RelayMessageBubbleContent(
             val cleanedCaption = cleanMediaCaption(message.body)
             if (cleanedCaption.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
-                LinkifiedMessageText(text = cleanedCaption, palette = palette)
+                LinkifiedMessageText(
+                    text = cleanedCaption,
+                    palette = palette,
+                    modifier = Modifier.widthIn(max = 224.dp),
+                )
             }
         }
 
@@ -3372,7 +3373,7 @@ private fun RelayMessageBubbleContent(
                     )
                 }
                 val caption = cleanMediaCaption(message.body)
-                if (caption.isNotEmpty() && URL_REGEX.containsMatchIn(caption)) {
+                if (caption.isNotEmpty() && messageLinks(caption).any()) {
                     LinkifiedMessageText(
                         text = "${attachmentKindLabel(message.kind)} · $caption",
                         palette = palette,
@@ -3580,22 +3581,19 @@ private fun formatBytes(bytes: Long): String = when {
 private fun LinkifiedMessageText(
     text: String,
     palette: RelayPalette,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val linkColor = palette.blue
     val annotated = remember(text, linkColor, context) {
-        val matches = URL_REGEX.findAll(text).toList()
+        val matches = messageLinks(text).toList()
         if (matches.isEmpty()) {
             null
         } else {
             buildAnnotatedString {
                 append(text)
                 for (m in matches) {
-                    val trimmed = m.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}')
-                    if (trimmed.isEmpty()) continue
-                    val targetUrl = if (trimmed.startsWith("http://", ignoreCase = true) ||
-                        trimmed.startsWith("https://", ignoreCase = true)
-                    ) trimmed else "https://$trimmed"
+                    val targetUrl = m.url
                     addLink(
                         LinkAnnotation.Url(
                             url = targetUrl,
@@ -3616,30 +3614,22 @@ private fun LinkifiedMessageText(
                                 }
                             },
                         ),
-                        start = m.range.first,
-                        end = m.range.first + trimmed.length,
+                        start = m.start,
+                        end = m.end,
                     )
                 }
             }
         }
     }
-    if (annotated != null) {
-        Text(
-            text = annotated,
-            fontFamily = OrbBodyFontFamily,
-            color = palette.fgStrong,
-            fontSize = 15.sp,
-            lineHeight = 21.5.sp,
-        )
-    } else {
-        Text(
-            text = text,
-            fontFamily = OrbBodyFontFamily,
-            color = palette.fgStrong,
-            fontSize = 15.sp,
-            lineHeight = 21.5.sp,
-        )
-    }
+    Text(
+        modifier = modifier,
+        softWrap = true,
+        text = annotated ?: AnnotatedString(text),
+        fontFamily = OrbBodyFontFamily,
+        color = palette.fgStrong,
+        fontSize = 15.sp,
+        lineHeight = 21.5.sp,
+    )
 }
 
 @Composable
@@ -3689,45 +3679,6 @@ private fun QuotedReplyBlock(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-    }
-}
-
-private fun cleanMediaCaption(raw: String): String {
-    var trimmed = raw.trim()
-        .removePrefix("①")
-        .removePrefix("🖼")
-        .removePrefix("🖼️")
-        .removePrefix("📷")
-        .removePrefix("🎥")
-        .removePrefix("📹")
-        .removePrefix("🎬")
-        .removePrefix("🎤")
-        .removePrefix("🎙")
-        .removePrefix("🎙️")
-        .removePrefix("🎵")
-        .removePrefix("📄")
-        .removePrefix("📎")
-        .removePrefix("💟")
-        .trim()
-    for (tag in listOf("[Image]", "[Photo]", "[Video]", "[Audio]", "[Voice]", "[Document]", "[Sticker]")) {
-        if (trimmed.startsWith(tag, ignoreCase = true)) {
-            trimmed = trimmed.substring(tag.length).trim()
-        }
-    }
-    return if (trimmed.equals("photo", ignoreCase = true) ||
-        trimmed.equals("image", ignoreCase = true) ||
-        trimmed.equals("video", ignoreCase = true) ||
-        trimmed.equals("audio", ignoreCase = true) ||
-        trimmed.equals("voice message", ignoreCase = true) ||
-        trimmed.equals("sticker", ignoreCase = true) ||
-        trimmed.equals("document", ignoreCase = true) ||
-        trimmed.equals("sent a photo", ignoreCase = true) ||
-        trimmed.equals("sent a video", ignoreCase = true) ||
-        trimmed.equals("sent a voice message", ignoreCase = true)
-    ) {
-        ""
-    } else {
-        trimmed
     }
 }
 

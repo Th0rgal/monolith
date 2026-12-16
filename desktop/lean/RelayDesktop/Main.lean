@@ -713,15 +713,14 @@ private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
       if st.uploading == st.activeContactId then w
       else { w with ui := { st with draftFiles := st.draftFiles.erase file, fileError := none } }
     | none => w
+  else if hid >= Ui.widMsgLinkBase then
+    match (Ui.threadMessages st).find? (·.id == Ui.linkMessage hid) with
+    | some m => { w with pendingOpenUrl := Ui.linkForHit? m hid }
+    | none => w
   else if hid >= Ui.widMsgMediaBase then
     let mid := hid - Ui.widMsgMediaBase
     match st.messages.find? (·.id == mid) with
     | some m => if !m.mediaPath.isEmpty then { w with pendingOpenMedia := some m.mediaPath } else w
-    | none => w
-  else if hid >= Ui.widMsgLinkBase then
-    let mid := hid - Ui.widMsgLinkBase
-    match st.messages.find? (·.id == mid) with
-    | some m => { w with pendingOpenUrl := Ui.extractFirstUrl? m.body }
     | none => w
   else if hid >= Ui.widMsgHeartBase then
     let mid := hid - Ui.widMsgHeartBase
@@ -793,7 +792,7 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       let hovered := LeanUI.hitTest rt.hitRegions px py
       match hovered with
       | some hid =>
-        if hid >= Ui.widMsgMediaBase then
+        if hid >= Ui.widMsgMediaBase && hid < Ui.widMsgLinkBase then
           let mid := hid - Ui.widMsgMediaBase
           match w.ui.messages.find? (·.id == mid) with
           | some m =>
@@ -1080,6 +1079,35 @@ def runSelfTest : IO Unit := do
       let (_, _, scene, hits, _) ← Ui.composeRelayScene (toTreeShaper fonts) atlas0 1280 800 120 (demoRelayState isDark true)
       unless scene.size > 80 && hits.length >= 14 do
         throw <| IO.userError s!"relay-shell self-test: scene under-populated (dark={isDark}, prims={scene.size}, hits={hits.length})"
+      let demo := demoRelayState isDark true
+      let target := "https://x.com/name/status/2132964268027048296?s=52&t=abcdefghijklmnopqrstuvwxyz"
+      let pendingLink := { demo.messages.head! with id := 900000, isOutgoing := true, body := target }
+      let queued := { demo with localSends := [{ message := pendingLink, reply := none, afterId := 104 }] }
+      unless (stepHitActivate { ui := queued } (Ui.linkHit pendingLink.id 0)).pendingOpenUrl == some target do
+        throw <| IO.userError "link in local send did not open"
+      for width in [680, 1280] do
+        let photo := { demo.messages.head! with
+          id := 101, body := "🖼️\n" ++ target ++ " (https://example.org/a(b))."
+          mediaPath := "preview.rgba", mediaW := 180, mediaH := 180 }
+        let chat := { demo with messages := [photo, { photo with id := 102, body := "Next", mediaPath := "" }] }
+        let lookup : Ui.TexLookup := fun path =>
+          if path == photo.mediaPath then some ⟨0, 0, 180, 180⟩ else none
+        let (_, _, _, regions, _) ← Ui.composeRelayScene (toTreeShaper fonts) atlas0 width 800 120 chat lookup
+        let some (_, img) := regions.find? (·.1 == Ui.widMsgMediaBase + photo.id)
+          | throw <| IO.userError "missing inline photo"
+        let some (_, row) := regions.find? (·.1 == Ui.widMsgRowBase + photo.id)
+          | throw <| IO.userError "missing photo row"
+        for url in [target, "https://example.org/a(b)"], i in [:2] do
+          let hit := Ui.linkHit photo.id i
+          let some (_, r) := regions.find? (·.1 == hit)
+            | throw <| IO.userError "missing caption link"
+          unless r.y >= img.y + img.h && r.y + r.h <= row.y + row.h &&
+              r.x + r.w <= img.x + img.w && r.w > 0 &&
+              LeanUI.hitTest regions (r.x + r.w / 2) (r.y + r.h / 2) == some hit &&
+              (stepHitActivate { ui := chat } hit).pendingOpenUrl == some url do
+            throw <| IO.userError s!"caption link {i} at {width}: {repr r}, image {repr img}, row {repr row}"
+      unless Ui.photoCaption "🖼️\nhello" == "hello" && Ui.photoCaption "🖼 Photo" == "" do
+        throw <| IO.userError "photo notification marker leaked into caption"
       let initial : Runtime.RuntimeState WindowApp := {
         app := { ui := reduce routed (.setComposerText "draft") }
         focus := { owner := some Ui.widComposerInput }, focusableOrder := [Ui.widComposerInput] }

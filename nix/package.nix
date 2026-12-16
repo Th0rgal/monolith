@@ -13,6 +13,7 @@
 , curl
 , android-tools
 , libnotify
+, xdg-utils
 , wayland
 , libxkbcommon
 , freetype
@@ -161,6 +162,7 @@ stdenv.mkDerivation {
     ln -s "${relayLocald}/bin/relay-locald" "$out/bin/relay-locald"
     install -Dm0755 lean/.lake/build/bin/relay-shell "$out/bin/.relay-shell-unwrapped"
     makeWrapper "$out/bin/.relay-shell-unwrapped" "$out/bin/relay-shell" \
+      --prefix PATH : "${lib.makeBinPath [ xdg-utils ]}" \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ vulkan-loader ]}" \
       --set-default FONTCONFIG_FILE "${fontsConf}" \
       --set-default RELAY_LOCALD_BIN "${relayLocald}/bin/relay-locald"
