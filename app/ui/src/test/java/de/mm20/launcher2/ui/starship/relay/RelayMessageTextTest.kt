@@ -4,6 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RelayMessageTextTest {
+    @Test fun conversationMonograms() {
+        assertEquals("LZ" to 0xFF08746E.toInt(), notificationMonogram("LFG Labs <> ZkNox"))
+        assertEquals("RE", notificationMonogram("📷 Relay").first)
+        assertEquals("ÉM", notificationMonogram("Éva Martin").first)
+        assertEquals("?", notificationMonogram("✨").first)
+    }
+
     @Test fun photoCaption() {
         val url = "https://x.com/name/status/123?s=52&t=" + "a".repeat(160)
         for (marker in listOf("🖼", "🖼️", "📷", "① 🖼️", "[Photo]")) {

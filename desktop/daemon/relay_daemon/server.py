@@ -382,7 +382,12 @@ def run_self_test() -> int:
         assert r1["contacts"][0]["unread_local"] == 1
         # Exercise the real favorite query without showing a toast during the self-test.
         from unittest.mock import patch
-        from .sync import _PILImage
+        from .sync import _PILImage, _monogram
+
+        assert _monogram("LFG Labs <> ZkNox") == ("LZ", "#08746E")
+        assert _monogram("📷 Relay")[0] == "RE"
+        assert _monogram("Éva Martin")[0] == "ÉM"
+        assert _monogram("✨")[0] == "?"
 
         app.store.set_pinned(cid, True)
         with (

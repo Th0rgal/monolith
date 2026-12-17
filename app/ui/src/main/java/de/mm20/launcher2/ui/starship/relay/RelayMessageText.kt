@@ -45,3 +45,22 @@ internal fun cleanMediaCaption(raw: String): String {
         trimmed
     }
 }
+
+// Keep the palette and UTF-8 hash in sync with Relay Desktop's _monogram.
+private val monogramColors = intArrayOf(
+    0xFF305CA8.toInt(), 0xFF884480.toInt(), 0xFF9B4339.toInt(), 0xFF526626.toInt(),
+    0xFF634AA5.toInt(), 0xFF08746E.toInt(), 0xFF995017.toInt(),
+)
+
+internal fun notificationMonogram(title: String): Pair<String, Int> {
+    val words = Regex("""[\p{L}\p{Nd}]+""").findAll(title).map { it.value }.toList()
+    val initials = when (words.size) {
+        0 -> "?"
+        1 -> words.first().take(2)
+        else -> words.first().take(1) + words.last().take(1)
+    }
+    val hash = title.trim().toByteArray().fold(0) { acc, byte ->
+        (31 * acc + (byte.toInt() and 255)) and 0xffff
+    }
+    return initials.uppercase().take(2) to monogramColors[hash % monogramColors.size]
+}

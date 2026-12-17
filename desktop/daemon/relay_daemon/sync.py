@@ -108,6 +108,17 @@ def _notification_icon(avatar_path: str) -> Optional[Path]:
         return None
 
 
+def _monogram(title: str) -> tuple[str, str]:
+    """Match Android's notificationMonogram, including its stable UTF-8 color hash."""
+    colors = ("#305CA8", "#884480", "#9B4339", "#526626", "#634AA5", "#08746E", "#995017")
+    words = re.findall(r"[^\W_]+", title)
+    initials = words[0][0] + words[-1][0] if len(words) > 1 else (words or ["?"])[0][:2]
+    value = 0
+    for byte in title.strip().encode("utf-8"):
+        value = (31 * value + byte) & 0xffff
+    return initials.upper()[:2], colors[value % len(colors)]
+
+
 def _toast_image(directory: Path, title: str, avatar: Optional[Path], photo: Optional[bytes]) -> Optional[Path]:
     """Quickshell has one square image slot. Badge the photo with the conversation identity."""
     if _PILImage is None or (avatar and not photo):
@@ -119,10 +130,17 @@ def _toast_image(directory: Path, title: str, avatar: Optional[Path], photo: Opt
             with _PILImage.open(avatar) as src:
                 badge = src.convert("RGBA")
         else:
-            badge = _PILImage.new("RGBA", (96, 96), "#334958")
-            letter = next((c.upper() for c in title if c.isalnum()), "?")
-            ImageDraw.Draw(badge).text((48, 47), letter, anchor="mm", fill="white",
-                                       font=ImageFont.load_default(size=56))
+            initials, color = _monogram(title)
+            badge = _PILImage.new("RGBA", (96, 96), color)
+            size = 42 if len(initials) > 1 else 54
+            try:
+                font = ImageFont.truetype(os.environ.get("RELAY_BADGE_FONT", "DejaVuSans-Bold.ttf"), size)
+                width = font.getlength(initials)
+                if width > 72:
+                    font = font.font_variant(size=int(size * 72 / width))
+            except OSError:
+                font = ImageFont.load_default(size=size)
+            ImageDraw.Draw(badge).text((48, 47), initials, anchor="mm", fill="white", font=font)
         image = badge
         if photo:
             with _PILImage.open(io.BytesIO(photo)) as src:
