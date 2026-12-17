@@ -94,6 +94,7 @@ let
       mkdir -p "$out/lib/relay-locald" "$out/bin"
       cp -R relay_daemon "$out/lib/relay-locald/"
       makeWrapper "${pythonEnv}/bin/python3" "$out/bin/relay-locald" \
+        --set RELAY_BADGE_FONT "${dejavu_fonts}/share/fonts/truetype/DejaVuSans-Bold.ttf" \
         --set PYTHONPATH "$out/lib/relay-locald" \
         --prefix PATH : "${lib.makeBinPath [ curl android-tools libnotify ]}" \
         --add-flags "-m relay_daemon.server"

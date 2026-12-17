@@ -139,17 +139,15 @@ object RelayNotificationPoster {
     private fun renderMonogramBitmap(displayName: String, sizePx: Int = 192): Bitmap {
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF26221E.toInt()
-            style = Paint.Style.FILL
-        }
-        canvas.drawRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), bgPaint)
-        val initial = displayName.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "?"
+        val (initial, background) = notificationMonogram(displayName)
+        canvas.drawColor(background)
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFF4E9CF.toInt()
-            textSize = sizePx * 0.44f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            color = android.graphics.Color.WHITE
+            textSize = sizePx * if (initial.length > 1) 0.43f else 0.54f
+            typeface = Typeface.DEFAULT_BOLD
             textAlign = Paint.Align.CENTER
+            val width = measureText(initial)
+            if (width > sizePx * 0.74f) textSize *= sizePx * 0.74f / width
         }
         val fm = textPaint.fontMetrics
         val baseline = (sizePx / 2f) - ((fm.ascent + fm.descent) / 2f)
