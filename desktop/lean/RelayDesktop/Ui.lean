@@ -1393,7 +1393,8 @@ private def buildBridgeSheetView (st : RelayState) (theme : Theme) (chatW bodyH 
 def threadMessages (st : RelayState) : List ChatMessage :=
   (st.messages ++ st.localSends.map (·.message)).filter (·.contactId == st.activeContactId)
 
-private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup : TexLookup) (atlasGen : Nat) (chatW stageH : Nat) : WidgetNode :=
+private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup : TexLookup) (atlasGen : Nat) (chatW stageH : Nat)
+    (nowMs : Nat := 0) : WidgetNode :=
   let pal := theme.palette
   let activeC := activeContact? st
   let titleTxt := activeC.map (·.displayName) |>.getD "Relay Unified Inbox"
@@ -1616,8 +1617,10 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
     let pillDock :=
       -- The pill clips one 18px line; Relay's body type is 20px, so pin the editor line to 18px
       -- (otherwise the clip overflows and paints a scrollbar thumb inside the pill).
-      LeanUI.Widgets.buildComposerWidget { theme with typo := { theme.typo with lineBase := pxToSub 18 } } (pxToSub chatW) (pxToSub (10 + 42 + 30)) buf
+      LeanUI.Widgets.buildComposerWidget { theme with typo := { theme.typo with lineBase := pxToSub 18 } } (pxToSub chatW) (pxToSub composerH) buf
         (controls := some underRow) (focused := composerFocused)
+        (hideCaret := st.composerHideCaret)
+        (scrollbarOpacity := st.composerScrollbar.opacity true nowMs)
 
     let composerBar :=
       WidgetNode.box
@@ -1633,8 +1636,8 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
 -- =============================================================================
 
 def buildStageWidget (st : RelayState) (theme : Theme) (stageW stageH : Nat)
-    (texLookup : TexLookup := fun _ => none) (atlasGen : Nat := 0) : WidgetNode :=
-  buildConversationPane st theme texLookup atlasGen stageW stageH
+    (texLookup : TexLookup := fun _ => none) (atlasGen : Nat := 0) (nowMs : Nat := 0) : WidgetNode :=
+  buildConversationPane st theme texLookup atlasGen stageW stageH nowMs
 
 def buildAppShellSpec (st : RelayState) (winW winH : Nat) : AppShellFrameSpec :=
   let theme := resolveTheme .operational (if st.isDark then .dark else .light) (frosted := true)
@@ -1667,7 +1670,7 @@ def buildAppShellSpec (st : RelayState) (winW winH : Nat) : AppShellFrameSpec :=
 def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
     (devW devH scale120 : Nat) (st : RelayState)
     (texLookup : TexLookup := fun _ => none) (atlasGen : Nat := 0)
-    (focus : FocusState := {}) :
+    (focus : FocusState := {}) (nowMs : Nat := 0) :
     IO (α × Color × Scene × List (EntityId × Rect) × List EntityId) := do
   let theme := resolveTheme .operational (if st.isDark then .dark else .light) (frosted := true)
   let sc := max 1 scale120
@@ -1703,7 +1706,7 @@ def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
 
   -- 3. Right spacious Conversation Thread pane
   if stageDevW > 0 then
-    let chatNode := buildConversationPane st theme texLookup atlasGen stageLogW logH
+    let chatNode := buildConversationPane st theme texLookup atlasGen stageLogW logH nowMs
     let (ac2, stgOut) ← renderPlacedWidget shape atlas sc theme focus (sbLogW : Int) 0 stageLogW logH chatNode
     atlas := ac2
     scene := scene ++ #[.clipPush ⟨(sbDevW : Int), 0, (stageDevW : Int), (devH : Int)⟩] ++
