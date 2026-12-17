@@ -18,6 +18,7 @@ import io
 import json
 import mimetypes
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -105,6 +106,57 @@ def _notification_icon(avatar_path: str) -> Optional[Path]:
         return icon
     except (OSError, ValueError, struct.error):
         return None
+
+
+def _toast_image(directory: Path, title: str, avatar: Optional[Path], photo: Optional[bytes]) -> Optional[Path]:
+    """Quickshell has one square image slot. Badge the photo with the conversation identity."""
+    if _PILImage is None or (avatar and not photo):
+        return avatar
+    try:
+        from PIL import ImageDraw, ImageFont, ImageOps
+
+        if avatar:
+            with _PILImage.open(avatar) as src:
+                badge = src.convert("RGBA")
+        else:
+            badge = _PILImage.new("RGBA", (96, 96), "#334958")
+            letter = next((c.upper() for c in title if c.isalnum()), "?")
+            ImageDraw.Draw(badge).text((48, 47), letter, anchor="mm", fill="white",
+                                       font=ImageFont.load_default(size=56))
+        image = badge
+        if photo:
+            with _PILImage.open(io.BytesIO(photo)) as src:
+                if src.width * src.height > 24000000:
+                    return _toast_image(directory, title, avatar, None)
+                src.draft("RGB", (192, 192))
+                image = ImageOps.fit(ImageOps.exif_transpose(src).convert("RGB"), (192, 192))
+            mask = _PILImage.new("L", (76, 76))
+            ImageDraw.Draw(mask).ellipse((0, 0, 75, 75), fill=255)
+            ImageDraw.Draw(image).ellipse((108, 108, 191, 191), fill="white")
+            image.paste(badge.resize(mask.size), (112, 112), mask)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Keep a bounded set of private thumbnails, including during bursts.
+        with tempfile.NamedTemporaryFile(dir=directory, suffix=".png", delete=False) as out:
+            image.save(out, format="PNG")
+        for old in sorted(directory.glob("*.png"), key=lambda f: f.stat().st_mtime_ns)[:-32]:
+            old.unlink(missing_ok=True)
+        return Path(out.name)
+    except Exception:
+        return _toast_image(directory, title, avatar, None) if photo else avatar
+
+
+_PHOTO = re.compile(r"^(?:🖼️?|📷️?|\[(?:Image|Photo)\])\s*", re.I)
+
+
+def _photo_key(message: dict[str, Any]) -> str:
+    # Never infer a picture by timestamp or preview a view-once attachment.
+    body = message["body"].strip()
+    if not _PHOTO.match(body) or re.search(r"①|view.once|vue unique", body, re.I):
+        return ""
+    remote = message.get("remote_msg_id") or ""
+    if message.get("channel") == "TG" and re.fullmatch(r"tg:[0-9]+:[0-9]+", remote):
+        return remote.replace(":", "_")
+    return ""
 
 
 DEFAULT_GATEWAY_URL = "https://memory.thomas.md"
@@ -498,7 +550,7 @@ class RelaySyncEngine:
 
                 # Desktop notifications ONLY for Favorites (skip initial cold backfill)
                 if raw_since > 0 and inserted_count > 0 and prev_max_id > 0:
-                    self._notify_new_favorites(prev_max_id)
+                    self._notify_new_favorites(prev_max_id, tok)
 
                 # Background avatar & inline media thumbnail sync (non-fatal)
                 self._sync_avatars(tok)
@@ -837,7 +889,9 @@ class RelaySyncEngine:
             "client_msg_id": client_msg_id,
         }
 
-    def _http_bytes(self, url: str, token: str, timeout_sec: float = 6.0) -> Optional[bytes]:
+    def _http_bytes(
+        self, url: str, token: str, timeout_sec: float = 6.0, *, limit: int = 64 * 1024 * 1024,
+    ) -> Optional[bytes]:
         if self._http is not curl_json:
             return None
         try:
@@ -847,10 +901,25 @@ class RelaySyncEngine:
                 req.add_header("Authorization", f"Bearer {token}")
             with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
                 if 200 <= resp.status < 300:
-                    return resp.read()
+                    data = resp.read(limit + 1)
+                    return data if len(data) <= limit else None
         except Exception:
             return None
         return None
+
+    def _fetch_avatar(self, cid: int, channel: str, jid: str, name: str,
+                      token: str, timeout: float) -> Optional[Path]:
+        query = urllib.parse.urlencode({"channel": channel, "chat_jid": jid, "name": name})
+        raw = self._http_bytes(f"{self.gateway_url}/api/relay/avatar?{query}", token,
+                               timeout_sec=timeout, limit=2 * 1024 * 1024)
+        encoded = _encode_premul_rgba(raw, 76, 76, square_crop=True) if raw else None
+        if not encoded:
+            return None
+        path = default_data_dir() / "avatars" / f"contact_{cid}.rgba"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(encoded[0])
+        self.store.set_contact_avatar(cid, str(path))
+        return path
 
     def _sync_avatars(self, tok: str) -> None:
         if _PILImage is None or not tok or self._http is not curl_json:
@@ -858,8 +927,6 @@ class RelaySyncEngine:
         if not hasattr(self, "_avatar_miss_until"):
             self._avatar_miss_until: dict[int, float] = {}
         now = time.time()
-        avatar_dir = default_data_dir() / "avatars"
-        avatar_dir.mkdir(parents=True, exist_ok=True)
         fetched = 0
         for c in self.store.list_contacts_needing_avatars(limit=30):
             if fetched >= 10:
@@ -878,17 +945,9 @@ class RelaySyncEngine:
                     ch = pref
                     jid = str(m.get("external_key") or m.get("conversation_key") or "").strip()
                     break
-            q = urllib.parse.urlencode({"channel": ch, "chat_jid": jid, "name": name})
-            raw = self._http_bytes(f"{self.gateway_url}/api/relay/avatar?{q}", tok, timeout_sec=5.0)
-            if raw:
-                enc = _encode_premul_rgba(raw, 76, 76, square_crop=True)
-                if enc:
-                    blob, _, _ = enc
-                    out_p = avatar_dir / f"contact_{cid}.rgba"
-                    out_p.write_bytes(blob)
-                    self.store.set_contact_avatar(cid, str(out_p))
-                    fetched += 1
-                    continue
+            if self._fetch_avatar(cid, ch, jid, name, tok, 5.0):
+                fetched += 1
+                continue
             self._avatar_miss_until[cid] = now + 600.0
 
     def _sync_media_thumbnails(self, tok: str) -> None:
@@ -1000,23 +1059,48 @@ class RelaySyncEngine:
                 self.store.set_message_media(mid, str(out_p), 0, 0)
                 fetched += 1
 
-    def _notify_new_favorites(self, after_msg_id: int) -> None:
+    def _notify_new_favorites(self, after_msg_id: int, token: str = "") -> None:
         """Emit desktop notifications via notify-send ONLY for pinned/favorite contacts."""
         if not shutil.which("notify-send"):
             return
         try:
+            deadline = time.monotonic() + 2.0
             items = self.store.list_new_favorite_incoming(after_msg_id)
             for m in items:
                 title = str(m.get("display_name") or m.get("sender") or "Relay").strip()
                 ch = str(m.get("channel") or "").strip().upper()
-                body = " ".join(str(m.get("body") or "").split())[:180]
-                if not body:
+                raw = " ".join(str(m.get("body") or "").split())
+                if not raw:
                     continue
-                summary = f"★ {title} ({ch})" if ch else f"★ {title}"
+                body = _PHOTO.sub("", raw) or "Photo"
+                if _PHOTO.match(raw) and body.lower() in ("image", "sent a photo"):
+                    body = "Photo"
+                body = body[:180]
+                summary = f"{title} ({ch})" if ch else title
                 args = ["notify-send", "-a", "Relay", "-u", "normal"]
-                icon = _notification_icon(m.get("avatar_path") or "")
+                avatar = _notification_icon(m.get("avatar_path") or "")
+                cid = int(m["contact_id"])
+                remaining = deadline - time.monotonic()
+                retry = getattr(self, "_avatar_miss_until", {}).get(cid, 0)
+                if not avatar and token and remaining > 0 and retry <= time.time() and _PILImage:
+                    try:
+                        path = self._fetch_avatar(cid, ch, m["conversation_key"], title,
+                                                  token, min(0.6, remaining))
+                        if path:
+                            avatar = _notification_icon(str(path))
+                    except OSError:
+                        pass
+                key = _photo_key(m)
+                photo = None
+                remaining = deadline - time.monotonic()
+                if key and token and remaining > 0 and _PILImage is not None:
+                    photo = self._http_bytes(
+                        f"{self.gateway_url}/api/media-archive/items/{key}/bytes",
+                        token, timeout_sec=remaining, limit=5 * 1024 * 1024,
+                    )
+                icon = _toast_image(default_data_dir() / "toasts", title, avatar, photo)
                 if icon:
-                    args.extend(["-i", str(icon)])
+                    args.extend(["-i", str(icon), "-h", f"string:image-path:{icon}"])
                 subprocess.Popen(
                     [*args, "--", summary, body],
                     stdout=subprocess.DEVNULL,

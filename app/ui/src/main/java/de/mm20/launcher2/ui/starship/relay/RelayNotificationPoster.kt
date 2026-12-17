@@ -55,6 +55,7 @@ object RelayNotificationPoster {
 
     private const val NOTIF_ID_SUMMARY = 83999
     private const val NOTIF_ID_BASE = 84000
+    private val avatarScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lastPostedTsByContact = ConcurrentHashMap<Long, Long>()
 
     @Volatile
@@ -143,7 +144,7 @@ object RelayNotificationPoster {
             style = Paint.Style.FILL
         }
         canvas.drawRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), bgPaint)
-        val initial = displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+        val initial = displayName.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "?"
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFFF4E9CF.toInt()
             textSize = sizePx * 0.44f
@@ -180,6 +181,7 @@ object RelayNotificationPoster {
             return runCatching { centerCropSquare(overrideBmp) }.getOrNull()
         }
         val path = contact?.avatarPath?.takeIf { it.isNotBlank() }
+            ?: contact?.let { File(context.filesDir, "relay_avatars/contact_${it.id}.jpg").absolutePath }
         if (path != null) {
             val f = File(path)
             if (f.isFile && f.length() > 0L) {
@@ -225,21 +227,15 @@ object RelayNotificationPoster {
         return fallbackIcon
     }
 
-    private fun guessImageMime(file: File): String {
-        val lower = file.name.lowercase()
-        return when {
-            lower.endsWith(".png") -> "image/png"
-            lower.endsWith(".webp") -> "image/webp"
-            lower.endsWith(".gif") -> "image/gif"
-            else -> "image/jpeg"
-        }
-    }
-
     private fun contentUriForNotificationImage(context: Context, mediaPath: String?): Pair<String, Uri>? {
         val path = mediaPath?.trim().orEmpty()
         if (path.isEmpty()) return null
         val src = File(path)
         if (!src.isFile || src.length() <= 0L) return null
+        // RelayMediaClient stores verified attachments under extensionless SHA-256 names.
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeFile(path, bounds) }.getOrNull()
+        val mime = bounds.outMimeType?.takeIf { it.startsWith("image/") } ?: return null
         val authority = "${context.packageName}.fileprovider"
         val uri = runCatching {
             FileProvider.getUriForFile(context, authority, src)
@@ -261,17 +257,17 @@ object RelayNotificationPoster {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION,
             )
         }
-        return guessImageMime(src) to uri
+        return mime to uri
     }
 
     private fun formatNotificationBody(m: RelayMessage, accentColor: Int): CharSequence {
         if (m.ephemeral == RelayAttachments.Ephemeral.VIEW_ONCE) {
             return "🔒 View-once photo"
         }
-        val raw = m.body.trim()
+        val raw = if (m.kind == RelayAttachments.Kind.IMAGE) cleanMediaCaption(m.body) else m.body.trim()
         val base = when {
             raw.isNotEmpty() && !raw.equals("null", ignoreCase = true) && !raw.equals("none", ignoreCase = true) -> raw
-            m.kind == RelayAttachments.Kind.IMAGE -> "📷 Photo"
+            m.kind == RelayAttachments.Kind.IMAGE -> "Photo"
             m.kind == RelayAttachments.Kind.VIDEO -> "🎬 Video"
             m.kind == RelayAttachments.Kind.AUDIO -> "🎤 Voice message"
             m.kind == RelayAttachments.Kind.DOCUMENT -> "📄 Document"
@@ -397,7 +393,8 @@ object RelayNotificationPoster {
             val contact = allContacts.firstOrNull { it.id == contactId }
             if (isFavoritesOnlyEnabled(appContext) && contact?.isPinned != true) return
             val displayName = contact?.displayName?.takeIf { it.isNotBlank() } ?: contactTitle.ifBlank { sender }
-            val avatarBmp = decodeAvatarBitmap(appContext, contact, avatarBitmapOverride)
+            val resolvedAvatar = decodeAvatarBitmap(appContext, contact, avatarBitmapOverride)
+            val avatarBmp = resolvedAvatar
                 ?: renderMonogramBitmap(displayName)
             val avatarIcon = IconCompat.createWithBitmap(avatarBmp)
 
@@ -548,6 +545,18 @@ object RelayNotificationPoster {
 
             nm.notify(notificationIdFor(contactId), notif)
             updateGroupSummary(appContext, nm)
+            // Gateway messages can arrive before the inbox's avatar backfill runs.
+            if (resolvedAvatar == null && !silentRefresh && channel != RelayChannel.SMS) {
+                val key = contact?.identities?.firstOrNull { it.channel == channel }?.externalKey.orEmpty()
+                avatarScope.launch {
+                    runCatching {
+                        val path = RelayAvatars.resolveShortcutOrGatewayAvatar(
+                            appContext, channel, "", key, displayName, contactId,
+                        )
+                        if (path != null) refreshIfActive(appContext, contactId)
+                    }.onFailure { Log.d(TAG, "Avatar refresh failed", it) }
+                }
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to post Relay notification: ${t.message}")
         }

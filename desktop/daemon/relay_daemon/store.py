@@ -996,7 +996,8 @@ class RelayDesktopStore:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT m.id, m.contact_id, m.channel, m.sender, m.body, c.display_name, c.avatar_path
+                SELECT m.id, m.contact_id, m.channel, m.sender, m.body, m.remote_msg_id,
+                       m.conversation_key, c.display_name, c.avatar_path
                 FROM messages m
                 JOIN contacts c ON c.id = m.contact_id
                 WHERE m.id > ? AND m.is_outgoing = 0 AND m.is_read_locally = 0
