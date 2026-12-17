@@ -240,6 +240,8 @@ structure RelayState where
   uploading : Nat := 0
   fileError : Option (Nat × String) := none
   composer : LeanUI.Widgets.ComposerBuffer := relayComposer
+  composerHideCaret : Bool := false
+  composerScrollbar : LeanUI.Widgets.ComposerScrollbarState := {}
   composerFocused : Bool := true
   newRecipientOpen : Bool := false
   newRecipientPhone : String := ""

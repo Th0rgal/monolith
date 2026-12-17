@@ -735,9 +735,11 @@ private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
     w
   else if hid > Ui.widRosterBase then
     let cid := hid - Ui.widRosterBase
-    let st' := reduce st (.selectRosterRow (toString cid) shift cmd)
-    if shift || cmd then { w with ui := st' }
-    else enqueueRpc { w with ui := st' } (mkRpcSelectContact cid)
+    if !(visibleContacts st).any (·.id == cid) then w
+    else
+      let st' := reduce st (.selectRosterRow (toString cid) shift cmd)
+      if shift || cmd then { w with ui := st' }
+      else enqueueRpc { w with ui := st' } (mkRpcSelectContact cid)
   else
     w
 
@@ -746,6 +748,11 @@ private def searchFocusChange (before after : WindowApp) (_ : Event) : Option Na
   else if after.ui.kitPalette.isOpen then some Ui.widSearchInput
   else some Ui.widComposerInput
 
+private def updateComposerDrag (buf : LeanUI.Widgets.ComposerBuffer) (region : Runtime.ScrollRegion)
+    (x y : Int) : LeanUI.Widgets.ComposerBuffer :=
+  buf.dragTo (editorRows region.textLines buf.displayText.length)
+    (x - region.bounds.x - pxToSub 2) (y - region.bounds.y + region.offsetY)
+
 private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
     (w : WindowApp) (ev : Event) : WindowApp × Damage :=
   let sc := max 1 rt.wayland.scale120
@@ -753,29 +760,50 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
   let logH : Int := Int.ofNat (max 240 ((rt.vulkan.height * 120) / sc))
   let full := some rt.viewportDeviceRect
   let theme := resolveTheme .operational (if w.ui.isDark then .dark else .light) (frosted := true)
+  let composerRegion := rt.scrollRegions.find? (·.id == LeanUI.Widgets.composerViewportId)
+  let withComposer (next : LeanUI.Widgets.ComposerBuffer) (hide : Bool) (app : WindowApp := w) :=
+    ({ app with ui := { reduce app.ui (.setComposer next) with composerHideCaret := hide } },
+      if next == app.ui.composer && hide == app.ui.composerHideCaret then none else full)
   match ev with
   | .time ms =>
     ({ w with eventNowMs := ms.toNat }, none)
   | .modifiers m =>
     ({ w with mods := m }, none)
   | .pointerLeave =>
-    if w.ui.hoveredHitId.isSome then
-      ({ w with ui := { w.ui with hoveredHitId := none } }, full)
+    let sb := w.ui.composerScrollbar.onPointerLeave
+    if w.ui.hoveredHitId.isSome || sb != w.ui.composerScrollbar then
+      ({ w with ui := { w.ui with hoveredHitId := none, composerScrollbar := sb } }, full)
     else (w, none)
+  | .windowFocus false =>
+    let sb := w.ui.composerScrollbar.onWindowBlur
+    ({ w with
+       ui := { w.ui with composerScrollbar := sb } },
+     if sb != w.ui.composerScrollbar then full else none)
   | .pointerMove px py =>
     let lx : Int := px / subPerPx
     let ly : Int := py / subPerPx
-    let w := { w with pointerX := lx, pointerY := ly }
+    let sb := match composerRegion with
+      | some r =>
+        if r.bounds.contains px py then
+          w.ui.composerScrollbar.onPointerMove (r.bounds.w / subPerPx) (lx - r.bounds.x / subPerPx)
+        else w.ui.composerScrollbar.onPointerLeave
+      | none => w.ui.composerScrollbar.onPointerLeave
+    let prevSb := w.ui.composerScrollbar
+    let w := { w with
+      pointerX := lx
+      pointerY := ly
+      ui := { w.ui with composerScrollbar := sb } }
     if let some cm := w.ui.kitContextMenu then
       let cm' := LeanUI.Kit.ContextMenu.onPointerMove cm logW logH lx ly
-      ({ w with ui := { w.ui with kitContextMenu := some cm' } }, full)
+      ({ w with ui := { w.ui with kitContextMenu := some cm' } },
+       if sb != prevSb || cm' != cm then full else none)
     else
       let (lay', dragged) := w.ui.shellLayout.onDividerDrag lx
       -- Innermost region wins (nested Reply / Heart / Link buttons must beat their bubble row).
       let hovered := LeanUI.hitTest rt.hitRegions px py
       let changed := dragged || hovered != w.ui.hoveredHitId
       ({ w with ui := { w.ui with shellLayout := lay', hoveredHitId := hovered } },
-       if changed then full else none)
+       if changed || sb != prevSb then full else none)
   | .pointerButton px py btn down =>
     let lx : Int := px / subPerPx
     let ly : Int := py / subPerPx
@@ -833,7 +861,14 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
   | .scroll sx sy _ dy =>
     let lx : Int := sx / subPerPx
     let ly : Int := sy / subPerPx
-    let w := { w with pointerX := lx, pointerY := ly }
+    let overComposer := w.ui.kitContextMenu.isNone && !w.ui.kitPalette.isOpen &&
+      composerRegion.any (·.bounds.contains sx sy)
+    let sb := if overComposer then w.ui.composerScrollbar.onScrollDelta dy w.eventNowMs else w.ui.composerScrollbar
+    let sbChanged := sb != w.ui.composerScrollbar
+    let w := { w with
+      pointerX := lx
+      pointerY := ly
+      ui := { w.ui with composerScrollbar := sb } }
     let rawPx : Int := (dy * 3) / subPerPx
     let deltaPx : Int := if rawPx != 0 then rawPx else if dy > 0 then 28 else if dy < 0 then -28 else 0
     let sbW : Int := Int.ofNat (if w.ui.shellLayout.sidebarVisible then w.ui.shellLayout.sidebarWidthPx else 0)
@@ -847,7 +882,7 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       let nextPx : Nat := min maxScroll (max 0 nextInt).toNat
       if nextPx != w.ui.rosterScrollPx then
         ({ w with ui := { w.ui with rosterScrollPx := nextPx } }, full)
-      else (w, none)
+      else (w, if sbChanged then full else none)
     else
       let threadCount := (w.ui.messages.filter fun m => m.contactId == w.ui.activeContactId).length
       let maxThread : Nat := threadCount * 84
@@ -855,9 +890,10 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       let nextPx : Nat := min maxThread (max 0 nextInt).toNat
       if nextPx != w.ui.threadScrollPx then
         ({ w with ui := { w.ui with threadScrollPx := nextPx } }, full)
-      else (w, none)
+      else (w, if sbChanged then full else none)
   | .activate hid =>
-    if w.ui.kitPalette.isOpen && hid >= paletteRowHitBase then
+    if w.ui.kitContextMenu.isSome then (w, none)
+    else if w.ui.kitPalette.isOpen && hid >= paletteRowHitBase then
       let idx := hid - paletteRowHitBase
       let catalog := Ui.buildPaletteCatalog w.ui theme
       let filtered := w.ui.kitPalette.filterItems catalog
@@ -879,10 +915,11 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
     else
       -- Typing already filters at render time. Only navigation and activation need results here.
       let filtered := if w.ui.kitPalette.isOpen &&
-          [0xff0d, 0xff8d, 0xff52, 0xff97, 0xff54, 0xff99, 0xff57].contains sym then
+          [0xff0d, 0xff8d, 0xff52, 0xff97, 0xff54, 0xff99, 0xff55, 0xff56, 0xff57, 0xff9a, 0xff9b, 0xff9c].contains sym then
         w.ui.kitPalette.filterItems (Ui.buildPaletteCatalog w.ui theme)
       else #[]
-      let (pal', chosen?, consumed) := w.ui.kitPalette.onKey filtered sym mods (kst == .repeated)
+      let pageStep := paletteMaxVisibleRows (max 1 ((rt.vulkan.height * 120) / sc))
+      let (pal', chosen?, consumed) := w.ui.kitPalette.onKey filtered sym mods (kst == .repeated) pageStep
       if consumed then
         let w1 := { w with ui := { w.ui with kitPalette := pal' } }
         match chosen? with
@@ -913,24 +950,32 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
         else
           (w, none)
   | .composerReturn shift =>
-    if w.ui.kitPalette.isOpen then (w, none)
-    else if shift then ({ w with ui := reduce w.ui (.setComposer w.ui.composer.insertNewline) }, full)
+    if w.ui.kitContextMenu.isSome || w.ui.kitPalette.isOpen then (w, none)
+    else if shift then
+      let (buf, hide) := w.ui.composer.editCompositionEvent (.text "\n")
+      withComposer buf hide
     else (triggerComposerSend w, full)
   | .text utf8 =>
-    if w.ui.kitPalette.isOpen then
+    if w.ui.kitContextMenu.isSome then (w, none)
+    else if w.ui.kitPalette.isOpen then
       ({ w with ui := { w.ui with kitPalette := w.ui.kitPalette.insertText utf8 } }, full)
-    else ({ w with ui := reduce w.ui (.setComposer (w.ui.composer.insertText utf8)) }, full)
-  | .preedit utf8 _ _ =>
-    if w.ui.kitPalette.isOpen then
-      ({ w with ui := { w.ui with kitPalette := w.ui.kitPalette.setPreedit utf8 } }, full)
-    else ({ w with ui := reduce w.ui (.setPreedit utf8) }, full)
-  | .imeBatch delBefore delAfter commit pre _ _ =>
-    if w.ui.kitPalette.isOpen then
-      let pal1 := if commit.isEmpty then w.ui.kitPalette else w.ui.kitPalette.insertText commit
-      ({ w with ui := { w.ui with kitPalette := pal1.setPreedit pre } }, full)
     else
-      let buf := w.ui.composer.applyImeBatch delBefore delAfter commit pre
-      ({ w with ui := reduce w.ui (.setComposer buf) }, full)
+      let (buf, hide) := w.ui.composer.editCompositionEvent (.text utf8)
+      withComposer buf hide
+  | .preedit utf8 cb ce =>
+    if w.ui.kitContextMenu.isSome then (w, none)
+    else if w.ui.kitPalette.isOpen then
+      ({ w with ui := { w.ui with kitPalette := w.ui.kitPalette.setPreeditWithCaret utf8 cb ce } }, full)
+    else
+      let (buf, hide) := w.ui.composer.editCompositionEvent (.preedit utf8 cb ce)
+      withComposer buf hide
+  | .imeBatch delBefore delAfter commit pre cb ce =>
+    if w.ui.kitContextMenu.isSome then (w, none)
+    else if w.ui.kitPalette.isOpen then
+      ({ w with ui := { w.ui with kitPalette := w.ui.kitPalette.applyImeBatchWithCaret delBefore delAfter commit pre cb ce } }, full)
+    else
+      let (buf, hide) := w.ui.composer.editCompositionEvent (.imeBatch delBefore delAfter commit pre cb ce)
+      withComposer buf hide
   | _ => (w, none)
 
 -- =============================================================================
@@ -1070,6 +1115,21 @@ def runSelfTest : IO Unit := do
   let ack := ack.replace "\"channel\":\"SMS\"" "\"channel\":\"TG\""
   unless (finishSend pending routed.nextLocalMsgId ack).localSends.isEmpty do
     throw <| IO.userError "acknowledged message duplicated"
+
+  -- Wave 6B: modal ContextMenu blocks background activate/composerReturn/text & stale roster hit is inert
+  let cmOpen := { st0 with
+    composer := { text := "keep", cursorOffset := 4 }
+    kitContextMenu := some (Ui.buildThreadContextMenu st0 100 100) }
+  let wCm : WindowApp := { ui := cmOpen }
+  let rtCm : Runtime.RuntimeState WindowApp := { app := wCm }
+  let afterCmAct := (stepWindowEvent rtCm wCm (.activate (Ui.widRosterBase + 2))).1
+  let afterCmRet := (stepWindowEvent rtCm wCm (.composerReturn false)).1
+  let afterCmTxt := (stepWindowEvent rtCm wCm (.text "x")).1
+  let stFiltered := { st0 with contacts := [] }
+  let afterStaleRoster := stepHitActivate { ui := stFiltered } (Ui.widRosterBase + 2)
+  unless afterCmAct.pendingRpcs.isEmpty && afterCmRet.ui.composer.text == "keep" &&
+      afterCmTxt.ui.composer.text == "keep" && afterStaleRoster.pendingRpcs.isEmpty do
+    throw <| IO.userError "relay-shell self-test: modal ContextMenu or stale roster hit leaked"
 
   -- 4. Full HarfBuzz triad shaping + scene assembly across Dark & Light modes
   let fonts ← KitFontBank.openDefault
@@ -1325,6 +1385,10 @@ def runInteractive : IO Unit := do
             w := { w with ui := ui' }
             dirty := true
       let nowMs ← IO.monoMsNow
+      let prevNow := w.eventNowMs
+      let untilMs := w.ui.composerScrollbar.visibleUntilMs
+      w := { w with eventNowMs := nowMs }
+      if untilMs != 0 && prevNow < untilMs && nowMs >= untilMs then dirty := true
       if up && nowMs - w.lastSyncPollMs >= 3000 then
         let resp ← callLocald sockPath (mkRpcSnapshot w.ui.activeContactId) 2500
         let (ui', ok) := applySnapshotJson w.ui resp 0
@@ -1355,7 +1419,7 @@ def runInteractive : IO Unit := do
         else if rt.focus.owner.isSome then rt.focus
         else if rt.app.ui.composerFocused then { owner := some Ui.widComposerInput }
         else {}
-      let fv ← Ui.composeRelayScene shaper rt.atlas devW devH sc rt.app.ui rt.app.atlas.lookup rt.app.atlas.generation effFocus
+      let fv ← Ui.composeRelayScene shaper rt.atlas devW devH sc rt.app.ui rt.app.atlas.lookup rt.app.atlas.generation effFocus rt.app.eventNowMs
       return (fv, [])
 
     let relayCursorShape (rt : Runtime.RuntimeState WindowApp) : Option UInt32 :=
@@ -1374,11 +1438,20 @@ def runInteractive : IO Unit := do
           else some 4 -- pointer on buttons, links, roster rows, filter pills, reply/react, footer
         | none => some 1
 
+    let relayFocusTraps (w : WindowApp) : List (List EntityId) :=
+      if w.ui.kitContextMenu.isSome then [[]]
+      else if w.ui.kitPalette.isOpen then
+        [paletteCardHitId :: (List.range 64).map (paletteRowHitBase + ·)]
+      else []
+
     let rtFinal ← Runtime.runWindow rt0 stepWindowEvent viewFrame
       (focusChange := searchFocusChange)
       (pollFrame := pollFrame) (images := fun w => w.atlas.toImageStore)
+      (focusTraps := relayFocusTraps)
       (cursorShape := relayCursorShape)
-      (animationVisible := fun rt => up || rt.app.sending.isSome)
+      (animationVisible := fun rt =>
+        up || rt.app.sending.isSome ||
+          rt.app.eventNowMs < rt.app.ui.composerScrollbar.visibleUntilMs)
       (animationPeriodMs := fun rt => if rt.app.sending.isSome || rt.app.picking.isSome || rt.app.ui.uploading != 0 then 80 else 1000)
     Runtime.shutdownRuntime rtFinal
   finally
