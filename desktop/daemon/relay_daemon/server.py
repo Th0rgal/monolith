@@ -385,7 +385,11 @@ def run_self_test() -> int:
         from .sync import _PILImage
 
         app.store.set_pinned(cid, True)
-        with patch("shutil.which", return_value="notify-send"), patch("subprocess.Popen") as notify:
+        with (
+            patch.dict("os.environ", {"RELAY_DATA_DIR": str(tmp)}),
+            patch("shutil.which", return_value="notify-send"),
+            patch("subprocess.Popen") as notify,
+        ):
             avatar = tmp / "contact.rgba"
             app.store.set_contact_avatar(cid, str(avatar))
             def toast_args() -> list[str]:
@@ -394,15 +398,46 @@ def run_self_test() -> int:
                 notify.assert_called_once()
                 return notify.call_args.args[0]
 
-            assert "-i" not in toast_args()
+            assert ("-i" in toast_args()) == (_PILImage is not None)
             avatar.write_bytes(b"bad")
-            assert "-i" not in toast_args()
+            assert ("-i" in toast_args()) == (_PILImage is not None)
             if _PILImage is not None:
                 avatar.write_bytes(bytes([1, 0, 1, 0, 128, 0, 0, 128]))
                 args = toast_args()
-                assert args[-2:] == ["★ Claire Martin (TG)", "Tu as vu le doc sur Scribe ?"]
+                assert args[-2:] == ["Claire Martin (TG)", "Tu as vu le doc sur Scribe ?"]
                 with _PILImage.open(args[args.index("-i") + 1]) as icon:
                     assert icon.getpixel((0, 0)) == (255, 0, 0, 128)
+
+                import io
+
+                photo = io.BytesIO()
+                _PILImage.new("RGB", (240, 160), "blue").save(photo, "PNG")
+                row = dict(app.store.list_new_favorite_incoming(0)[0],
+                           remote_msg_id="tg:42:91", body="🖼️ Caption")
+                with (
+                    patch.object(app.store, "list_new_favorite_incoming", return_value=[row]),
+                    patch.object(app.engine, "_http_bytes", return_value=photo.getvalue()) as fetch,
+                ):
+                    app.engine._notify_new_favorites(0, "test")
+                    assert fetch.call_args.args[0].endswith("/items/tg_42_91/bytes")
+                    args = notify.call_args.args[0]
+                    assert args[-1] == "Caption"
+                    path = args[args.index("-i") + 1]
+                    assert f"string:image-path:{path}" in args
+                    with _PILImage.open(path) as icon:
+                        assert icon.getpixel((50, 50)) == (0, 0, 255)
+                        assert icon.getpixel((150, 150)) == (255, 0, 0)
+                    for body in ("① Photo", "🖼 View once", "Just text"):
+                        row["body"] = body
+                        app.engine._notify_new_favorites(0, "test")
+                        assert notify.call_args.args[0][-1] == body.removeprefix("🖼 ")
+                    fetch.assert_called_once()
+                    row["avatar_path"] = ""
+                    app.engine._notify_new_favorites(0, "test")
+                    assert "/api/relay/avatar?" in fetch.call_args.args[0]
+                    args = notify.call_args.args[0]
+                    with _PILImage.open(args[args.index("-i") + 1]) as icon:
+                        assert icon.getpixel((0, 0)) == (0, 0, 255, 255)
         app.store.set_pinned(cid, False)
 
         with patch(__name__ + ".portal_open_file") as picker, patch.object(app.engine, "send_media") as upload:
