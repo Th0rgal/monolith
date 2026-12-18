@@ -460,6 +460,12 @@ structure WindowApp where
   mods : UInt32 := 0
   eventNowMs : Nat := 0
   lastDivClickMs : Nat := 0
+  messageLines : Array Ui.MessageLine := #[]
+  selectedText : Option Ui.MessageSelection := none
+  selecting : Bool := false
+  menuText : String := ""
+  pendingCopy : Option String := none
+  copying : Option (Task (Except IO.Error UInt32)) := none
   lastSyncPollMs : Nat := 0
   pendingRpcs : List Json := []
   sending : Option (Nat × Task (Except IO.Error String)) := none
@@ -530,7 +536,11 @@ private def applyPaletteChoice (w : WindowApp) (it : PaletteItem) : WindowApp :=
 private def applyContextMenuChoice (w : WindowApp) (it : MenuItem) : WindowApp :=
   let st := { w.ui with kitContextMenu := none }
   let cid := st.activeContactId
-  if it.id == "ctx:vu" then
+  if it.id == "copy:message" then
+    { w with ui := st, pendingCopy := some w.menuText, menuText := "" }
+  else if it.id == "copy:selection" then
+    { w with ui := st, pendingCopy := w.selectedText.map (·.text), menuText := "" }
+  else if it.id == "ctx:vu" then
     enqueueRpc { w with ui := reduce st (.sendReadReceipt cid) } (mkRpcSendReadReceipt cid)
   else if it.id == "ctx:stealth" then
     enqueueRpc { w with ui := reduce st (.selectContact cid) } (mkRpcMarkReadLocally (selectedContactNats st))
@@ -713,9 +723,12 @@ private def stepHitActivate (w : WindowApp) (hid : Nat) : WindowApp :=
       if st.uploading == st.activeContactId then w
       else { w with ui := { st with draftFiles := st.draftFiles.erase file, fileError := none } }
     | none => w
+  else if Ui.isBodyHit hid || (hid >= Ui.widMsgLinkBase && w.selecting &&
+      w.selectedText.any (fun sel => sel.anchor != sel.tip)) then w
   else if hid >= Ui.widMsgLinkBase then
     match (Ui.threadMessages st).find? (·.id == Ui.linkMessage hid) with
-    | some m => { w with pendingOpenUrl := Ui.linkForHit? m hid }
+    | some m => if hid == Ui.copyHit m.id then { w with pendingCopy := some (Ui.messageCaption m) }
+                else { w with pendingOpenUrl := Ui.linkForHit? m hid }
     | none => w
   else if hid >= Ui.widMsgMediaBase then
     let mid := hid - Ui.widMsgMediaBase
@@ -753,6 +766,37 @@ private def updateComposerDrag (buf : LeanUI.Widgets.ComposerBuffer) (region : R
   buf.dragTo (editorRows region.textLines buf.displayText.length)
     (x - region.bounds.x - pxToSub 2) (y - region.bounds.y + region.offsetY)
 
+private def messageAt? (st : RelayState) (hid : Nat) : Option ChatMessage :=
+  if hid >= Ui.widMsgLinkBase then (Ui.threadMessages st).find? (·.id == Ui.linkMessage hid)
+  else if hid >= Ui.widMsgRowBase then (Ui.threadMessages st).find? (·.id + Ui.widMsgRowBase == hid)
+  else none
+
+private def dragText (w : WindowApp) (hits : List (EntityId × Rect)) (px py : Int) : WindowApp := Id.run do
+  let some sel := w.selectedText | return w
+  let mut tip := sel.anchor
+  for line in w.messageLines do
+    if Ui.linkMessage line.id != sel.mid then continue
+    let some (_, r) := hits.find? (·.1 == line.id) | continue
+    if py < r.y then
+      tip := line.start
+      break
+    if py < r.y + r.h then
+      tip := line.offset (px - r.x)
+      break
+    tip := line.stop
+  return { w with selectedText := some { sel with tip := tip } }
+
+private def openMessageMenu (w : WindowApp) (m : ChatMessage) (x y : Int) : WindowApp :=
+  let body := Ui.messageCaption m
+  let sel := w.selectedText.filter (fun t => t.mid == m.id && t.anchor != t.tip &&
+    t.source == Ui.normalizedCaption body)
+  let copyItems := if sel.isSome then #[MenuItem.action "copy:selection" "Copy Selection" "copy" "Cmd+C"] else #[]
+  let items := copyItems.push (MenuItem.action "copy:message" "Copy Message" "copy")
+  let menu := Ui.buildThreadContextMenu w.ui x y
+  let menu := { menu with subOpen := none, items := items ++ #[MenuItem.separator] ++ menu.items }
+  { w with menuText := body, selectedText := sel, selecting := false
+           ui := { w.ui with kitContextMenu := some menu } }
+
 private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
     (w : WindowApp) (ev : Event) : WindowApp × Damage :=
   let sc := max 1 rt.wayland.scale120
@@ -776,6 +820,7 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
     else (w, none)
   | .windowFocus false =>
     let sb := w.ui.composerScrollbar.onWindowBlur
+    let w := { w with selecting := false }
     ({ w with
        ui := { w.ui with composerScrollbar := sb } },
      if sb != w.ui.composerScrollbar then full else none)
@@ -793,7 +838,10 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       pointerX := lx
       pointerY := ly
       ui := { w.ui with composerScrollbar := sb } }
-    if let some cm := w.ui.kitContextMenu then
+    if w.selecting then
+      let next := dragText w rt.hitRegions px py
+      (next, if next.selectedText != w.selectedText || sb != prevSb then full else none)
+    else if let some cm := w.ui.kitContextMenu then
       let cm' := LeanUI.Kit.ContextMenu.onPointerMove cm logW logH lx ly
       ({ w with ui := { w.ui with kitContextMenu := some cm' } },
        if sb != prevSb || cm' != cm then full else none)
@@ -808,7 +856,10 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
     let lx : Int := px / subPerPx
     let ly : Int := py / subPerPx
     let w := { w with pointerX := lx, pointerY := ly }
-    if let some cm := w.ui.kitContextMenu then
+    if btn == 0x110 && !down && w.selecting then
+      let next := dragText w rt.hitRegions px py
+      ({ next with selecting := false, selectedText := next.selectedText.filter (fun t => t.anchor != t.tip) }, full)
+    else if let some cm := w.ui.kitContextMenu then
       if down then
         let (nextCm, chosen?) := LeanUI.Kit.ContextMenu.onPointerClick cm logW logH lx ly
         let w1 := { w with ui := { w.ui with kitContextMenu := nextCm } }
@@ -820,7 +871,9 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       let hovered := LeanUI.hitTest rt.hitRegions px py
       match hovered with
       | some hid =>
-        if hid >= Ui.widMsgMediaBase && hid < Ui.widMsgLinkBase then
+        let msg := (messageAt? w.ui hid).filter (fun m => !(Ui.messageCaption m).isEmpty)
+        if let some m := msg then (openMessageMenu w m lx ly, full)
+        else if hid >= Ui.widMsgMediaBase && hid < Ui.widMsgLinkBase then
           let mid := hid - Ui.widMsgMediaBase
           match w.ui.messages.find? (·.id == mid) with
           | some m =>
@@ -846,6 +899,8 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
         let cm := { (Ui.buildThreadContextMenu w.ui lx ly) with subOpen := none }
         ({ w with ui := { w.ui with kitContextMenu := some cm } }, full)
     else if btn == 0x110 then
+      let hadSelection := w.selectedText.isSome
+      let w := if down then { w with selectedText := none, selecting := false } else w
       let (lay', usedDiv) := w.ui.shellLayout.onDividerButton lx down w.eventNowMs
       if usedDiv then
         ({ w with ui := { w.ui with shellLayout := lay' } }, full)
@@ -855,6 +910,16 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
         if !inCard then
           ({ w with ui := { w.ui with kitPalette := w.ui.kitPalette.close } }, full)
         else (w, none)
+      else if down then
+        let hit := LeanUI.hitTest rt.hitRegions px py
+        let line := w.messageLines.find? (fun l => hit == some l.id)
+        match line, hit.bind (messageAt? w.ui) with
+        | some l, some m =>
+          let r := (rt.hitRegions.find? (·.1 == l.id)).map Prod.snd
+          let pos := l.offset (px - (r.map (·.x)).getD px)
+          let sel := Ui.MessageSelection.mk m.id (Ui.normalizedCaption (Ui.messageCaption m)) pos pos
+          ({ w with selectedText := some sel, selecting := true }, full)
+        | _, _ => (w, if hadSelection then full else none)
       else
         ({ w with ui := { w.ui with shellLayout := lay' } }, none)
     else (w, none)
@@ -906,6 +971,11 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
   | .key sym mods kst =>
     let w := { w with mods := mods }
     if kst == .released then (w, none)
+    else if (sym == 0x63 || sym == 0x43) && (mods &&& 10) != 0 && (mods &&& 4) == 0 &&
+        !w.ui.kitPalette.isOpen && w.selectedText.any (fun t => t.anchor != t.tip) then
+      ({ w with pendingCopy := w.selectedText.map (·.text), ui := { w.ui with kitContextMenu := none } }, full)
+    else if sym == 0xff1b && w.selectedText.isSome && w.ui.kitContextMenu.isNone && !w.ui.kitPalette.isOpen then
+      ({ w with selectedText := none, selecting := false }, full)
     else if let some cm := w.ui.kitContextMenu then
       let (nextCm, chosen?) := LeanUI.Kit.ContextMenu.onKey cm sym
       let w1 := { w with ui := { w.ui with kitContextMenu := nextCm } }
@@ -1140,8 +1210,60 @@ def runSelfTest : IO Unit := do
       unless scene.size > 80 && hits.length >= 14 do
         throw <| IO.userError s!"relay-shell self-test: scene under-populated (dark={isDark}, prims={scene.size}, hits={hits.length})"
       let demo := demoRelayState isDark true
+      -- Drive real layout hits through the same press/move/release path as Wayland.
+      let lineRef ← IO.mkRef (#[] : Array Ui.MessageLine)
+      let msg := { demo.messages.head! with body := "abc  café 👋\nsecond line", mediaPath := "" }
+      let chat := { demo with messages := [msg], hoveredHitId := some (Ui.textHit msg.id 0) }
+      let (_, _, _, textHits, _) ← Ui.composeRelayScene (toTreeShaper fonts) atlas0 1280 800 120 chat
+        (lineRef := some lineRef)
+      let some (_, first) := textHits.find? (·.1 == Ui.textHit msg.id 0)
+        | throw <| IO.userError "missing selectable message"
+      let some (_, last) := textHits.find? (·.1 == Ui.textHit msg.id 1)
+        | throw <| IO.userError "missing second line"
+      let lines ← lineRef.get
+      let start := first.x + (lines[0]!.advance 5)
+      let finish := last.x + (lines[1]!.advance (lines[1]!.start + 6))
+      let rt : Runtime.RuntimeState WindowApp := {
+        app := { ui := chat, messageLines := lines }, hitRegions := textHits
+        vulkan := { width := 1280, height := 800 } }
+      let some (_, button) := textHits.find? (·.1 == Ui.copyHit msg.id)
+        | throw <| IO.userError "missing hover copy button"
+      let x := button.x + button.w / 2
+      let y := button.y + button.h / 2
+      let clicked := Runtime.applyEventBatch rt #[.pointerButton x y 0x110 true, .pointerButton x y 0x110 false] stepWindowEvent
+      unless clicked.app.pendingCopy == some msg.body && clicked.app.pendingRpcs.isEmpty do
+        throw <| IO.userError "copy button must copy only the message"
+      let drag := Runtime.applyEventBatch rt #[
+        .pointerButton finish (last.y + 1) 0x110 true,
+        .pointerMove start (first.y + 1), .pointerButton start (first.y + 1) 0x110 false
+      ] stepWindowEvent
+      for mod in [2, 8] do
+        let copied := Runtime.applyEventBatch drag #[.key 0x63 mod .pressed] stepWindowEvent
+        unless copied.app.pendingCopy == some "café 👋\nsecond" && copied.app.pendingRpcs.isEmpty do
+          throw <| IO.userError s!"Unicode selection failed {repr copied.app.pendingCopy}"
+      let menu := Runtime.applyEventBatch drag #[.pointerButton start (first.y + 1) 0x111 true] stepWindowEvent
+      let some cm := menu.app.ui.kitContextMenu | throw <| IO.userError "no message menu"
+      unless (applyContextMenuChoice menu.app cm.items[0]!).pendingCopy == some "café 👋\nsecond" &&
+          (applyContextMenuChoice menu.app cm.items[1]!).pendingCopy == some msg.body do
+        throw <| IO.userError "selection and whole message must copy independently"
+      let plain := Runtime.applyEventBatch rt #[.pointerButton start (first.y + 1) 0x111 true] stepWindowEvent
+      unless plain.app.ui.kitContextMenu.any (fun m => m.items[0]!.id == "copy:message") do
+        throw <| IO.userError "missing Copy Message"
       let target := "https://x.com/name/status/2132964268027048296?s=52&t=abcdefghijklmnopqrstuvwxyz"
-      let pendingLink := { demo.messages.head! with id := 900000, isOutgoing := true, body := target }
+      let pendingLink := { demo.messages.head! with id := 900000, isOutgoing := true, delivery := .pending, body := target }
+      let waiting := { demo with messages := [pendingLink], hoveredHitId := some (Ui.linkHit pendingLink.id 0) }
+      let (_, _, _, pendingHits, _) ← Ui.composeRelayScene (toTreeShaper fonts) atlas0 1280 800 120 waiting
+        (lineRef := some lineRef)
+      unless pendingHits.any (·.1 == Ui.copyHit pendingLink.id) do
+        throw <| IO.userError "missing copy action while sending"
+      let some (_, link) := pendingHits.find? (·.1 == Ui.linkHit pendingLink.id 0)
+        | throw <| IO.userError "missing selectable link"
+      let linkRt := { rt with app := { ui := waiting, messageLines := ← lineRef.get }, hitRegions := pendingHits }
+      let linkDrag := Runtime.applyEventBatch linkRt #[
+        .pointerButton link.x link.y 0x110 true, .pointerMove (link.x + link.w / 2) link.y,
+        .pointerButton (link.x + link.w / 2) link.y 0x110 false] stepWindowEvent
+      unless linkDrag.app.pendingOpenUrl.isNone && linkDrag.app.selectedText.any (fun t => !t.text.isEmpty) do
+        throw <| IO.userError "dragging over a link should select it without opening it"
       let queued := { demo with localSends := [{ message := pendingLink, reply := none, afterId := 104 }] }
       unless (stepHitActivate { ui := queued } (Ui.linkHit pendingLink.id 0)).pendingOpenUrl == some target do
         throw <| IO.userError "link in local send did not open"
@@ -1247,9 +1369,28 @@ def runInteractive : IO Unit := do
     let rt0 ← Runtime.openWindowRuntime rcfg "relay" initApp
     let rt0 := { rt0 with focus := { owner := some Ui.widComposerInput } }
     let shaper := toTreeShaper fonts
+    let lineRef ← IO.mkRef (#[] : Array Ui.MessageLine)
     let pollFrame (rt : Runtime.RuntimeState WindowApp) : IO (WindowApp × Damage) := do
-      let mut w := rt.app
+      let mut w := { rt.app with messageLines := ← lineRef.get }
       let mut dirty := false
+      if let some task := w.copying then
+        if ← IO.hasFinished task then
+          w := { w with copying := none }
+          if task.get.toOption != some 0 then
+            w := { w with ui := { w.ui with fileError := some (w.ui.activeContactId, "Could not copy text") } }
+            dirty := true
+      if w.copying.isNone then
+        if let some value := w.pendingCopy then
+          let task ← IO.asTask (prio := .dedicated) do
+            let child ← do
+              let (input, child) ← (← IO.Process.spawn {
+                cmd := "wl-copy", args := #["--type", "text/plain;charset=utf-8"]
+                stdin := .piped, stdout := .null, stderr := .null }).takeStdin
+              input.putStr value
+              input.flush
+              pure child
+            child.wait
+          w := { w with copying := some task, pendingCopy := none }
       if let some url := w.pendingOpenUrl then
         w := { w with pendingOpenUrl := none }
         try
@@ -1401,6 +1542,9 @@ def runInteractive : IO Unit := do
                   ui'.messages.any (fun m => !m.mediaPath.isEmpty && (w.atlas.lookup m.mediaPath).isNone)) then
           w := { w with ui := ui' }
           dirty := true
+      if let some sel := w.selectedText then
+        if !(Ui.threadMessages w.ui).any (fun m => m.id == sel.mid && Ui.normalizedCaption (Ui.messageCaption m) == sel.source) then
+          w := { w with selectedText := none, selecting := false }
       let (wImg, imgLoaded) ← syncImageCache w
       w := wImg
       if imgLoaded then dirty := true
@@ -1419,7 +1563,7 @@ def runInteractive : IO Unit := do
         else if rt.focus.owner.isSome then rt.focus
         else if rt.app.ui.composerFocused then { owner := some Ui.widComposerInput }
         else {}
-      let fv ← Ui.composeRelayScene shaper rt.atlas devW devH sc rt.app.ui rt.app.atlas.lookup rt.app.atlas.generation effFocus rt.app.eventNowMs
+      let fv ← Ui.composeRelayScene shaper rt.atlas devW devH sc rt.app.ui rt.app.atlas.lookup rt.app.atlas.generation effFocus rt.app.eventNowMs (some lineRef) rt.app.selectedText
       return (fv, [])
 
     let relayCursorShape (rt : Runtime.RuntimeState WindowApp) : Option UInt32 :=
@@ -1433,7 +1577,7 @@ def runInteractive : IO Unit := do
       else
         match rt.hoveredEntity.orElse (fun _ => w.ui.hoveredHitId) with
         | some hid =>
-          if hid == Ui.widComposerInput then some 9 -- text I-beam in composer
+          if hid == Ui.widComposerInput || Ui.isBodyHit hid then some 9 -- text I-beam in composer
           else if hid >= Ui.widMsgRowBase && hid < Ui.widMsgReplyBase then some 1 -- plain bubble hover
           else some 4 -- pointer on buttons, links, roster rows, filter pills, reply/react, footer
         | none => some 1

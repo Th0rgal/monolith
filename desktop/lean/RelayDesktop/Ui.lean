@@ -31,7 +31,7 @@ information), or folded into the `Cmd+K` palette and the `•••` thread menu
   `[WA·SG·TG]` text prefixes, `Lilex` `tnum` timestamps, and stealth-unread indicators.
 - **Pane 3 (Conversation Thread & Native Composer)**: `35px` header (avatar, name, pin star,
   channel dots, `VU ✓` only while a remote read is unacknowledged, `•••` menu), an SMS queue strip
-  only while messages are waiting for the Razr, bubbles with hover-only Reply / Heart, and a
+  only while messages are waiting for the Razr, bubbles with hover-only Reply / Heart / Copy, and a
   Signal-style composer (channel chip, `Message…` field, round send button — or `Queue SMS` while
   the mobile bridge is offline).
 -/
@@ -104,8 +104,12 @@ def widMsgReplyBase : Nat := 100000   -- 100000 + msg.id
 def widMsgHeartBase : Nat := 200000   -- 200000 + msg.id
 -- Keep link hits separate from media and voice controls, including local send IDs.
 def widMsgLinkBase : Nat := 30000000
-def linkHit (mid index : Nat) := widMsgLinkBase + mid * 1024 + index
-def linkMessage (hid : Nat) := (hid - widMsgLinkBase) / 1024
+def linkHit (mid index : Nat) := widMsgLinkBase + mid * 2048 + index
+def linkMessage (hid : Nat) := (hid - widMsgLinkBase) / 2048
+
+def textHit (mid line : Nat) := linkHit mid (1024 + line)
+def copyHit (mid : Nat) := linkHit mid 2047
+def isBodyHit (id : Nat) := id >= widMsgLinkBase && (id - widMsgLinkBase) % 2048 >= 1024 && id != copyHit (linkMessage id)
 
 def widMsgMediaBase : Nat := 400000   -- 400000 + msg.id (click to zoom, right-click to save)
 
@@ -161,6 +165,7 @@ private def sanitizePreview (s : String) : String :=
   ((s.replace "\r\n" " ").replace "\n" " ").replace "\r" " " |>.replace "\t" " "
 
 private def linkTarget? (word : String) : Option String := Id.run do
+  if !word.contains '.' && !word.contains ':' then return none
   let t := (word.dropWhile fun c => "([<".toList.contains c).toString
   let lower := t.toLower
   let address ←
@@ -176,10 +181,10 @@ private def linkTarget? (word : String) : Option String := Id.run do
     return some target
   return none
 
-private def normalizedCaption (s : String) : String :=
+def normalizedCaption (s : String) : String :=
   ((s.replace "\r\n" "\n").replace "\r" "\n").replace "\t" " "
 
-private def messageCaption (m : ChatMessage) : String :=
+def messageCaption (m : ChatMessage) : String :=
   if m.mediaPath.endsWith ".rgba" then photoCaption m.body else m.body
 
 def linkForHit? (m : ChatMessage) (hid : Nat) : Option String :=
@@ -215,41 +220,53 @@ private def charWidth (c : Char) : Nat :=
 /-- A URL gets its own measured, clickable line. Only its display can be ellipsized.
 Use the same line list for layout, painting and scroll offsets. -/
 private def messageLines (caption : String) (width limit : Nat) :
-    Array (String × Option Nat) := Id.run do
+    Array (String × Option Nat × Nat) := Id.run do
   let mut lines := #[]
   let mut index := 0
+  let mut offset := 0
   for para in (normalizedCaption caption).splitOn "\n" do
     let mut cur := ""
     let mut used := 0
-    let words := (para.splitOn " ").filter (!·.isEmpty)
-    if words.isEmpty then lines := lines.push (" ", none)
-    for word in words do
+    let mut start := offset
+    let mut spaces := 0
+    if para.trimAscii.isEmpty then lines := lines.push (" ", none, start)
+    for word in para.splitOn " " do
       if lines.size >= limit then return lines
-      if let some url := linkTarget? word then
-        if !cur.isEmpty then lines := lines.push (cur, none)
+      let pos := offset
+      offset := offset + word.length + 1
+      if word.isEmpty then
+        spaces := spaces + 1
+        continue
+      if (linkTarget? word).isSome then
+        if !cur.isEmpty then lines := lines.push (cur, none, start)
         cur := ""
         used := 0
-        lines := lines.push (url, some index)
+        -- Keep the visible spelling aligned with the source. Activation normalizes the URL.
+        lines := lines.push (word, some index, pos)
         index := index + 1
       else
         let chars := word.toList
         let advance := chars.foldl (fun w c => w + charWidth c) 0
-        if !cur.isEmpty && used + 4 + advance > width then
-          lines := lines.push (cur, none)
+        if !cur.isEmpty && used + 4 * (spaces + 1) + advance > width then
+          lines := lines.push (cur, none, start)
           cur := ""
           used := 0
-        if !cur.isEmpty then
-          cur := cur.push ' '
-          used := used + 4
+        if cur.isEmpty then start := pos
+        else
+          for _ in [:spaces + 1] do cur := cur.push ' '
+          used := used + 4 * (spaces + 1)
         for c in chars do
-          if used > 0 && used + charWidth c > width then
-            lines := lines.push (cur, none)
+          let cw := charWidth c
+          if used > 0 && used + cw > width then
+            lines := lines.push (cur, none, start)
             if lines.size >= limit then return lines
+            start := start + cur.length
             cur := ""
             used := 0
           cur := cur.push c
-          used := used + charWidth c
-    if !cur.isEmpty then lines := lines.push (cur, none)
+          used := used + cw
+      spaces := 0
+    if !cur.isEmpty then lines := lines.push (cur, none, start)
     if lines.size >= limit then break
   return lines.extract 0 limit
 
@@ -1015,7 +1032,7 @@ def threadColW (chatW : Nat) : Nat := min 720 (chatW - min chatW 48)
 - outgoing text is an Orb user card (`elevatedSurface`, hairline, radius `10`) that hugs its
   text, right-aligned, with its time under the last card of a run;
 - unread is a `3px` accent rail, queued / failed an amber / red card outline;
-- Reply / Heart appear in the free gutter only while the row is hovered. -/
+- Message actions appear in the free gutter only while the row is hovered. -/
 private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : TexLookup) (atlasGen : Nat) (chatW : Nat)
     (contactName contactAvatarPath : String) (prev? next? : Option ChatMessage) (m : ChatMessage)
     : WidgetNode × Nat :=
@@ -1038,7 +1055,9 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
     st.hoveredHitId == some (widMsgHeartBase + m.id) ||
     st.hoveredHitId.any (fun id => id >= widMsgLinkBase && linkMessage id == m.id) ||
     st.hoveredHitId == some (widMsgMediaBase + m.id)
-  let actW : Nat := 52
+  let canCopy := !(messageCaption m).trimAscii.isEmpty
+  let canRespond := m.delivery != .pending && m.delivery != .unconfirmed && m.delivery != .failed
+  let actW : Nat := if !canRespond then 29 else if canCopy then 75 else 52
   let cardLimit := if m.isOutgoing then (colW - actW - 6) * 78 / 100 else colW - actW - 30 - 16
   let maxTextW := max 1 (cardLimit - 28)
   let mediaInfo? := texLookup m.mediaPath
@@ -1127,13 +1146,14 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
   let metaSt (col : Color) : TextStyle :=
     { Theme.mutedText theme with
       sizeSub := pxToSub 11, lineHeightSub := pxToSub 16, weight := 400, color := col }
-  let textColList : List WidgetNode := lines.toList.map fun (line, index) =>
+  let textColList : List WidgetNode := lines.toList.zipIdx.map fun ((line, index, start), i) =>
     WidgetNode.text
       { BoxStyle.row 0 with
         minHeight := pxToSub lineH, maxHeight := pxToSub lineH
         maxWidth := pxToSub captionW, clip := true }
-      (pxToSub lineH) [unshapedRun (if index.isSome then linkSt else bodySt) line]
-      (index.map (linkHit m.id))
+      (pxToSub lineH) [{ unshapedRun (if index.isSome then linkSt else bodySt) line with
+          editorStart := some start }]
+        (some ((index.map (linkHit m.id)).getD (textHit m.id i)))
 
   -- Compact quote: a 2px channel-tinted bar and one muted line (hide raw Signal UUIDs).
   let hasQuote := !m.replyToText.isEmpty
@@ -1176,9 +1196,9 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
     else []
   let reactH : Nat := if hasReactions then 22 else 0
 
-  -- Signal-style floating hover action pill (React + Reply) hugging the bubble
+  -- Signal-style floating hover action pill (React + Reply + Copy) hugging the bubble
   let actions : WidgetNode :=
-    if rowHovered && m.delivery != .pending && m.delivery != .unconfirmed && m.delivery != .failed then
+    if rowHovered && (canRespond || canCopy) then
       WidgetNode.rrect
         (BoxStyle.row (pxToSub 2) |>.withPadding (symPad (pxToSub 3) (pxToSub 2))
           |>.withAlign .center |>.withJustify .center
@@ -1186,10 +1206,12 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
         pal.elevatedSurface
         (CornerRadii.uniform (pxToSub 8))
         (BorderStyle.uniform (pxToSub 1) pal.borderSubtle)
-        [ vectorIconButton (widMsgHeartBase + m.id) reactSmilePaths 21 21 13 pal.textMuted pal.textStrong
+        ((if canRespond then [vectorIconButton (widMsgHeartBase + m.id) reactSmilePaths 21 21 13 pal.textMuted pal.textStrong
             (st.hoveredHitId == some (widMsgHeartBase + m.id))
         , vectorIconButton (widMsgReplyBase + m.id) replyArrowPaths 21 21 13 pal.textMuted pal.textStrong
-            (st.hoveredHitId == some (widMsgReplyBase + m.id)) ]
+            (st.hoveredHitId == some (widMsgReplyBase + m.id))] else []) ++
+          if canCopy then [iconButton (copyHit m.id) "copy" 21 21 13 pal.textMuted pal.textStrong
+            (st.hoveredHitId == some (copyHit m.id))] else [])
     else
       WidgetNode.box (BoxStyle.row 0 |>.withFixedSize (pxToSub actW) (pxToSub 26)) []
 
@@ -1662,6 +1684,47 @@ def buildAppShellSpec (st : RelayState) (winW winH : Nat) : AppShellFrameSpec :=
     palette := st.kitPalette
     paletteItems := st.kitPalette.filterItems (buildPaletteCatalog st theme) }
 
+/-- LeanUI shifts shaped clusters by editorStart, in Unicode scalar offsets. -/
+structure MessageSelection where
+  mid : Nat
+  source : String
+  anchor : Nat
+  tip : Nat
+  deriving BEq, Inhabited
+
+def MessageSelection.text (s : MessageSelection) : String :=
+  ((s.source.drop (min s.anchor s.tip)).take (max s.anchor s.tip - min s.anchor s.tip)).toString
+
+structure MessageLine where
+  id : Nat
+  start : Nat
+  stop : Nat
+  glyphs : List ShapedGlyph
+  deriving Inhabited
+
+/-- Keep the actual shaped advances for hit testing, including fallback fonts and ligatures. -/
+private partial def collectLines (shaped : WidgetNode) (acc : Array MessageLine) : Array MessageLine := Id.run do
+  if let some id := shaped.idOf then
+    if id >= widMsgLinkBase then
+      if let .text _ (r :: _) _ := shaped.payloadOf then
+        if let some start := r.editorStart then
+          if let some len := r.scalarLen then
+            return acc.push ⟨id, start, start + len, r.glyphs⟩
+  let mut out := acc
+  for b in shaped.childrenOf do
+    out := collectLines b out
+  return out
+
+def MessageLine.offset (l : MessageLine) (dx : Int) : Nat := Id.run do
+  let mut x : Int := 0
+  for g in l.glyphs do
+    if dx < x + g.xAdvance / 2 then return g.cluster
+    x := x + g.xAdvance
+  return l.stop
+
+def MessageLine.advance (l : MessageLine) (pos : Nat) : Int :=
+  l.glyphs.foldl (fun x g => if g.cluster < pos then x + g.xAdvance else x) 0
+
 /-- Compose Relay Desktop's 2-pane frosted layout:
 - Left pane (`st.shellLayout.effectiveSidebarWidthPx`, default `304px`): frosted Wayland glass
   Messages list with top Inbox & Channel icon filter strips and Razr footer.
@@ -1670,7 +1733,8 @@ def buildAppShellSpec (st : RelayState) (winW winH : Nat) : AppShellFrameSpec :=
 def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
     (devW devH scale120 : Nat) (st : RelayState)
     (texLookup : TexLookup := fun _ => none) (atlasGen : Nat := 0)
-    (focus : FocusState := {}) (nowMs : Nat := 0) :
+    (focus : FocusState := {}) (nowMs : Nat := 0)
+    (lineRef : Option (IO.Ref (Array MessageLine)) := none) (selection : Option MessageSelection := none) :
     IO (α × Color × Scene × List (EntityId × Rect) × List EntityId) := do
   let theme := resolveTheme .operational (if st.isDark then .dark else .light) (frosted := true)
   let sc := max 1 scale120
@@ -1707,12 +1771,28 @@ def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
   -- 3. Right spacious Conversation Thread pane
   if stageDevW > 0 then
     let chatNode := buildConversationPane st theme texLookup atlasGen stageLogW logH nowMs
-    let (ac2, stgOut) ← renderPlacedWidget shape atlas sc theme focus (sbLogW : Int) 0 stageLogW logH chatNode
+    let capture : TreeShaper α := fun ac scale node => do
+      let (next, shaped) ← shape ac scale node
+      if let some ref := lineRef then ref.set (collectLines shaped #[])
+      return (next, shaped)
+    let (ac2, stgOut) ← renderPlacedWidget capture atlas sc theme focus (sbLogW : Int) 0 stageLogW logH chatNode
     atlas := ac2
     scene := scene ++ #[.clipPush ⟨(sbDevW : Int), 0, (stageDevW : Int), (devH : Int)⟩] ++
       stgOut.prims ++ #[.clipPop]
     hits := hits ++ stgOut.hitRegionsSub
     focusOrder := focusOrder ++ stgOut.focusableOrder
+
+    if let some sel := selection then
+      if let some ref := lineRef then
+        let dev := fun x : Int => x * sc / (120 * subPerPx)
+        for line in ← ref.get do
+          if linkMessage line.id != sel.mid then continue
+          let some (_, r) := hits.find? (·.1 == line.id) | continue
+          let left := line.advance (min sel.anchor sel.tip)
+          let right := min r.w (line.advance (max sel.anchor sel.tip))
+          if right > left then
+            scene := scene.push (.quad ⟨dev (r.x + left), dev r.y, dev (right - left), dev r.h⟩
+              (withAlpha pal.accent 0x58) 0 0 0)
 
   -- 4. Floating adaptive Dark/Light `ContextMenu` panels
   if let some cm := st.kitContextMenu then

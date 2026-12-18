@@ -31,6 +31,7 @@
    - Local SQLite separates `is_read_locally` from `is_read_receipt_sent` (`has_unacked_remote`).
    - Opening or reading a conversation on Desktop or Mobile clears the local unread count while strictly preserving remote unacknowledged state (formally proved in [`Spec.lean`](desktop/lean/RelayDesktop/Spec.lean): `stealthRead_clears_local_unread_only` & `stealthRead_never_sends_remote_receipt`).
    - Remote acknowledgement only happens when explicitly clicking **`VU ✓`** (`Cmd+U`) or sending a reply.
+   - On desktop, hover over a message and click the copy icon beside Reply, or right-click the bubble for **Copy Message**. Drag across text in one message, then use **Ctrl+C**, **Cmd+C**, or **Copy Selection**. Copying leaves read receipts unchanged.
 
 3. **Multi-Identity Contact Merging (`LIER`) & Multi-Selection**:
    - Automatically merges contacts across `WA`, `SG`, `TG`, and `SMS` by normalized E.164 phone suffix (`last 9 digits`) and unique sanitized display name.
