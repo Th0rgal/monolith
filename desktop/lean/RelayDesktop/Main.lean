@@ -467,6 +467,7 @@ structure WindowApp where
   pendingOpenMedia : Option String := none
   pendingSaveMedia : Option String := none
   pendingAttachPick : Nat := 0
+  pasteRequested : Bool := false
   picking : Option (Nat × Task (Except IO.Error String)) := none
   mediaQueue : List (DraftFile × Channel × String) := []
   upload : Option (Task (Except IO.Error String)) := none
@@ -571,7 +572,8 @@ private def triggerComposerSend (w : WindowApp) : WindowApp :=
   let st := w.ui
   let body := st.composer.text.trimAscii.toString
   let files := st.draftFiles.filter (·.contactId == st.activeContactId)
-  if st.activeContactId == 0 || !st.composer.imePreeditText.isEmpty then w
+  if st.activeContactId == 0 || !st.composer.imePreeditText.isEmpty ||
+      w.pendingAttachPick != 0 || w.picking.any (·.1 == st.activeContactId) then w
   else if !files.isEmpty then
     if st.uploading != 0 then w
     else if st.composerChannel == .sms then
@@ -988,7 +990,11 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       else
         let primary := ((mods &&& 2) != 0 || (mods &&& 8) != 0) && (mods &&& 4) == 0
         let lower := if 0x41 ≤ sym && sym ≤ 0x5a then sym + 0x20 else sym
-        if primary && lower == 0x62 then -- Cmd+B toggle sidebar
+        if primary && lower == 0x76 && !w.ui.kitPalette.isOpen &&
+            (rt.focus.owner == some Ui.widComposerInput || w.ui.composerFocused) then
+          if w.picking.isSome || kst == .repeated || w.ui.uploading == w.ui.activeContactId then (w, none)
+          else ({ w with pendingAttachPick := w.ui.activeContactId, pasteRequested := true }, full)
+        else if primary && lower == 0x62 then -- Cmd+B toggle sidebar
           ({ w with ui := reduce w.ui .toggleSidebar }, full)
         else if primary && lower == 0x72 then -- Cmd+R sync now
           (enqueueRpc { w with ui := { w.ui with syncing := true } } (mkRpcSync w.ui.activeContactId true), full)
@@ -1231,6 +1237,11 @@ def runSelfTest : IO Unit := do
       let initial : Runtime.RuntimeState WindowApp := {
         app := { ui := reduce routed (.setComposerText "draft") }
         focus := { owner := some Ui.widComposerInput }, focusableOrder := [Ui.widComposerInput] }
+      for mods in [2, 8] do
+        let pasted := Runtime.applyEventBatch initial #[.key 0x76 mods .pressed] stepWindowEvent searchFocusChange
+        unless pasted.app.pasteRequested && pasted.app.pendingAttachPick == routed.activeContactId &&
+            (triggerComposerSend pasted.app).ui.composer.text == "draft" do
+          throw <| IO.userError "paste did not stage for the active composer"
       let opened := Runtime.applyEventBatch initial #[.key 0x46 9 .pressed] stepWindowEvent searchFocusChange
       let (_, _, _, _, order) ← Ui.composeRelayScene (toTreeShaper fonts) atlas0 1280 800 120 opened.app.ui
       let ready := { opened with focusableOrder := order, pendingFocusTarget := none, imeCyclePending := false }
@@ -1380,24 +1391,32 @@ def runInteractive : IO Unit := do
         catch _ => pure ()
       if w.pendingAttachPick != 0 then
         let cid := w.pendingAttachPick
-        w := { w with pendingAttachPick := 0 }
-        if (w.ui.draftFiles.filter (·.contactId == cid)).length >= 3 then
+        let paste := w.pasteRequested
+        let slots := 3 - (w.ui.draftFiles.filter (·.contactId == cid)).length
+        w := { w with pendingAttachPick := 0, pasteRequested := false }
+        if !paste && slots == 0 then
           w := { w with ui := { w.ui with fileError := some (cid, "Attach up to three files") } }
         else
-          let req := Json.mkObj [("op", .str "pick_media")]
+          let req := Json.mkObj [("op", .str (if paste then "paste" else "pick_media")), ("slots", jNum slots)]
           let task ← IO.asTask (prio := .dedicated) (callLocald sockPath req 310000)
           w := { w with picking := some (cid, task) }
         dirty := true
       if let some (cid, task) := w.picking then
         if ← IO.hasFinished task then
           let j := (Json.parse (task.get.toOption.getD "")).toOption.getD Json.null
-          let path := jStr j "file_path"
-          let file : DraftFile := ⟨cid, path, jStr j "preview"⟩
-          let files := w.ui.draftFiles
-          let next := if path.isEmpty || files.any (fun f => f.contactId == cid && f.path == path)
-            then files else files ++ [file]
-          let err := if jBool j "ok" then none else some (cid, jStr j "error" "Could not open picker")
-          w := { w with picking := none, ui := { w.ui with draftFiles := next, fileError := err } }
+          let entries := if (jArr j "files").isEmpty then #[j] else jArr j "files"
+          let mut files := w.ui.draftFiles
+          for entry in entries do
+            let path := jStr entry "file_path"
+            if !path.isEmpty && !files.any (fun f => f.contactId == cid && f.path == path) then
+              files := files ++ [⟨cid, path, jStr entry "preview"⟩]
+          let txt := jStr j "text"
+          let ui := if txt.isEmpty || cid != w.ui.activeContactId then w.ui
+            else
+              let (buf, _) := w.ui.composer.editCompositionEvent (.text txt)
+              reduce w.ui (.setComposer buf)
+          let err := if jBool j "ok" then none else some (cid, jStr j "error" "Could not read selection")
+          w := { w with picking := none, ui := { ui with draftFiles := files, fileError := err } }
           dirty := true
       if let (file, ch, caption) :: rest := w.mediaQueue then
         let cid := file.contactId

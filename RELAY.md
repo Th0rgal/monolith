@@ -18,6 +18,10 @@
                                                   └───────────────────────────┘
 ```
 
+## Pasting into Relay Desktop
+
+Press **Cmd+V** or **Ctrl+V** in the composer to paste text, images or copied local files. When a browser offers both an image and a URL, Relay attaches the image. Inline image data in HTML is supported. Review or remove previews before sending. Each draft can hold three files of up to 15 MB each.
+
 ## Key Capabilities Across Mobile & Desktop
 
 1. **4 Unified Channels (`WA`, `SG`, `TG`, `SMS`)**:

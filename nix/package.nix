@@ -13,6 +13,7 @@
 , curl
 , android-tools
 , libnotify
+, wl-clipboard
 , xdg-utils
 , wayland
 , libxkbcommon
@@ -86,6 +87,7 @@ let
     checkPhase = ''
       runHook preCheck
       PYTHONPATH=. ${pythonEnv}/bin/python3 -m relay_daemon.server --self-test
+      PYTHONPATH=. ${pythonEnv}/bin/python3 -m unittest test_paste
       runHook postCheck
     '';
 
@@ -96,7 +98,7 @@ let
       makeWrapper "${pythonEnv}/bin/python3" "$out/bin/relay-locald" \
         --set RELAY_BADGE_FONT "${dejavu_fonts}/share/fonts/truetype/DejaVuSans-Bold.ttf" \
         --set PYTHONPATH "$out/lib/relay-locald" \
-        --prefix PATH : "${lib.makeBinPath [ curl android-tools libnotify ]}" \
+        --prefix PATH : "${lib.makeBinPath [ curl android-tools libnotify wl-clipboard ]}" \
         --add-flags "-m relay_daemon.server"
       runHook postInstall
     '';

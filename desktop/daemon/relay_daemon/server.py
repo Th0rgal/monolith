@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import base64
+from html.parser import HTMLParser
+import subprocess
+import urllib.parse
 import json
 import os
 import signal
@@ -18,6 +22,28 @@ from typing import Any, Optional
 from .store import RelayDesktopStore, default_data_dir
 from .sync import RelaySyncEngine, _encode_premul_rgba
 from .portal import portal_open_file, portal_save_file
+
+
+_IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+
+
+class _EmbeddedImages(HTMLParser):
+    """Read inline bytes only. Never fetch URLs or open paths from markup."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.images: list[tuple[str, bytes]] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "img" or len(self.images) >= 4:
+            return
+        src = dict(attrs).get("src") or ""
+        prefix, _, data = src.partition(",")
+        if not prefix.lower().startswith("data:image/") or not prefix.lower().endswith(";base64"):
+            return
+        mime = prefix[5:].split(";")[0].lower()
+        if mime in _IMAGE_TYPES and data:
+            self.images.append((mime, base64.b64decode("".join(data.split()), validate=True)))
 
 
 def default_socket_path() -> Path:
@@ -71,6 +97,88 @@ class RelayDaemonApp:
 
     def stop(self) -> None:
         self._stop_event.set()
+
+    def _attachment(self, chosen: str) -> dict[str, Any]:
+        path = Path(chosen)
+        if not path.is_file() or not 0 < path.stat().st_size <= 15 * 1024 * 1024:
+            return {"ok": False, "error": "Select a nonempty file up to 15 MB"}
+        preview = ""
+        encoded = _encode_premul_rgba(path.read_bytes(), 76, 76, square_crop=True)
+        if encoded:
+            with tempfile.NamedTemporaryFile(dir=self.previews.name, suffix=".rgba", delete=False) as f:
+                f.write(encoded[0])
+                preview = f.name
+        return {"ok": True, "file_path": chosen, "preview": preview}
+
+    def _paste(self, slots: int) -> dict[str, Any]:
+        def read(*args: str) -> bytes:
+            with tempfile.TemporaryFile() as output:
+                subprocess.run(["wl-paste", "--no-newline", *args], stdout=output,
+                               stderr=subprocess.DEVNULL, check=True, timeout=5)
+                if output.tell() > 15 * 1024 * 1024:
+                    raise OverflowError("Clipboard exceeds 15 MB")
+                output.seek(0)
+                return output.read()
+
+        offered = {t.split(";")[0].strip().lower(): t for t in read("--list-types").decode().splitlines()}
+        uris = next((offered[t] for t in ("text/uri-list", "x-special/gnome-copied-files") if t in offered), None)
+        paths = []
+        images = []
+        # Browsers may also offer the source URL or HTML for a copied image.
+        # Prefer the bytes, and never attach the same image twice.
+        for mime in _IMAGE_TYPES:
+            if mime not in offered:
+                continue
+            if slots <= 0:
+                return {"ok": False, "error": "Attach up to three files"}
+            try:
+                data = read("--type", offered[mime])
+            except subprocess.CalledProcessError:
+                continue
+            if data:
+                images.append((mime, data))
+                break
+        text = ""
+        if not images and "text/html" in offered and "x-special/gnome-copied-files" not in offered:
+            parser = _EmbeddedImages()
+            try:
+                parser.feed(read("--type", offered["text/html"]).decode("utf-8", "replace"))
+                parser.close()
+                images = parser.images
+                if images and "text/plain" in offered:
+                    text = read("--type", offered["text/plain"]).decode("utf-8", "replace")
+            except (ValueError, subprocess.CalledProcessError):
+                if "text/plain" not in offered:
+                    raise
+        if images:
+            if len(images) > min(3, slots):
+                return {"ok": False, "error": "Attach up to three files"}
+            for mime, data in images:
+                with tempfile.NamedTemporaryFile(dir=self.previews.name, prefix="paste-",
+                                                 suffix="." + mime.split("/")[1], delete=False) as f:
+                    f.write(data)
+                    paths.append(f.name)
+        elif uris:
+            for line in read("--type", uris).decode().splitlines():
+                if not line or line.startswith("#") or line in ("copy", "cut"):
+                    continue
+                uri = urllib.parse.urlsplit(line)
+                if uri.scheme != "file" or uri.netloc not in ("", "localhost"):
+                    return {"ok": False, "error": "Only local files can be attached"}
+                paths.append(urllib.parse.unquote(uri.path))
+        elif any(t in offered for t in _IMAGE_TYPES):
+            return {"ok": False, "error": "Clipboard image unavailable. Copy the image again."}
+        else:
+            return {"ok": True, "text": read("--type", "text").decode()}
+        if not paths:
+            return {"ok": False, "error": "No files on clipboard"}
+        if len(paths) > min(3, slots):
+            return {"ok": False, "error": "Attach up to three files"}
+        files = [self._attachment(path) for path in paths]
+        result = {"ok": True, "files": files}
+        if text:
+            result["text"] = text
+        return next((f for f in files if not f["ok"]), result)
 
     def handle_rpc(self, req: dict[str, Any]) -> dict[str, Any]:
         op = str(req.get("op") or "snapshot").strip()
@@ -200,20 +308,21 @@ class RelayDaemonApp:
                     ).start()
                 return {"ok": True}
 
+            if op == "paste":
+                try:
+                    return self._paste(int(req.get("slots", 3)))
+                except OverflowError:
+                    return {"ok": False, "error": "Clipboard exceeds 15 MB"}
+                except subprocess.TimeoutExpired:
+                    return {"ok": False, "error": "Clipboard timed out. Copy again and retry."}
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    return {"ok": False, "error": "Cannot paste this clipboard selection"}
+
             if op == "pick_media":
                 chosen = portal_open_file("Attach photo or file")
                 if not chosen:
                     return {"ok": True, "file_path": ""}
-                path = Path(chosen)
-                if not path.is_file() or not 0 < path.stat().st_size <= 15 * 1024 * 1024:
-                    return {"ok": False, "error": "Select a nonempty file up to 15 MB"}
-                preview = ""
-                encoded = _encode_premul_rgba(path.read_bytes(), 76, 76, square_crop=True)
-                if encoded:
-                    with tempfile.NamedTemporaryFile(dir=self.previews.name, suffix=".rgba", delete=False) as f:
-                        f.write(encoded[0])
-                        preview = f.name
-                return {"ok": True, "file_path": chosen, "preview": preview}
+                return self._attachment(chosen)
 
             if op == "react":
                 res = self.engine.send_reaction(
