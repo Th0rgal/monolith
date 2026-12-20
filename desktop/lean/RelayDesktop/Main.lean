@@ -591,6 +591,7 @@ private def triggerComposerSend (w : WindowApp) : WindowApp :=
     { w with ui := { st with
       localSends := st.localSends ++ [item]
       threadScrollPx := 0
+      threadScroll := {}
       composer := clearedComposer st.composer
       nextLocalMsgId := m.id + 1
       replyDraft := none
@@ -771,14 +772,20 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
     ({ w with mods := m }, none)
   | .pointerLeave =>
     let sb := w.ui.composerScrollbar.onPointerLeave
-    if w.ui.hoveredHitId.isSome || sb != w.ui.composerScrollbar then
-      ({ w with ui := { w.ui with hoveredHitId := none, composerScrollbar := sb } }, full)
+    let rSb := w.ui.rosterScrollbar.onPointerLeave
+    let tSb := w.ui.threadScrollbar.onPointerLeave
+    if w.ui.hoveredHitId.isSome || sb != w.ui.composerScrollbar ||
+       rSb != w.ui.rosterScrollbar || tSb != w.ui.threadScrollbar then
+      ({ w with ui := { w.ui with hoveredHitId := none, composerScrollbar := sb, rosterScrollbar := rSb, threadScrollbar := tSb } }, full)
     else (w, none)
   | .windowFocus false =>
     let sb := w.ui.composerScrollbar.onWindowBlur
-    ({ w with
-       ui := { w.ui with composerScrollbar := sb } },
-     if sb != w.ui.composerScrollbar then full else none)
+    let rSb := w.ui.rosterScrollbar.onWindowBlur
+    let tSb := w.ui.threadScrollbar.onWindowBlur
+    let rSp := w.ui.rosterScroll.onScrollStop false w.eventNowMs
+    let tSp := w.ui.threadScroll.onScrollStop false w.eventNowMs
+    ({ w with ui := { w.ui with composerScrollbar := sb, rosterScrollbar := rSb, threadScrollbar := tSb, rosterScroll := rSp, threadScroll := tSp } },
+     if sb != w.ui.composerScrollbar || rSb != w.ui.rosterScrollbar || tSb != w.ui.threadScrollbar then full else none)
   | .pointerMove px py =>
     let lx : Int := px / subPerPx
     let ly : Int := py / subPerPx
@@ -788,22 +795,32 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
           w.ui.composerScrollbar.onPointerMove (r.bounds.w / subPerPx) (lx - r.bounds.x / subPerPx)
         else w.ui.composerScrollbar.onPointerLeave
       | none => w.ui.composerScrollbar.onPointerLeave
-    let prevSb := w.ui.composerScrollbar
+    let rosterRegion := rt.scrollRegions.find? (·.id == Ui.widRosterScroll)
+    let threadRegion := rt.scrollRegions.find? (·.id == Ui.widThreadScroll)
+    let rosterDrag := rt.activeScrollbarDrag.any (·.regionId == Ui.widRosterScroll)
+    let threadDrag := rt.activeScrollbarDrag.any (·.regionId == Ui.widThreadScroll)
+    let rSb := match rosterRegion with
+      | some r => w.ui.rosterScrollbar.onPointerMoveInBounds r.bounds px py rosterDrag
+      | none => w.ui.rosterScrollbar.onPointerLeave
+    let tSb := match threadRegion with
+      | some r => w.ui.threadScrollbar.onPointerMoveInBounds r.bounds px py threadDrag
+      | none => w.ui.threadScrollbar.onPointerLeave
+    let sbChanged := sb != w.ui.composerScrollbar || rSb != w.ui.rosterScrollbar || tSb != w.ui.threadScrollbar
     let w := { w with
       pointerX := lx
       pointerY := ly
-      ui := { w.ui with composerScrollbar := sb } }
+      ui := { w.ui with composerScrollbar := sb, rosterScrollbar := rSb, threadScrollbar := tSb } }
     if let some cm := w.ui.kitContextMenu then
       let cm' := LeanUI.Kit.ContextMenu.onPointerMove cm logW logH lx ly
       ({ w with ui := { w.ui with kitContextMenu := some cm' } },
-       if sb != prevSb || cm' != cm then full else none)
+       if sbChanged || cm' != cm then full else none)
     else
       let (lay', dragged) := w.ui.shellLayout.onDividerDrag lx
       -- Innermost region wins (nested Reply / Heart / Link buttons must beat their bubble row).
       let hovered := LeanUI.hitTest rt.hitRegions px py
       let changed := dragged || hovered != w.ui.hoveredHitId
       ({ w with ui := { w.ui with shellLayout := lay', hoveredHitId := hovered } },
-       if changed || sb != prevSb then full else none)
+       if changed || sbChanged then full else none)
   | .pointerButton px py btn down =>
     let lx : Int := px / subPerPx
     let ly : Int := py / subPerPx
@@ -856,11 +873,24 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
           ({ w with ui := { w.ui with kitPalette := w.ui.kitPalette.close } }, full)
         else (w, none)
       else
-        ({ w with ui := { w.ui with shellLayout := lay' } }, none)
+        let sbW : Int := Int.ofNat (if w.ui.shellLayout.sidebarVisible then w.ui.shellLayout.effectiveSidebarWidthPx else 0)
+        if lx < sbW then
+          let (rSp, consumed) :=
+            if down then w.ui.rosterScroll.onPointerButtonDown true
+            else w.ui.rosterScroll.onPointerButtonUp true
+          ({ w with ui := { w.ui with shellLayout := lay', rosterScroll := rSp } },
+           if consumed && down then full else none)
+        else
+          let (tSp, consumed) :=
+            if down then w.ui.threadScroll.onPointerButtonDown true
+            else w.ui.threadScroll.onPointerButtonUp true
+          ({ w with ui := { w.ui with shellLayout := lay', threadScroll := tSp } },
+           if consumed && down then full else none)
     else (w, none)
   | .scroll sx sy _ dy =>
     let lx : Int := sx / subPerPx
     let ly : Int := sy / subPerPx
+    let finger := rt.wayland.axisSource == 1 || rt.wayland.axisSource == 2
     let overComposer := w.ui.kitContextMenu.isNone && !w.ui.kitPalette.isOpen &&
       composerRegion.any (·.bounds.contains sx sy)
     let sb := if overComposer then w.ui.composerScrollbar.onScrollDelta dy w.eventNowMs else w.ui.composerScrollbar
@@ -869,28 +899,58 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       pointerX := lx
       pointerY := ly
       ui := { w.ui with composerScrollbar := sb } }
-    let rawPx : Int := (dy * 3) / subPerPx
-    let deltaPx : Int := if rawPx != 0 then rawPx else if dy > 0 then 28 else if dy < 0 then -28 else 0
-    let sbW : Int := Int.ofNat (if w.ui.shellLayout.sidebarVisible then w.ui.shellLayout.sidebarWidthPx else 0)
-    if lx < sbW then
-      let visCount := (visibleContacts w.ui).length
-      let rowH : Nat := 54
-      let chromeH : Nat := 38 + 28 + 30 + (if w.ui.selection.selected.length > 1 then 34 else 0) + 34
-      let listH : Nat := logH.toNat - min logH.toNat chromeH
-      let maxScroll : Nat := if visCount * rowH > listH then visCount * rowH - listH else 0
-      let nextInt : Int := Int.ofNat w.ui.rosterScrollPx + deltaPx
-      let nextPx : Nat := min maxScroll (max 0 nextInt).toNat
-      if nextPx != w.ui.rosterScrollPx then
-        ({ w with ui := { w.ui with rosterScrollPx := nextPx } }, full)
-      else (w, if sbChanged then full else none)
+    if overComposer || w.ui.kitContextMenu.isSome || w.ui.kitPalette.isOpen then
+      (w, if sbChanged then full else none)
     else
-      let threadCount := (w.ui.messages.filter fun m => m.contactId == w.ui.activeContactId).length
-      let maxThread : Nat := threadCount * 84
-      let nextInt : Int := Int.ofNat w.ui.threadScrollPx - deltaPx
-      let nextPx : Nat := min maxThread (max 0 nextInt).toNat
-      if nextPx != w.ui.threadScrollPx then
-        ({ w with ui := { w.ui with threadScrollPx := nextPx } }, full)
-      else (w, if sbChanged then full else none)
+      let sbW : Int := Int.ofNat (if w.ui.shellLayout.sidebarVisible then w.ui.shellLayout.effectiveSidebarWidthPx else 0)
+      if lx < sbW then
+        let (_, limitSub) := Ui.rosterScrollMetrics w.ui sbW.toNat logH.toNat
+        let sp0 := w.ui.rosterScroll.withLimitSub limitSub
+        let sp1 := sp0.applyScrollDelta dy w.eventNowMs finger
+        let moved := sp1.offsetSub != w.ui.rosterScroll.offsetSub
+        let rSb := w.ui.rosterScrollbar.onScrollMoved (moved || dy != 0) w.eventNowMs
+        if moved || rSb != w.ui.rosterScrollbar || sbChanged then
+          ({ w with ui := { w.ui with
+              rosterScroll := sp1, rosterScrollPx := sp1.offsetPx, rosterScrollbar := rSb } }, full)
+        else (w, none)
+      else
+        let limitSub : SubPx :=
+          match rt.scrollRegions.find? (·.id == Ui.widThreadScroll) with
+          | some r => r.limitY
+          | none => 0
+        let sp0 := w.ui.threadScroll.withLimitSub limitSub
+        let sp1 := sp0.applyScrollDelta (-dy) w.eventNowMs finger
+        let moved := sp1.offsetSub != w.ui.threadScroll.offsetSub
+        let tSb := w.ui.threadScrollbar.onScrollMoved (moved || dy != 0) w.eventNowMs
+        if moved || tSb != w.ui.threadScrollbar || sbChanged then
+          ({ w with ui := { w.ui with
+              threadScroll := sp1, threadScrollPx := sp1.offsetPx, threadScrollbar := tSb } }, full)
+        else (w, none)
+  | .scrollStop isFinger =>
+    let lift := isFinger && w.ui.kitContextMenu.isNone && !w.ui.kitPalette.isOpen
+    let sbW : Int := Int.ofNat (if w.ui.shellLayout.sidebarVisible then w.ui.shellLayout.effectiveSidebarWidthPx else 0)
+    let rSp := w.ui.rosterScroll.onScrollStop (lift && w.pointerX < sbW) w.eventNowMs
+    let tSp := w.ui.threadScroll.onScrollStop (lift && w.pointerX >= sbW) w.eventNowMs
+    let coast := rSp.coasting || tSp.coasting
+    ({ w with ui := { w.ui with rosterScroll := rSp, threadScroll := tSp } },
+     if coast then full else none)
+  | .scrollTo regionId offSub =>
+    if regionId == Ui.widRosterScroll then
+      let sbW := if w.ui.shellLayout.sidebarVisible then w.ui.shellLayout.effectiveSidebarWidthPx else 0
+      let (_, limitSub) := Ui.rosterScrollMetrics w.ui sbW logH.toNat
+      let sp1 := w.ui.rosterScroll.setOffsetSub limitSub offSub
+      let rSb := w.ui.rosterScrollbar.onScrollMoved true w.eventNowMs
+      ({ w with ui := { w.ui with rosterScroll := sp1, rosterScrollPx := sp1.offsetPx, rosterScrollbar := rSb } }, full)
+    else if regionId == Ui.widThreadScroll then
+      let limitSub : SubPx :=
+        match rt.scrollRegions.find? (·.id == Ui.widThreadScroll) with
+        | some r => r.limitY
+        | none => w.ui.threadScroll.limitPx * subPerPx
+      let offFromBottom := limitSub - min offSub limitSub
+      let sp1 := w.ui.threadScroll.setOffsetSub limitSub offFromBottom
+      let tSb := w.ui.threadScrollbar.onScrollMoved true w.eventNowMs
+      ({ w with ui := { w.ui with threadScroll := sp1, threadScrollPx := sp1.offsetPx, threadScrollbar := tSb } }, full)
+    else (w, none)
   | .activate hid =>
     if w.ui.kitContextMenu.isSome then (w, none)
     else if w.ui.kitPalette.isOpen && hid >= paletteRowHitBase then
@@ -1389,6 +1449,23 @@ def runInteractive : IO Unit := do
       let untilMs := w.ui.composerScrollbar.visibleUntilMs
       w := { w with eventNowMs := nowMs }
       if untilMs != 0 && prevNow < untilMs && nowMs >= untilMs then dirty := true
+      if w.ui.rosterScroll.coasting then
+        let (rSp', moved) := w.ui.rosterScroll.stepCoastSub nowMs
+        let rSb' := w.ui.rosterScrollbar.onScrollMoved moved nowMs
+        w := { w with ui := { w.ui with rosterScroll := rSp', rosterScrollPx := rSp'.offsetPx, rosterScrollbar := rSb' } }
+        if moved then dirty := true
+      if w.ui.threadScroll.coasting then
+        let (tSp', moved) := w.ui.threadScroll.stepCoastSub nowMs
+        let tSb' := w.ui.threadScrollbar.onScrollMoved moved nowMs
+        w := { w with ui := { w.ui with threadScroll := tSp', threadScrollPx := tSp'.offsetPx, threadScrollbar := tSb' } }
+        if moved then dirty := true
+      let rosterHasOverflow := rt.scrollRegions.any (fun r => r.id == Ui.widRosterScroll && r.limitY > 0)
+      let threadHasOverflow := rt.scrollRegions.any (fun r => r.id == Ui.widThreadScroll && r.limitY > 0)
+      let rosterDrag := rt.activeScrollbarDrag.any (·.regionId == Ui.widRosterScroll)
+      let threadDrag := rt.activeScrollbarDrag.any (·.regionId == Ui.widThreadScroll)
+      if w.ui.rosterScrollbar.needsAnimationTick rosterHasOverflow nowMs rosterDrag ||
+         w.ui.threadScrollbar.needsAnimationTick threadHasOverflow nowMs threadDrag then
+        dirty := true
       if up && nowMs - w.lastSyncPollMs >= 3000 then
         let resp ← callLocald sockPath (mkRpcSnapshot w.ui.activeContactId) 2500
         let (ui', ok) := applySnapshotJson w.ui resp 0
@@ -1419,8 +1496,10 @@ def runInteractive : IO Unit := do
         else if rt.focus.owner.isSome then rt.focus
         else if rt.app.ui.composerFocused then { owner := some Ui.widComposerInput }
         else {}
-      let fv ← Ui.composeRelayScene shaper rt.atlas devW devH sc rt.app.ui rt.app.atlas.lookup rt.app.atlas.generation effFocus rt.app.eventNowMs
-      return (fv, [])
+      let rosterDrag := rt.activeScrollbarDrag.any (·.regionId == Ui.widRosterScroll)
+      let threadDrag := rt.activeScrollbarDrag.any (·.regionId == Ui.widThreadScroll)
+      let (fv, scBoxes) ← Ui.composeRelaySceneWithScroll shaper rt.atlas devW devH sc rt.app.ui rt.app.atlas.lookup rt.app.atlas.generation effFocus rt.app.eventNowMs rosterDrag threadDrag
+      return (fv, toScrollRegions scBoxes)
 
     let relayCursorShape (rt : Runtime.RuntimeState WindowApp) : Option UInt32 :=
       let w := rt.app
@@ -1450,9 +1529,25 @@ def runInteractive : IO Unit := do
       (focusTraps := relayFocusTraps)
       (cursorShape := relayCursorShape)
       (animationVisible := fun rt =>
+        let rOv := rt.scrollRegions.any (fun r => r.id == Ui.widRosterScroll && r.limitY > 0)
+        let tOv := rt.scrollRegions.any (fun r => r.id == Ui.widThreadScroll && r.limitY > 0)
+        let rDr := rt.activeScrollbarDrag.any (·.regionId == Ui.widRosterScroll)
+        let tDr := rt.activeScrollbarDrag.any (·.regionId == Ui.widThreadScroll)
         up || rt.app.sending.isSome ||
+          rt.app.ui.rosterScroll.coasting || rt.app.ui.threadScroll.coasting ||
+          rt.app.ui.rosterScrollbar.needsAnimationTick rOv rt.app.eventNowMs rDr ||
+          rt.app.ui.threadScrollbar.needsAnimationTick tOv rt.app.eventNowMs tDr ||
           rt.app.eventNowMs < rt.app.ui.composerScrollbar.visibleUntilMs)
-      (animationPeriodMs := fun rt => if rt.app.sending.isSome || rt.app.picking.isSome || rt.app.ui.uploading != 0 then 80 else 1000)
+      (animationPeriodMs := fun rt =>
+        let rOv := rt.scrollRegions.any (fun r => r.id == Ui.widRosterScroll && r.limitY > 0)
+        let tOv := rt.scrollRegions.any (fun r => r.id == Ui.widThreadScroll && r.limitY > 0)
+        let rDr := rt.activeScrollbarDrag.any (·.regionId == Ui.widRosterScroll)
+        let tDr := rt.activeScrollbarDrag.any (·.regionId == Ui.widThreadScroll)
+        if rt.app.ui.rosterScroll.coasting || rt.app.ui.threadScroll.coasting ||
+           rt.app.ui.rosterScrollbar.needsAnimationTick rOv rt.app.eventNowMs rDr ||
+           rt.app.ui.threadScrollbar.needsAnimationTick tOv rt.app.eventNowMs tDr then 16
+        else if rt.app.sending.isSome || rt.app.picking.isSome || rt.app.ui.uploading != 0 then 80
+        else 1000)
     Runtime.shutdownRuntime rtFinal
   finally
     fonts.close
