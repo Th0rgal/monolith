@@ -91,6 +91,8 @@ def widRestoreSend : Nat := 9901
 def widSendBtn : Nat := 2
 def widCancelReply : Nat := 304
 def widAttachFile : Nat := 305
+def widRosterScroll : EntityId := 9601
+def widThreadScroll : EntityId := 9602
 def widRemoveFile : Nat := 306
 def widSetChanWa : Nat := 310
 def widSetChanSg : Nat := 311
@@ -930,18 +932,20 @@ private def buildFrostedInboxSidebar (st : RelayState) (theme : Theme) (texLooku
           , measuredLabel (pxToSub 16) [unshapedRun footSt footLabel] ]
           (some widSidebarFooter) ]
 
-  -- 6. Scrollable Frosted Messages list (`54px` rows) + thin Orb-style scrollbar thumb
+  -- 6. Scrollable Frosted Messages list (`54px` rows, sub-pixel `scrollClip`, overlay scrollbar painted in `composeRelaySceneWithScroll`)
   let rowH : Nat := 54
-  let listH : Nat := logH - min logH (38 + 28 + 30 + batchH + footerH)
+  let topChromeH : Nat := 38 + 28 + 30 + batchH
+  let listH : Nat := logH - min logH (topChromeH + footerH)
   let allVis := visibleContacts st
   let totalH : Nat := allVis.length * rowH
   let maxScroll : Nat := if totalH > listH then totalH - listH else 0
-  let scrollPx : Nat := min st.rosterScrollPx maxScroll
-  let startIdx : Nat := scrollPx / rowH
-  let visibleCap : Nat := max 1 (listH / rowH + 1)
+  let limitYSub : SubPx := maxScroll * subPerPx
+  let effScrollSub : SubPx := min st.rosterScroll.offsetSub limitYSub
+  let startIdx : Nat := effScrollSub / (rowH * subPerPx)
+  let subRem : SubPx := effScrollSub % (rowH * subPerPx)
+  let visibleCap : Nat := max 1 (listH / rowH + 2)
   let vis := (allVis.drop startIdx).take visibleCap
-  let needsScroll := totalH > listH && listH > 24
-  let contentW : Nat := if needsScroll then sbW - 6 else sbW
+  let contentW : Nat := sbW
   let rowsNodes : List WidgetNode :=
     if allVis.isEmpty then
       let emptySt : TextStyle :=
@@ -955,31 +959,10 @@ private def buildFrostedInboxSidebar (st : RelayState) (theme : Theme) (texLooku
       vis.map (buildRosterRow st theme texLookup atlasGen contentW)
 
   let listArea : WidgetNode :=
-    if needsScroll then
-      let trackH : Nat := listH - 8
-      let thumbH : Nat := max 24 (min trackH ((trackH * listH) / max 1 totalH))
-      let thumbTop : Nat :=
-        if maxScroll == 0 then 0
-        else ((trackH - thumbH) * scrollPx) / maxScroll
-      let thumbCol : Color := if theme.isDark then 0xFFFFFF2A else 0x00000024
-      WidgetNode.box
-        (BoxStyle.row 0 |>.withFixedSize (pxToSub sbW) (pxToSub listH))
-        [ WidgetNode.box
-            ({ (BoxStyle.col 0 |>.withFixedSize (pxToSub contentW) (pxToSub listH)) with clip := true })
-            rowsNodes
-        , WidgetNode.box
-            (BoxStyle.col 0
-              |>.withPadding (Edges.trbl (pxToSub (4 + thumbTop)) (pxToSub 2) 0 (pxToSub 1))
-              |>.withFixedSize (pxToSub 6) (pxToSub listH))
-            [ WidgetNode.rrect
-                (BoxStyle.row 0 |>.withFixedSize (pxToSub 3) (pxToSub thumbH))
-                thumbCol
-                (CornerRadii.uniform (pxToSub 2))
-                BorderStyle.none ] ]
-    else
-      WidgetNode.box
-        ({ (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub listH)) with clip := true })
-        rowsNodes
+    WidgetNode.scrollClip
+      (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub listH))
+      { offsetY := subRem }
+      (WidgetNode.box (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub (max listH (vis.length * rowH)))) rowsNodes)
 
   WidgetNode.box
     (BoxStyle.col 0 |>.withFixedSize (pxToSub sbW) (pxToSub logH) |>.withBg pal.sidebar)
@@ -1497,22 +1480,14 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
     let builtAll : List (WidgetNode × Nat) := (List.range threadMsgs.size).map fun i =>
       buildMessageBubble st theme texLookup atlasGen chatW contactName contactAvatarPath
         (if i == 0 then none else threadMsgs[i - 1]?) threadMsgs[i + 1]? threadMsgs[i]!
-    let budgetH : Nat := timelineH - min timelineH 12
-    let fittingRev : List WidgetNode := Id.run do
-      let mut skipped : Nat := 0
-      let mut used : Nat := 0
-      let mut acc : List WidgetNode := []
-      for (node, h) in builtAll.reverse do
-        if skipped + h <= st.threadScrollPx then
-          skipped := skipped + h
-        else if used + h <= budgetH || acc.isEmpty then
-          acc := node :: acc
-          used := used + h
-        else break
-      return acc
+    let totalThreadH : Nat := builtAll.foldl (fun acc (_, h) => acc + h) 0 + 12
+    let maxThreadScrollPx : Nat := if totalThreadH > timelineH then totalThreadH - timelineH else 0
+    let limitThreadSub : SubPx := maxThreadScrollPx * subPerPx
+    let effThreadSub : SubPx := min st.threadScroll.offsetSub limitThreadSub
+    let scrollFromTopSub : SubPx := limitThreadSub - effThreadSub
 
     let timelineBody : WidgetNode :=
-      if fittingRev.isEmpty then
+      if builtAll.isEmpty then
         let eSt : TextStyle :=
           { Theme.mutedText theme with
             sizeSub := pxToSub 13, lineHeightSub := pxToSub 18, color := pal.textMuted }
@@ -1521,13 +1496,23 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
             |>.withFixedSize (pxToSub chatW) (pxToSub timelineH))
           [measuredLabel (pxToSub 18) [unshapedRun eSt
             (if st.activeContactId == 0 then "Select a conversation, or press Cmd+K" else "No messages yet")]]
-      else
+      else if maxThreadScrollPx == 0 then
         WidgetNode.box
           ({ (BoxStyle.col 0
                |>.withPadding (Edges.trbl 0 0 (pxToSub 12) 0)
                |>.withJustify .end_
                |>.withFixedSize (pxToSub chatW) (pxToSub timelineH)) with clip := true })
-          fittingRev
+          (builtAll.map (·.1))
+      else
+        WidgetNode.scrollClip
+          (BoxStyle.col 0 |>.withFixedSize (pxToSub chatW) (pxToSub timelineH))
+          { offsetY := scrollFromTopSub }
+          (WidgetNode.box
+            (BoxStyle.col 0
+              |>.withPadding (Edges.trbl 0 0 (pxToSub 12) 0)
+              |>.withFixedSize (pxToSub chatW) (pxToSub totalThreadH))
+            (builtAll.map (·.1)))
+          (some widThreadScroll)
 
     let colW : Nat := min 748 (chatW - min chatW 68)
     let metaSt (col : Color) (w : Nat := 500) : TextStyle :=
@@ -1662,16 +1647,24 @@ def buildAppShellSpec (st : RelayState) (winW winH : Nat) : AppShellFrameSpec :=
     palette := st.kitPalette
     paletteItems := st.kitPalette.filterItems (buildPaletteCatalog st theme) }
 
-/-- Compose Relay Desktop's 2-pane frosted layout:
-- Left pane (`st.shellLayout.effectiveSidebarWidthPx`, default `304px`): frosted Wayland glass
-  Messages list with top Inbox & Channel icon filter strips and Razr footer.
-- Right pane: 100% opaque `pal.canvas` spacious conversation thread, plus floating
-  `ContextMenu` and `Cmd+K` `CommandPalette` overlays. -/
-def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
+/-- Compute the logical sub-pixel bounds and scroll limit of the frosted Messages roster list. -/
+def rosterScrollMetrics (st : RelayState) (sbLogW logH : Nat) : Rect × SubPx :=
+  let batchH : Nat := if st.selection.selected.length > 1 then 34 else 0
+  let topChromeH : Nat := 38 + 28 + 30 + batchH
+  let footerH : Nat := 34
+  let listH : Nat := logH - min logH (topChromeH + footerH)
+  let totalH : Nat := (visibleContacts st).length * 54
+  let maxScroll : Nat := if totalH > listH then totalH - listH else 0
+  (⟨0, pxToSub topChromeH, pxToSub sbLogW, pxToSub listH⟩, maxScroll * subPerPx)
+
+/-- Compose Relay Desktop's 2-pane frosted layout AND return all active `LayoutScrollBox` regions
+(roster, conversation timeline, and composer viewport) plus auto-hiding overlay scrollbars. -/
+def composeRelaySceneWithScroll {α : Type} (shape : TreeShaper α) (atlas0 : α)
     (devW devH scale120 : Nat) (st : RelayState)
     (texLookup : TexLookup := fun _ => none) (atlasGen : Nat := 0)
-    (focus : FocusState := {}) (nowMs : Nat := 0) :
-    IO (α × Color × Scene × List (EntityId × Rect) × List EntityId) := do
+    (focus : FocusState := {}) (nowMs : Nat := 0)
+    (rosterDragActive : Bool := false) (threadDragActive : Bool := false) :
+    IO ((α × Color × Scene × List (EntityId × Rect) × List EntityId) × List LayoutScrollBox) := do
   let theme := resolveTheme .operational (if st.isDark then .dark else .light) (frosted := true)
   let sc := max 1 scale120
   let logW : Nat := max 1 ((devW * 120) / sc)
@@ -1681,8 +1674,8 @@ def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
   let stageLogW : Nat := max 1 (logW - min logW sbLogW)
   let stageDevW : Nat := devW - min devW sbDevW
   let pal := theme.palette
-  let focus : FocusState :=
-    if st.kitPalette.isOpen || st.kitContextMenu.isSome then {} else focus
+  let modalOpen := st.kitPalette.isOpen || st.kitContextMenu.isSome
+  let focus : FocusState := if modalOpen then {} else focus
 
   let mut atlas := atlas0
   -- 1. Opaque main-stage canvas behind right conversation pane (left pane stays frosted transparent)
@@ -1692,25 +1685,52 @@ def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
     else #[]
   let mut hits : List (EntityId × Rect) := []
   let mut focusOrder : List EntityId := []
+  let mut scrollBoxes : List LayoutScrollBox := []
 
-  -- 2. Frosted left Messages sidebar + `1px` vertical divider
+  -- 2. Frosted left Messages sidebar + auto-hide overlay scrollbar + `1px` vertical divider
   if st.shellLayout.sidebarVisible && sbLogW > 0 then
     let sbNode := buildFrostedInboxSidebar st theme texLookup atlasGen sbLogW logH
     let (ac1, sbOut) ← renderPlacedWidget shape atlas sc theme focus 0 0 sbLogW logH sbNode
     atlas := ac1
+    let (rosterBounds, rosterLimitSub) := rosterScrollMetrics st sbLogW logH
+    let rosterOffSub := min st.rosterScroll.offsetSub rosterLimitSub
+    let rosterSbPrims :=
+      if rosterLimitSub > 0 then
+        overlayScrollbarPrims sc theme.isDark rosterBounds rosterLimitSub rosterOffSub
+          st.rosterScrollbar nowMs rosterDragActive
+      else #[]
+    if rosterLimitSub > 0 then
+      scrollBoxes := scrollBoxes ++ [{
+        id := widRosterScroll
+        bounds := rosterBounds
+        limitY := rosterLimitSub
+        offsetY := rosterOffSub
+        hasScrollbar := true
+      }]
     let divW : Int := max 1 ((sc : Int) / 120)
     let divPrim : Prim := .quad ⟨max 0 ((sbDevW : Int) - divW), 0, divW, (devH : Int)⟩ pal.borderSubtle 0 0 0
-    scene := scene ++ #[.clipPush ⟨0, 0, (sbDevW : Int), (devH : Int)⟩] ++ sbOut.prims ++ #[divPrim, .clipPop]
+    scene := scene ++ #[.clipPush ⟨0, 0, (sbDevW : Int), (devH : Int)⟩] ++ sbOut.prims ++ rosterSbPrims ++ #[divPrim, .clipPop]
     hits := hits ++ sbOut.hitRegionsSub
     focusOrder := focusOrder ++ sbOut.focusableOrder
 
-  -- 3. Right spacious Conversation Thread pane
+  -- 3. Right spacious Conversation Thread pane + composer & timeline scroll regions
   if stageDevW > 0 then
     let chatNode := buildConversationPane st theme texLookup atlasGen stageLogW logH nowMs
-    let (ac2, stgOut) ← renderPlacedWidget shape atlas sc theme focus (sbLogW : Int) 0 stageLogW logH chatNode
+    let (ac2, stgOut, stgScrolls) ← renderPlacedWidgetWithScroll shape atlas sc theme focus (sbLogW : Int) 0 stageLogW logH chatNode
     atlas := ac2
+    let threadSbPrims : Array Prim :=
+      match stgScrolls.find? (·.id == widThreadScroll) with
+      | some box =>
+        if box.limitY > 0 then
+          overlayScrollbarPrims sc theme.isDark box.bounds box.limitY box.offsetY
+            st.threadScrollbar nowMs threadDragActive
+        else #[]
+      | none => #[]
+    let patchedStageScrolls := stgScrolls.map fun box =>
+      if box.id == widThreadScroll then { box with hasScrollbar := box.limitY > 0 } else box
+    scrollBoxes := scrollBoxes ++ patchedStageScrolls
     scene := scene ++ #[.clipPush ⟨(sbDevW : Int), 0, (stageDevW : Int), (devH : Int)⟩] ++
-      stgOut.prims ++ #[.clipPop]
+      stgOut.prims ++ threadSbPrims ++ #[.clipPop]
     hits := hits ++ stgOut.hitRegionsSub
     focusOrder := focusOrder ++ stgOut.focusableOrder
 
@@ -1735,6 +1755,14 @@ def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
     -- Arrow selection lives in PaletteState. Rows stay clickable without taking IME focus.
     focusOrder := [widSearchInput]
 
-  return (atlas, 0x00000000, scene, hits, focusOrder)
+  return ((atlas, 0x00000000, scene, hits, focusOrder), if modalOpen then [] else scrollBoxes)
+
+def composeRelayScene {α : Type} (shape : TreeShaper α) (atlas0 : α)
+    (devW devH scale120 : Nat) (st : RelayState)
+    (texLookup : TexLookup := fun _ => none) (atlasGen : Nat := 0)
+    (focus : FocusState := {}) (nowMs : Nat := 0) :
+    IO (α × Color × Scene × List (EntityId × Rect) × List EntityId) := do
+  let (fv, _) ← composeRelaySceneWithScroll shape atlas0 devW devH scale120 st texLookup atlasGen focus nowMs
+  return fv
 
 end RelayDesktop.Ui

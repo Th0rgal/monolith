@@ -250,7 +250,11 @@ structure RelayState where
   kitContextMenu : Option ContextMenuState := none
   kitPalette : PaletteState := { placeholder := "Jump to contact, channel, or command (Cmd+K)…" }
   rosterScrollPx : Nat := 0
+  rosterScroll : ScrollPhysics := {}
+  rosterScrollbar : OverlayScrollbarState := {}
   threadScrollPx : Nat := 0
+  threadScroll : ScrollPhysics := {}
+  threadScrollbar : OverlayScrollbarState := {}
   hoveredHitId : Option Nat := none
   syncing : Bool := false
   spinnerPhase : Nat := 0
@@ -366,16 +370,17 @@ def selectContactCore (st : RelayState) (cid : Nat) : RelayState :=
     manualChannel := false
     selection := st.selection.plainClick (toString cid)
     replyDraft := none
-    threadScrollPx := 0 }
+    threadScrollPx := 0
+    threadScroll := {} }
 
 /-- Pure state transition function (`0` FFI). -/
 def reduce (st : RelayState) (act : RelayAction) : RelayState :=
   match act with
   | .selectFilter f =>
-    { st with filter := f, showBridgeSheet := false, rosterScrollPx := 0 }
+    { st with filter := f, showBridgeSheet := false, rosterScrollPx := 0, rosterScroll := {} }
 
   | .selectChannelFilter cf =>
-    { st with channelFilter := cf, showBridgeSheet := false, rosterScrollPx := 0 }
+    { st with channelFilter := cf, showBridgeSheet := false, rosterScrollPx := 0, rosterScroll := {} }
 
   | .toggleBridgeSheet =>
     { st with showBridgeSheet := !st.showBridgeSheet }
