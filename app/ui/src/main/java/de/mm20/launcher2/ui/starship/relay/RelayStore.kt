@@ -1320,7 +1320,7 @@ object RelayStore {
         ).use { c ->
             while (c.moveToNext()) out.add(readMessageRow(c))
         }
-        return out
+        return telegramThread(out)
     }
 
     fun getIdentitiesForContact(context: Context, contactId: Long): List<RelayIdentity> {
@@ -1373,7 +1373,16 @@ object RelayStore {
             if (mediaMsgId != null) put("media_msg_id", mediaMsgId)
             if (kind != null) put("kind", kind.dbValue)
         }
-        database.update("messages", cv, "id=?", arrayOf(msgId.toString()))
+        // A later sync (or another concurrent sync) must not reuse a Telegram
+        // attachment after the original row drops out of the candidate list.
+        val changed = if (mediaMsgId?.startsWith("tg_") == true) {
+            database.update(
+                "messages", cv,
+                "id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE media_msg_id=? AND id<>?)",
+                arrayOf(msgId.toString(), mediaMsgId, msgId.toString()),
+            )
+        } else database.update("messages", cv, "id=?", arrayOf(msgId.toString()))
+        if (changed == 0) return
         notifyMessagesChanged()
     }
 

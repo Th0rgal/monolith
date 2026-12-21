@@ -249,9 +249,10 @@ object RelayMediaClient {
             val orderedRows = claimedRows.sortedBy { if (it.state == RelayAttachments.State.PLACEHOLDER) 0 else 1 }
             for (row in orderedRows) {
                 val pool = availableItems.filter {
-                    it.msgId !in usedArchiveIds && getArchiveAttempts(it.msgId) < MAX_ATTEMPTS
+                    row.acceptsTelegramMedia(it.msgId, it.tsUnix) &&
+                        it.msgId !in usedArchiveIds && getArchiveAttempts(it.msgId) < MAX_ATTEMPTS
                 }
-                if (pool.isEmpty()) break
+                if (pool.isEmpty()) continue
 
                 val identities = identitiesCache.getOrPut(row.contactId) {
                     RelayStore.getIdentitiesForContact(context, row.contactId)
