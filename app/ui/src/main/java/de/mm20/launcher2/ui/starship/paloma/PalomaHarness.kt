@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -69,7 +70,15 @@ data class PalomaUiState(
     val micAmplitude: Float = 0f,
     val isMuted: Boolean = false,
     val isSpeaking: Boolean = false,
-    val autoListenEnabled: Boolean = false,
+    val autoListenMode: PalomaAutoListenMode = PalomaAutoListenMode.Questions,
+    /** Only the learned voice may answer when the mic opens by itself. */
+    val voiceFilterEnabled: Boolean = true,
+    /** Talking over Paloma stops her and listens (needs a learned voice). */
+    val voiceInterruptEnabled: Boolean = false,
+    /** What she last said or found during the current run; stays visible while she controls the phone. */
+    val narration: String = "",
+    /** Overheard sentence that may or may not have been meant for her. */
+    val pendingUtterance: String = "",
     val verbosity: PalomaVerbosity = PalomaVerbosity.Normal,
     val narrationEnabled: Boolean = true,
     val backdropBlurEnabled: Boolean = true,
@@ -112,31 +121,55 @@ object PalomaHarness {
 
     private const val PREFS_NAME = "paloma_prefs"
     private const val KEY_AUTO_LISTEN = "auto_listen"
+    private const val KEY_AUTO_LISTEN_MODE = "auto_listen_mode"
+    private const val KEY_VOICE_FILTER = "voice_filter"
+    private const val KEY_VOICE_INTERRUPT = "voice_interrupt"
     private const val KEY_VERBOSITY = "voice_verbosity"
     private const val KEY_NARRATION = "voice_narration"
 
     fun loadPrefs(context: Context) {
         if (prefsLoaded) return
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val autoListen = prefs.getBoolean(KEY_AUTO_LISTEN, false)
+        val autoListen = PalomaAutoListenMode.fromPref(
+            prefs.getString(KEY_AUTO_LISTEN_MODE, null),
+            if (prefs.contains(KEY_AUTO_LISTEN)) prefs.getBoolean(KEY_AUTO_LISTEN, false) else null,
+        )
         val verbosity = PalomaVerbosity.fromPref(prefs.getString(KEY_VERBOSITY, null))
         val narration = prefs.getBoolean(KEY_NARRATION, true)
         prefsLoaded = true
         _state.update {
             it.copy(
-                autoListenEnabled = autoListen,
+                autoListenMode = autoListen,
+                voiceFilterEnabled = prefs.getBoolean(KEY_VOICE_FILTER, true),
+                voiceInterruptEnabled = prefs.getBoolean(KEY_VOICE_INTERRUPT, false),
                 verbosity = verbosity,
                 narrationEnabled = narration,
             )
         }
     }
 
-    fun toggleAutoListen(context: Context) {
+    fun cycleAutoListen(context: Context) {
         loadPrefs(context)
-        val next = !_state.value.autoListenEnabled
+        val next = _state.value.autoListenMode.next()
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_AUTO_LISTEN, next).apply()
-        _state.update { it.copy(autoListenEnabled = next) }
+            .edit().putString(KEY_AUTO_LISTEN_MODE, next.prefKey).apply()
+        _state.update { it.copy(autoListenMode = next) }
+    }
+
+    fun toggleVoiceFilter(context: Context) {
+        loadPrefs(context)
+        val next = !_state.value.voiceFilterEnabled
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_VOICE_FILTER, next).apply()
+        _state.update { it.copy(voiceFilterEnabled = next) }
+    }
+
+    fun toggleVoiceInterrupt(context: Context) {
+        loadPrefs(context)
+        val next = !_state.value.voiceInterruptEnabled
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_VOICE_INTERRUPT, next).apply()
+        _state.update { it.copy(voiceInterruptEnabled = next) }
     }
 
     fun cycleVerbosity(context: Context) {
@@ -158,6 +191,9 @@ object PalomaHarness {
             .edit().putBoolean(KEY_NARRATION, next).apply()
         _state.update { it.copy(narrationEnabled = next) }
     }
+
+    private const val MAX_STEPS = 25
+    private const val SILENCE_BEFORE_COMMENT_MS = 8_000L
 
     private fun isRunCancelled(gen: Long): Boolean = runGeneration.get() != gen
 
@@ -210,6 +246,7 @@ object PalomaHarness {
         val prevId = _state.value.activeSessionId
         val active = s.prepareQuickModeSession()
         if (prevId != active.id || _state.value.sessions.isEmpty()) {
+            if (prevId.isNotEmpty()) archiveConversationIfNeeded(context)
             archivedMessageCount = active.messages.size
             syncSessionState(s, active, resetLive = prevId != active.id)
         }
@@ -265,8 +302,22 @@ object PalomaHarness {
                 "phone_context(notifications|calendar|contacts|clipboard|recent_files), and phone_system(timer|alarm|flashlight|volume|brightness|wifi|bluetooth|dnd|clipboard_set|compose_email|share_file) for instant native actions. " +
                 "MESSAGING RULE (CRITICAL): In WhatsApp, Telegram, or Signal, NEVER assume Enter sends the message — always pass submit='false' to phone_type, then call phone_screen and tap the Send/Envoyer button, and verify the message appears in the chat before saying it was sent! " +
             "Always pass a brief 'comment' (3-6 words, e.g. 'Opening DirtyBiology channel') on phone_* tool calls so Thomas sees your live progress. " +
-            "LIVE NARRATION: Use speak(text) to talk to Thomas aloud WITHOUT ending your turn — ideal when asked to browse, scroll, and describe a feed (e.g. Twitter/X, news, messages) live: inspect screen -> speak(text) -> scroll -> inspect -> speak(text), then give a brief closing wrap-up at the end. " +
+            "Before typing or sending a message again, check on screen that it was not already sent. " +
+            "HONESTY (CRITICAL): Only say an action is done after its tool returned success in this conversation; to do something, call the tool in the same message. " +
+            "If something fails twice, change approach; if you cannot finish, say exactly what is done, what is not, and what Thomas should check. " +
+            "Look names and targets up first (contacts, then the app); ask Thomas only when nothing or several real candidates match, never guess. " +
             "Never narrate raw JSON or tool call syntax in your reply."
+
+    private const val NARRATION_ADDENDUM =
+        " LIVE NARRATION (this overrides brevity while you work): Thomas is listening, not looking at the screen. " +
+            "In the SAME message as each tool call that starts a new stage, also write one short spoken sentence as normal content, in Thomas's language: " +
+            "what you are about to do, or what you just FOUND (concrete names, facts, numbers) before moving on. " +
+            "Say so when something fails and what you try instead. Skip it for trivial repeats (waits, re-reading the same screen). " +
+            "When describing a feed, tell him about each item as you scroll. Write 'comment' values in Thomas's language too. " +
+            "Plain content is read aloud automatically: use speak(text) only if you cannot add content next to a tool call, and never say the same thing twice."
+
+    private const val QUIET_ADDENDUM =
+        " Do not narrate intermediate steps; speak only in your final answer unless Thomas asks for live commentary."
 
     fun releaseBackdropBlur() {
         _state.update { it.copy(backdropBlurEnabled = false) }
@@ -280,6 +331,9 @@ object PalomaHarness {
                 backdropBlurEnabled = if (preserveReply) it.backdropBlurEnabled else true,
                 liveTranscript = transcript,
                 streamingReply = if (preserveReply) it.streamingReply else "",
+                narration = "",
+                pendingUtterance = "",
+                activeStepLabel = "",
                 micAmplitude = amplitude.coerceIn(0f, 1f),
             )
         }
@@ -291,11 +345,17 @@ object PalomaHarness {
                 it.copy(
                     phase = PalomaPhase.Idle,
                     micAmplitude = 0f,
+                    liveTranscript = "",
                 )
             } else it
         }
     }
 
+    /** Bumped whenever speech starts or stops, so a superseded job cannot touch the live state. */
+    private val ttsGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    /** elapsedRealtime at which she last finished speaking. */
+    @Volatile
+    private var lastSpokeAtMs: Long = 0L
     @Volatile
     private var ttsJob: Job? = null
     @Volatile
@@ -336,6 +396,12 @@ object PalomaHarness {
         val secrets = PalomaConfig.load(context)
         if (!secrets.hasElevenLabsKey && !secrets.hasOpenAiKey) return null
         stopSpeaking()
+        val myTts = ttsGeneration.incrementAndGet()
+        fun finishedSpeaking() {
+            if (ttsGeneration.get() != myTts) return
+            lastSpokeAtMs = android.os.SystemClock.elapsedRealtime()
+            _state.update { it.copy(isSpeaking = false) }
+        }
         val ch = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         ttsQueue = ch
         _state.update { it.copy(isSpeaking = true) }
@@ -344,12 +410,12 @@ object PalomaHarness {
             if (!completedNormally || !activeRunSpeaks) return
             if (isRunCancelled(runGen)) return
             val st = _state.value
-            if (!st.autoListenEnabled || st.isMuted || st.externalAgent || !st.overlayVisible) return
+            if (!st.autoListenMode.shouldListenAfter(st.streamingReply) || st.isMuted || st.externalAgent || !st.overlayVisible) return
             scope.launch(Dispatchers.IO) {
                 kotlinx.coroutines.delay(280L)
                 if (isRunCancelled(runGen)) return@launch
                 val cur = _state.value
-                if (cur.autoListenEnabled && !cur.isMuted && !cur.externalAgent &&
+                if (cur.autoListenMode != PalomaAutoListenMode.Off && !cur.isMuted && !cur.externalAgent &&
                     cur.overlayVisible && !cur.isSpeaking && cur.phase == PalomaPhase.Idle
                 ) {
                     onRequestAutoListen?.invoke()
@@ -456,7 +522,7 @@ object PalomaHarness {
                     } catch (_: Throwable) {
                     }
                     if (activeAudioTrack === track) activeAudioTrack = null
-                    _state.update { it.copy(isSpeaking = false) }
+                    finishedSpeaking()
                     maybeTriggerAutoListen(completedNormally)
                 }
             }
@@ -529,7 +595,7 @@ object PalomaHarness {
                         val buf = ByteArray(4096)
                         var hasCarry = false
                         var carryByte: Byte = 0
-                        while (ttsJob?.isActive == true && !_state.value.isMuted) {
+                        while (ttsGeneration.get() == myTts && !_state.value.isMuted) {
                             val offset = if (hasCarry) {
                                 buf[0] = carryByte
                                 1
@@ -545,7 +611,7 @@ object PalomaHarness {
                     }
                 }
                 // Let the hardware AudioTrack buffer drain the final syllable cleanly before closing
-                if (ttsJob?.isActive == true && !_state.value.isMuted && track != null) {
+                if (ttsGeneration.get() == myTts && !_state.value.isMuted && track != null) {
                     val tailSilence = ByteArray(14_400) // ~300ms of 24kHz 16-bit mono silence
                     track?.write(tailSilence, 0, tailSilence.size)
                     kotlinx.coroutines.delay(340L)
@@ -557,7 +623,7 @@ object PalomaHarness {
                 }
             } finally {
                 try {
-                    if (ttsJob?.isActive == true && !_state.value.isMuted) {
+                    if (ttsGeneration.get() == myTts && !_state.value.isMuted) {
                         track?.stop()
                     } else {
                         track?.pause()
@@ -567,7 +633,7 @@ object PalomaHarness {
                 } catch (_: Throwable) {
                 }
                 if (activeAudioTrack === track) activeAudioTrack = null
-                _state.update { it.copy(isSpeaking = false) }
+                finishedSpeaking()
                 maybeTriggerAutoListen(completedNormally)
             }
         }
@@ -590,7 +656,7 @@ object PalomaHarness {
         _state.update {
             it.copy(
                 latestProseBanner = clean,
-                activeStepLabel = clean.take(48),
+                narration = clean,
             )
         }
         if (!activeRunSpeaks || _state.value.isMuted) return
@@ -610,6 +676,7 @@ object PalomaHarness {
     }
 
     fun stopSpeaking() {
+        ttsGeneration.incrementAndGet()
         ttsQueue?.close()
         ttsQueue = null
         try {
@@ -671,6 +738,100 @@ object PalomaHarness {
         }
     }
 
+    /** Stops her work and voice but keeps the conversation on screen, ready for the next press. */
+    fun interruptRun() {
+        runGeneration.incrementAndGet()
+        activeHttpCall.getAndSet(null)?.let { runCatching { it.cancel() } }
+        activeJob?.cancel()
+        activeJob = null
+        stopSpeaking()
+        _state.update {
+            it.copy(
+                phase = PalomaPhase.Idle,
+                micAmplitude = 0f,
+                activeStepLabel = "",
+                streamingReply = it.streamingReply.ifBlank { it.narration },
+                overlayVisible = true,
+                backdropBlurEnabled = true,
+            )
+        }
+    }
+
+    /**
+     * The mic opened by itself and heard [text]: answer it, ignore it, or ask. [onIgnored] lets the
+     * caller keep listening. Ignored speech is neither stored nor sent to the assistant.
+     */
+    fun considerUtterance(context: Context, text: String, speechPcm: ByteArray, onIgnored: () -> Unit) {
+        val gen = runGeneration.get()
+        val before = _state.value
+        val msSince = (android.os.SystemClock.elapsedRealtime() - lastSpokeAtMs).coerceAtLeast(0L)
+        _state.update { it.copy(pendingUtterance = text, liveTranscript = text, micAmplitude = 0f) }
+        scope.launch {
+            val voice = if (before.voiceFilterEnabled) {
+                PalomaVoiceprint.verify(context, speechPcm)
+            } else {
+                PalomaVoiceMatch.Unknown
+            }
+            val verdict = quickAddressee(voice, asksQuestion(before.streamingReply), msSince)
+                ?: askAddressee(context, before.streamingReply, msSince, text)
+                ?: if (voice == PalomaVoiceMatch.Owner) PalomaAddressee.Reply else PalomaAddressee.Unsure
+            android.util.Log.d("PalomaGate", "voice=$voice verdict=$verdict")
+            // A key press, a tap or a new run settled it meanwhile.
+            if (runGeneration.get() != gen || _state.value.pendingUtterance != text) return@launch
+            when (verdict) {
+                PalomaAddressee.Reply -> submitPrompt(context, text, showOverlay = true, speak = true)
+                PalomaAddressee.Ignore -> {
+                    _state.update { it.copy(pendingUtterance = "", liveTranscript = "") }
+                    onIgnored()
+                }
+                PalomaAddressee.Unsure -> _state.update { it.copy(phase = PalomaPhase.Idle, liveTranscript = "") }
+            }
+        }
+    }
+
+    /** "Yes, that was for you": answers the overheard sentence. Returns false if there is none. */
+    fun confirmPendingUtterance(context: Context): Boolean {
+        val text = _state.value.pendingUtterance
+        if (text.isBlank()) return false
+        submitPrompt(context, text, showOverlay = true, speak = true)
+        return true
+    }
+
+    private fun askAddressee(context: Context, lastLine: String, msSince: Long, text: String): PalomaAddressee? = try {
+        val secrets = PalomaConfig.load(context)
+        val body = JSONObject()
+            .put("model", PalomaModels.DEFAULT_MODEL)
+            .put("max_tokens", 10)
+            .put("reasoning_effort", "none")
+            .put(
+                "messages",
+                JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", ADDRESSEE_PROMPT))
+                    .put(
+                        JSONObject().put("role", "user").put(
+                            "content",
+                            "Assistant last said: ${JSONObject.quote(lastLine.takeLast(300))}\n" +
+                                "Seconds since: ${msSince / 1000}\nUtterance: ${JSONObject.quote(text.take(500))}",
+                        ),
+                    ),
+            )
+        val req = Request.Builder()
+            .url("${secrets.orbrouterPrimary}/chat/completions")
+            .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+            .post(body.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        PalomaConfig.fastProbeClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) null
+            else parseAddressee(
+                JSONObject(resp.body.string()).optJSONArray("choices")
+                    ?.optJSONObject(0)?.optJSONObject("message")?.optString("content"),
+            )
+        }
+    } catch (t: Throwable) {
+        android.util.Log.w("PalomaGate", "Addressee check failed: ${t.message}")
+        null
+    }
+
     fun isRunActive(): Boolean = activeJob?.isActive == true
 
     /** Shows/clears the "Agent controlling phone" indicator for the external MCP server. */
@@ -705,6 +866,8 @@ object PalomaHarness {
                 liveTranscript = "",
                 streamingReply = "",
                 latestProseBanner = "",
+                narration = "",
+                pendingUtterance = "",
             )
         }
         archiveConversationIfNeeded(context)
@@ -749,6 +912,9 @@ object PalomaHarness {
                 phase = PalomaPhase.Thinking,
                 liveTranscript = displayTranscript,
                 streamingReply = "",
+                narration = "",
+                pendingUtterance = "",
+                activeStepLabel = "",
                 micAmplitude = 0f,
                 activeSessionId = updatedSession.id,
                 activeSessionTitle = updatedSession.title,
@@ -837,7 +1003,7 @@ object PalomaHarness {
 
     private fun runAgentLoop(context: Context, model: String, speak: Boolean, runGen: Long) {
         val secrets = PalomaConfig.load(context)
-        val effectiveModel = PalomaModels.normalize(model)
+        val selectedModel = PalomaModels.normalize(model)
         val s = store(context)
         if (!secrets.hasRouterKey) {
             val msg = "Paloma secrets not provisioned yet (missing paloma_secrets.json)."
@@ -863,7 +1029,8 @@ object PalomaHarness {
                 " VERBOSITY: DETAILED. Give a richer, fuller spoken explanation (3 to 6 conversational sentences with helpful context and details), still natural for voice with zero raw markdown syntax."
         }
         val systemPrompt = if (speak) {
-            SYSTEM_PROMPT + verbosityAddendum
+            SYSTEM_PROMPT + verbosityAddendum +
+                if (_state.value.narrationEnabled) NARRATION_ADDENDUM else QUIET_ADDENDUM
         } else {
             SYSTEM_PROMPT + TEXT_MODE_SYSTEM_ADDENDUM
         }
@@ -879,12 +1046,17 @@ object PalomaHarness {
                 put(JSONObject().put("role", m.role).put("content", content))
             }
         }
+        // Photos Thomas attached matter for the whole run, not just the step that first sees them.
+        val effectiveModel = PalomaModelRouting.modelFor(selectedModel, apiMessages)
         val toolsSchema = PalomaMcpClients.buildToolSchemas()
         val executedTools = mutableListOf<PalomaToolTrace>()
         var controllingPhone = false
-        var lastNarrationMs = 0L
-        val milestoneTools = setOf("phone_open_app", "phone_open_url", "sidesystem_exec", "phone_take_photo", "orb_start_mission")
-        var spokeViaTool = false
+        var toolsRun = 0
+        var lastVoicedMs = 0L
+        var askedToBackUpClaim = false
+        val stuckGuard = PalomaStuckGuard()
+        var giveUpReason: String? = null
+        val userWritesFrench = looksFrench(recentMessages.lastOrNull { it.role == "user" }?.text.orEmpty())
 
         fun enqueueSessionSpeech(text: String) {
             if (!speak) return
@@ -897,113 +1069,131 @@ object PalomaHarness {
                 startStreamingTtsQueue(context, runGen)
             }
             ch?.trySend(clean)
+            lastVoicedMs = System.currentTimeMillis()
+        }
+
+        fun finish(reply: String) {
+            val after = s.appendMessage(PalomaMessage(role = "assistant", text = reply, tools = executedTools.toList()))
+            val nextSummaries = s.sessionSummaries()
+            _state.update {
+                it.copy(
+                    phase = PalomaPhase.Idle,
+                    backdropBlurEnabled = true,
+                    activeStepLabel = "",
+                    streamingReply = reply,
+                    latestProseBanner = reply,
+                    messages = after.messages,
+                    sessions = nextSummaries,
+                )
+            }
+        }
+
+        /** One tool-free call that turns what happened so far into the answer; blank on failure. */
+        fun wrapUp(instruction: String): String {
+            apiMessages.put(JSONObject().put("role", "user").put("content", instruction))
+            val json = try {
+                callRouterWithFailover(secrets, effectiveModel, apiMessages, toolsSchema, allowTools = false, runGen = runGen)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
+            val msg = json?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+            return if (msg == null || msg.isNull("content")) "" else msg.optString("content", "").trim()
         }
 
         try {
-        for (step in 0 until 25) {
+        for (step in 0 until MAX_STEPS) {
             if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
-            val sentenceBuf = StringBuilder()
+            val chunker = PalomaSpeechChunker()
             val fullTextBuf = StringBuilder()
-            var streamedAnySpeech = false
+            // Sentences not voiced yet: intermediate prose when narration is off, or a claim that an
+            // action is done while no tool has run (checked once the whole message is known).
+            val held = mutableListOf<String>()
+            fun voice(sentence: String) {
+                val suspicious = toolsRun == 0 && !askedToBackUpClaim && claimsCompletedAction(sentence)
+                if (held.isNotEmpty() || suspicious || !_state.value.narrationEnabled) held.add(sentence)
+                else enqueueSessionSpeech(sentence)
+            }
 
-            val responseJson = streamRouterWithFailover(
-                secrets = secrets,
-                model = effectiveModel,
-                messages = apiMessages,
-                tools = toolsSchema,
-                allowTools = true,
-                runGen = runGen,
-                onTextDelta = { delta ->
+            val onDelta: (String) -> Unit = { delta ->
                     if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
                     fullTextBuf.append(delta)
-                    sentenceBuf.append(delta)
                     val curText = fullTextBuf.toString()
                     _state.update {
                         it.copy(
                             phase = if (controllingPhone) PalomaPhase.ControllingPhone else PalomaPhase.Streaming,
                             streamingReply = curText,
                             latestProseBanner = curText,
+                            narration = curText.trim().ifEmpty { it.narration },
                         )
                     }
                     // Flush clause/sentence-by-sentence to streaming TTS as soon as the first natural pause arrives
-                    if (speak) {
-                        val sbStr = sentenceBuf.toString()
-                        val boundaryIdx = listOf(". ", "? ", "! ", "\n", ", ", "; ")
-                            .map { sbStr.indexOf(it) }
-                            .filter { it >= 16 }
-                            .minOrNull()
-                        if (boundaryIdx != null) {
-                            val sentence = sbStr.substring(0, boundaryIdx + 1).trim()
-                            sentenceBuf.delete(0, boundaryIdx + 2)
-                            if (sentence.isNotEmpty() && !isRunCancelled(runGen)) {
-                                enqueueSessionSpeech(sentence)
-                                streamedAnySpeech = true
-                            }
-                        }
-                    }
-                },
+                    if (speak && !isRunCancelled(runGen)) chunker.feed(delta).forEach { voice(it) }
+            }
+            val stepModel = PalomaModelRouting.modelFor(effectiveModel, apiMessages)
+            fun ask(m: String) = streamRouterWithFailover(
+                secrets = secrets,
+                model = m,
+                messages = if (PalomaModels.isTextOnly(m)) PalomaModelRouting.withoutImages(apiMessages) else apiMessages,
+                tools = toolsSchema,
+                allowTools = true,
+                runGen = runGen,
+                onTextDelta = onDelta,
             )
+            val responseJson = try {
+                ask(stepModel)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                // Ergo is a single endpoint without a router chain behind it.
+                if (!PalomaModels.isTextOnly(stepModel) || fullTextBuf.isNotEmpty()) throw t
+                ask(PalomaModels.DEFAULT_MODEL)
+            }
             if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
             val choice = responseJson.optJSONArray("choices")?.optJSONObject(0) ?: break
             val msgObj = choice.optJSONObject("message") ?: break
             val content = if (msgObj.isNull("content")) "" else msgObj.optString("content", "").trim()
             val toolCalls = msgObj.optJSONArray("tool_calls")
+            if (speak) chunker.flush()?.let { voice(it) }
 
             if (toolCalls == null || toolCalls.length() == 0) {
-                var finalReply = content
-                if (finalReply.isBlank() && executedTools.isNotEmpty()) {
-                    if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
-                    // Model finished tool calls without prose: force a concise answer.
-                    val wrapInstruction = if (speak) {
-                        "Now give a direct, concise spoken answer (1-2 sentences) to Thomas in the EXACT SAME LANGUAGE as his last message, based on what you just did and saw."
-                    } else {
-                        "Now give a direct, concise written answer to Thomas in the EXACT SAME LANGUAGE as his last message, based on what you just did and saw."
-                    }
-                    apiMessages.put(JSONObject().put("role", "user").put("content", wrapInstruction))
-                    val summaryJson = try {
-                        callRouterWithFailover(secrets, effectiveModel, apiMessages, toolsSchema, allowTools = false, runGen = runGen)
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Throwable) {
-                        null
-                    }
-                    if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
-                    val summaryMsg = summaryJson?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                    val summaryText = if (summaryMsg == null || summaryMsg.isNull("content")) "" else summaryMsg.optString("content", "").trim()
-                    if (summaryText.isNotEmpty()) finalReply = summaryText
-                }
-                if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
-                finalReply = finalReply.ifBlank { "Done." }
-                val assistantMsg = PalomaMessage(
-                    role = "assistant",
-                    text = finalReply,
-                    tools = executedTools.toList(),
-                )
-                val afterReply = s.appendMessage(assistantMsg)
-                val nextSummaries = s.sessionSummaries()
-                _state.update {
-                    it.copy(
-                        phase = PalomaPhase.Idle,
-                        backdropBlurEnabled = true,
-                        activeStepLabel = "",
-                        streamingReply = finalReply,
-                        latestProseBanner = finalReply,
-                        messages = afterReply.messages,
-                        sessions = nextSummaries,
+                if (toolsRun == 0 && !askedToBackUpClaim && claimsCompletedAction(content)) {
+                    askedToBackUpClaim = true
+                    apiMessages.put(msgObj)
+                    apiMessages.put(
+                        JSONObject().put("role", "user").put(
+                            "content",
+                            "[Automatic check, not Thomas] No tool ran in this turn. If you were asked to do something now, call the tool. " +
+                                "If you were only answering or referring to an earlier completed action, repeat your answer.",
+                        )
                     )
+                    _state.update { it.copy(phase = PalomaPhase.Thinking, streamingReply = "", narration = "") }
+                    continue
                 }
-                if (speak && !isRunCancelled(runGen)) {
-                    if (streamedAnySpeech) {
-                        val tail = sentenceBuf.toString().trim()
-                        if (tail.isNotEmpty()) enqueueSessionSpeech(tail)
-                    } else {
-                        enqueueSessionSpeech(finalReply)
-                    }
+                var finalReply = content
+                if (finalReply.isBlank() && toolsRun > 0) {
+                    finalReply = wrapUp(
+                        "Now give a direct, concise ${if (speak) "spoken answer (1-2 sentences)" else "written answer"} to Thomas in the EXACT SAME LANGUAGE " +
+                            "as his last message, based on what you just did and saw. Say plainly if something did not work.",
+                    )
+                    if (speak && finalReply.isNotBlank()) held.add(finalReply)
                 }
+                if (finalReply.isBlank()) {
+                    finalReply = if (userWritesFrench) "Je n'ai pas de réponse à te donner, réessaie." else "I don't have an answer for that, please try again."
+                    if (speak) held.add(finalReply)
+                }
+                // Publish the final text first: auto-listen inspects it when the voice ends.
+                finish(finalReply)
+                if (!isRunCancelled(runGen)) held.forEach { enqueueSessionSpeech(it) }
                 return
             }
 
             apiMessages.put(msgObj)
+            // "It's done" next to the call that is supposed to do it is premature: never voice that.
+            if (_state.value.narrationEnabled) held.filterNot { claimsCompletedAction(it) }.forEach { enqueueSessionSpeech(it) }
+            if (content.isNotEmpty()) executedTools.add(PalomaToolTrace(name = "said", summary = content.take(240)))
             for (i in 0 until toolCalls.length()) {
                 if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
                 val tc = toolCalls.optJSONObject(i) ?: continue
@@ -1016,7 +1206,15 @@ object PalomaHarness {
                     JSONObject()
                 }
                 val stepLabel = PalomaMcpClients.describeToolStep(fnName, fnArgs)
-                if (fnName == "speak") spokeViaTool = true
+                if (fnName == "speak") {
+                    val text = fnArgs.optString("text").trim()
+                    if (content.isNotEmpty() && (content.contains(text) || text.contains(content))) {
+                        // Already voiced as content; answering the call is still required by the protocol.
+                        apiMessages.put(JSONObject().put("role", "tool").put("tool_call_id", tcId).put("content", "Already spoken."))
+                        continue
+                    }
+                    lastVoicedMs = System.currentTimeMillis()
+                }
                 if (fnName.startsWith("phone_") && fnName != "phone_save_note") {
                     controllingPhone = true
                     _state.update {
@@ -1029,16 +1227,23 @@ object PalomaHarness {
                 } else {
                     _state.update { it.copy(activeStepLabel = stepLabel) }
                 }
-                if (speak && _state.value.narrationEnabled && !spokeViaTool && fnName in milestoneTools && stepLabel.isNotBlank()) {
-                    val now = System.currentTimeMillis()
-                    if (now - lastNarrationMs >= 4000L) {
-                        lastNarrationMs = now
-                        enqueueSessionSpeech(stepLabel)
-                    }
+                // The model stayed silent: voice its own step comment rather than leaving Thomas in the dark.
+                val comment = fnArgs.optString("comment").trim()
+                if (speak && _state.value.narrationEnabled && content.isEmpty() && comment.isNotEmpty() &&
+                    System.currentTimeMillis() - lastVoicedMs >= SILENCE_BEFORE_COMMENT_MS
+                ) {
+                    _state.update { it.copy(narration = comment) }
+                    enqueueSessionSpeech(comment)
                 }
                 if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
                 val outcome = PalomaMcpClients.executeTool(context, secrets, fnName, fnArgs)
                 if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
+                toolsRun++
+                val verdict = stuckGuard.record(fnName, outcome.output)
+                if (verdict == PalomaStuckGuard.Verdict.Stop) giveUpReason = "the screen stopped responding to your actions"
+                val toolOutput = if (verdict == PalomaStuckGuard.Verdict.Warn) {
+                    outcome.output + "\n\nNOTE: several actions in a row changed nothing. Tell Thomas, then try a really different approach once, or stop and explain."
+                } else outcome.output
                 if (outcome.triggeredPhoneControl) {
                     controllingPhone = true
                     _state.update {
@@ -1053,7 +1258,7 @@ object PalomaHarness {
                 apiMessages.put(JSONObject().apply {
                     put("role", "tool")
                     put("tool_call_id", tcId)
-                    put("content", outcome.output)
+                    put("content", toolOutput)
                 })
                 if (outcome.imageDataUrl != null) {
                     apiMessages.put(JSONObject().apply {
@@ -1071,34 +1276,29 @@ object PalomaHarness {
                     })
                 }
             }
+            if (giveUpReason != null) break
         }
 
+        // Out of steps or stuck: report what really happened instead of claiming success.
         if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
-        val fallbackReply = "J'ai terminé les étapes demandées."
-        val afterFallback = s.appendMessage(
-            PalomaMessage(
-                role = "assistant",
-                text = fallbackReply,
-                tools = executedTools.toList(),
-            )
-        )
-        val nextSummaries = s.sessionSummaries()
-        _state.update {
-            it.copy(
-                phase = PalomaPhase.Idle,
-                backdropBlurEnabled = true,
-                activeStepLabel = "",
-                streamingReply = fallbackReply,
-                latestProseBanner = fallbackReply,
-                messages = afterFallback.messages,
-                sessions = nextSummaries,
-            )
+        val reason = giveUpReason ?: "you reached the step limit"
+        val report = wrapUp(
+            "Stop now: $reason. In 1-2 sentences, in the EXACT SAME LANGUAGE as Thomas's last message, say what you managed to do, " +
+                "what is NOT done or not verified, and what he should check. Never claim success you did not see on screen.",
+        ).ifBlank {
+            if (userWritesFrench) "Je me suis arrêtée avant la fin et je ne peux pas confirmer le résultat. Vérifie l'écran avant de réessayer."
+            else "I stopped before finishing and can't confirm the result. Please check the screen before trying again."
         }
-        enqueueSessionSpeech(fallbackReply)
+        finish(report)
+        enqueueSessionSpeech(report)
         } finally {
             ttsQueue?.close()
         }
     }
+
+    /** Voice needs the first word fast; these models were measured as reliable without reasoning. */
+    private fun reasoningEffort(model: String): String =
+        if (model.contains("deepseek", ignoreCase = true) || PalomaModels.isTextOnly(model)) "none" else "low"
 
     private fun streamRouterWithFailover(
         secrets: PalomaSecrets,
@@ -1117,7 +1317,7 @@ object PalomaHarness {
                 put("tool_choice", "auto")
             }
             put("max_tokens", 1024)
-            put("reasoning_effort", if (model.contains("deepseek", ignoreCase = true)) "none" else "low")
+            put("reasoning_effort", reasoningEffort(model))
             put("stream", true)
         }.toString()
 
@@ -1226,14 +1426,14 @@ object PalomaHarness {
         runGen: Long,
     ): JSONObject {
         val payload = JSONObject().apply {
-            put("model", model)
-            put("messages", messages)
+            put("model", PalomaModelRouting.modelFor(model, messages))
+            put("messages", if (PalomaModels.isTextOnly(model) && !PalomaModelRouting.hasUnseenImage(messages)) PalomaModelRouting.withoutImages(messages) else messages)
             if (allowTools) {
                 put("tools", tools)
                 put("tool_choice", "auto")
             }
             put("max_tokens", 1024)
-            put("reasoning_effort", if (model.contains("deepseek", ignoreCase = true)) "none" else "low")
+            put("reasoning_effort", reasoningEffort(model))
         }.toString()
 
         val endpoints = listOf(secrets.orbrouterPrimary, secrets.orbrouterFallback).distinct()
@@ -1274,6 +1474,8 @@ object PalomaHarness {
      * when the overlay is dismissed or the chat ends. If the phone is offline, the session is
      * persisted to `pending_hindsight.jsonl` and flushed automatically once connectivity returns.
      */
+    private val archiveLock = kotlinx.coroutines.sync.Mutex()
+
     fun archiveConversationIfNeeded(context: Context) {
         val msgs = _state.value.messages
         val newMsgs = if (msgs.size >= 2 && msgs.size > archivedMessageCount) {
@@ -1287,7 +1489,7 @@ object PalomaHarness {
         val queueFile = java.io.File(context.filesDir, "pending_hindsight.jsonl")
         if (newMsgs == null && !queueFile.exists()) return
 
-        scope.launch {
+        scope.launch { archiveLock.withLock {
             val secrets = PalomaConfig.load(context)
             if (!secrets.hasHindsightKey) return@launch
 
@@ -1322,7 +1524,7 @@ object PalomaHarness {
                         content = obj.optString("content"),
                         contextTag = obj.optString("context", "paloma-razr-session"),
                     )
-                    !res.startsWith("Hindsight retain failed") && !res.startsWith("Hindsight error")
+                    res == PalomaMcpClients.RETAIN_OK
                 } catch (_: Throwable) {
                     false
                 }
@@ -1340,6 +1542,6 @@ object PalomaHarness {
                 }
             } catch (_: Throwable) {
             }
-        }
+        } }
     }
 }

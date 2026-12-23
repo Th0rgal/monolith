@@ -118,7 +118,7 @@ object PalomaMcpClients {
             ))
             put(toolDef(
                 "sidesystem_exec",
-                "Execute a shell command inside Thomas's on-device NixOS SideSystem container (/data/local/nixos) with full NixOS PATH (git, python3, nix, curl, etc.).",
+                "Execute a shell command inside Thomas's on-device NixOS SideSystem container (/data/local/nixos) with full NixOS PATH (git, nix, curl, etc.).",
                 mapOf(
                     "command" to "Shell command to run inside NixOS SideSystem",
                     "timeout_sec" to "Optional timeout in seconds (default 15, max 45)",
@@ -283,9 +283,7 @@ object PalomaMcpClients {
                 if (cmd.isEmpty()) {
                     PalomaToolOutcome("Empty SideSystem command.")
                 } else {
-                    val escaped = cmd.replace("'", "'\\''")
-                    val full = "timeout $timeoutSec chroot /data/local/nixos /bin/sh -c 'export PATH=/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin HOME=/root; $escaped' 2>&1"
-                    val out = runRootCapture(full).trim()
+                    val out = runRootCapture(sideSystemCommand(cmd, timeoutSec)).trim()
                     PalomaToolOutcome(out.ifBlank { "(no output)" }.take(2400))
                 }
             }
@@ -302,6 +300,17 @@ object PalomaMcpClients {
 
             else -> PalomaToolOutcome("Unknown tool: $name")
         }
+    }
+
+    /** Runs [cmd] in the live SideSystem container, or in its root filesystem while it is stopped. */
+    internal fun sideSystemCommand(cmd: String, timeoutSec: Int): String {
+        val base = "/data/local/nixos"
+        val path = "/run/current-system/sw/bin:/nix/var/nix/profiles/system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin"
+        val script = "'" + "export PATH=$path HOME=/root; $cmd".replace("'", "'\\''") + "'"
+        val container = "$base/bin/droidspaces --name=razr run /bin/sh -c"
+        return "if $container 'echo ok' 2>/dev/null | grep -q ok; " +
+            "then timeout $timeoutSec $container $script 2>&1; " +
+            "else timeout $timeoutSec chroot $base/rootfs /bin/sh -c $script 2>&1; fi"
     }
 
     private fun executePhoneTap(context: Context, args: JSONObject): PalomaToolOutcome {
@@ -467,6 +476,8 @@ object PalomaMcpClients {
         }
     }
 
+    const val RETAIN_OK = "Archived to spark-memory."
+
     fun hindsightRetain(secrets: PalomaSecrets, content: String, contextTag: String): String {
         if (content.isBlank()) return "Nothing to retain."
         return try {
@@ -486,7 +497,7 @@ object PalomaMcpClients {
                 }
                 .build()
             PalomaConfig.httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) "Archived to spark-memory."
+                if (resp.isSuccessful) RETAIN_OK
                 else "Hindsight retain HTTP ${resp.code}"
             }
         } catch (t: Throwable) {

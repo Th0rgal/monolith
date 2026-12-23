@@ -48,24 +48,110 @@ class MonolithSpeechService : Service() {
         @Volatile
         private var captureJob: Job? = null
 
+        @Volatile
+        private var finishRequested = false
+        @Volatile
+        private var interruptJob: Job? = null
+
         fun stopCapture() {
             captureJob?.cancel()
             captureJob = null
         }
 
+        /** Ends the current capture now and transcribes what was heard so far. */
+        fun finishCapture() {
+            finishRequested = true
+        }
+
+        private fun readChunk(recorder: AudioRecord, buf: ShortArray): Pair<ByteArray, Float>? {
+            val read = recorder.read(buf, 0, buf.size)
+            if (read <= 0) return null
+            var sumSq = 0.0
+            val bytes = ByteArray(read * 2)
+            for (i in 0 until read) {
+                val s = buf[i].toInt()
+                sumSq += (s * s).toDouble()
+                bytes[i * 2] = (s and 0xFF).toByte()
+                bytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+            }
+            return bytes to sqrt(sumSq / read).toFloat()
+        }
+
+        fun stopInterruptMonitor() {
+            interruptJob?.cancel()
+            interruptJob = null
+        }
+
+        /**
+         * While Paloma speaks, listens (echo-cancelled) for the owner's voice only. [onOwnerSpeaks]
+         * receives the last seconds of audio so the beginning of the sentence is not lost.
+         */
+        @SuppressLint("MissingPermission")
+        fun startInterruptMonitor(context: Context, onOwnerSpeaks: (ByteArray) -> Unit) {
+            if (interruptJob?.isActive == true || !PalomaVoiceprint.isReady) return
+            interruptJob = scope.launch {
+                var recorder: AudioRecord? = null
+                var echo: android.media.audiofx.AcousticEchoCanceler? = null
+                try {
+                    val minBuf = AudioRecord.getMinBufferSize(
+                        SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    ).coerceAtLeast(3200)
+                    val rec = AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_COMMUNICATION, SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 4,
+                    ).also { recorder = it }
+                    if (rec.state != AudioRecord.STATE_INITIALIZED) return@launch
+                    if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                        echo = android.media.audiofx.AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
+                    }
+                    rec.startRecording()
+                    val buf = ShortArray(1600)
+                    val recent = ArrayDeque<Pair<ByteArray, Boolean>>()
+                    var sinceCheck = 0
+                    while (isActive) {
+                        val (bytes, rms) = readChunk(rec, buf) ?: break
+                        recent.addLast(bytes to (rms > 220f))
+                        if (recent.size > 25) recent.removeFirst()
+                        sinceCheck++
+                        val voiced = recent.filter { it.second }
+                        if (sinceCheck < 4 || voiced.size < 12) continue
+                        sinceCheck = 0
+                        val speech = voiced.fold(ByteArrayOutputStream()) { o, c -> o.apply { write(c.first) } }.toByteArray()
+                        if (PalomaVoiceprint.verify(context, speech) != PalomaVoiceMatch.Owner) continue
+                        val preRoll = recent.fold(ByteArrayOutputStream()) { o, c -> o.apply { write(c.first) } }.toByteArray()
+                        if (isActive) onOwnerSpeaks(preRoll)
+                        break
+                    }
+                } catch (t: Throwable) {
+                    android.util.Log.w("MonolithSpeech", "Interrupt monitor failed: ${t.message}")
+                } finally {
+                    runCatching { echo?.release() }
+                    runCatching { recorder?.stop() }
+                    runCatching { recorder?.release() }
+                }
+            }
+        }
+
         /**
          * Captures speech with energy-based silence VAD (auto-stops ~750ms after speech ends,
          * max 12s) and transcribes via Spark Whisper -> OpenAI gpt-4o-mini-transcribe.
+         *
+         * [onUtterance], when given, replaces [onFinalTranscript] and also receives the voiced PCM.
+         * [preRoll] is audio already recorded just before this capture.
          */
         @SuppressLint("MissingPermission")
         fun captureAndTranscribe(
             context: Context,
             onAmplitude: (Float) -> Unit,
             onPartialTranscript: (String) -> Unit = {},
-            onFinalTranscript: (String) -> Unit,
+            onFinalTranscript: (String) -> Unit = {},
             onError: (String) -> Unit,
+            preRoll: ByteArray? = null,
+            onUtterance: ((String, ByteArray) -> Unit)? = null,
         ) {
+            stopInterruptMonitor()
             captureJob?.cancel()
+            finishRequested = false
             captureJob = scope.launch {
                 val minBuf = AudioRecord.getMinBufferSize(
                     SAMPLE_RATE,
@@ -94,8 +180,12 @@ class MonolithSpeechService : Service() {
 
                 val secrets = PalomaConfig.load(context)
                 val pcm = ByteArrayOutputStream(SAMPLE_RATE * 2 * 4)
+                val voiced = ByteArrayOutputStream(SAMPLE_RATE * 2 * 4)
+                fun deliver(text: String) {
+                    if (onUtterance != null) onUtterance(text, voiced.toByteArray()) else onFinalTranscript(text)
+                }
                 val buf = ShortArray(1600) // 100ms chunks
-                var heardSpeech = false
+                var heardSpeech = preRoll != null
                 var silentMs = 0L
                 var chunkCount = 0
                 var noiseFloor = 45f
@@ -152,34 +242,34 @@ class MonolithSpeechService : Service() {
                     }
                 }
 
+                fun stream(bytes: ByteArray, commit: Boolean = false) {
+                    val ws = scribeWs ?: return
+                    if (wsFailed.get()) return
+                    ws.send(
+                        JSONObject().apply {
+                            put("message_type", "input_audio_chunk")
+                            put("audio_base_64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+                            put("sample_rate", SAMPLE_RATE)
+                            if (commit) put("commit", true)
+                        }.toString(),
+                    )
+                }
+
                 try {
+                    preRoll?.let {
+                        pcm.write(it)
+                        voiced.write(it)
+                        stream(it)
+                    }
                     recorder.startRecording()
                     while (isActive) {
-                        if (committedText.get() != null) break
-                        val read = recorder.read(buf, 0, buf.size)
-                        if (read <= 0 || !isActive) break
-
-                        var sumSq = 0.0
-                        val bytes = ByteArray(read * 2)
-                        for (i in 0 until read) {
-                            val s = buf[i].toInt()
-                            sumSq += (s * s).toDouble()
-                            bytes[i * 2] = (s and 0xFF).toByte()
-                            bytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
-                        }
+                        if (committedText.get() != null || finishRequested) break
+                        val (bytes, rms) = readChunk(recorder, buf) ?: break
+                        if (!isActive) break
+                        val read = bytes.size / 2
                         pcm.write(bytes)
+                        stream(bytes)
 
-                        if (scribeWs != null && !wsFailed.get()) {
-                            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                            val chunkMsg = JSONObject().apply {
-                                put("message_type", "input_audio_chunk")
-                                put("audio_base_64", b64)
-                                put("sample_rate", SAMPLE_RATE)
-                            }.toString()
-                            scribeWs.send(chunkMsg)
-                        }
-
-                        val rms = sqrt(sumSq / read).toFloat()
                         if (rms > peakRms) peakRms = rms
                         chunkCount++
                         if (chunkCount <= 3) {
@@ -204,6 +294,7 @@ class MonolithSpeechService : Service() {
                         }
                         if (rms > activeThreshold) {
                             heardSpeech = true
+                            voiced.write(bytes)
                             silentMs = 0L
                             if ((scribeWs == null || wsFailed.get()) && !partialInFlight && now - lastPartialMs >= 750L && pcm.size() >= 12_800) {
                                 partialInFlight = true
@@ -228,6 +319,14 @@ class MonolithSpeechService : Service() {
                         val elapsed = now - startMs
                         if (elapsed >= 20_000L || (!heardSpeech && elapsed >= 7_000L)) break
                     }
+                    if (finishRequested && isActive && committedText.get() == null && scribeWs != null) {
+                        // Sent by hand: ask for the last words instead of waiting for the server's silence timer.
+                        stream(ByteArray(640), commit = true)
+                        val waitUntil = System.currentTimeMillis() + 800L
+                        while (isActive && committedText.get() == null && !wsFailed.get() && System.currentTimeMillis() < waitUntil) {
+                            kotlinx.coroutines.delay(25L)
+                        }
+                    }
                 } finally {
                     try {
                         scribeWs?.close(1000, "done")
@@ -246,8 +345,8 @@ class MonolithSpeechService : Service() {
                 val realtimeResult = committedText.get()?.takeIf { it.isNotBlank() }
                     ?: latestPartial.get().takeIf { it.isNotBlank() && !wsFailed.get() }
                 if (realtimeResult != null) {
-                    android.util.Log.d("MonolithSpeech", "Scribe Realtime result: '${realtimeResult.take(80)}'")
-                    onFinalTranscript(realtimeResult)
+                    android.util.Log.d("MonolithSpeech", "Scribe Realtime result: ${realtimeResult.length} chars")
+                    deliver(realtimeResult)
                     return@launch
                 }
 
@@ -257,15 +356,16 @@ class MonolithSpeechService : Service() {
                     "Capture done: heardSpeech=$heardSpeech bytes=${rawBytes.size} noiseFloor=${noiseFloor.toInt()} peakRms=${peakRms.toInt()}"
                 )
                 if (!heardSpeech || rawBytes.size < 3200) {
-                    onError("Didn't hear any speech.")
+                    // Blank = closed on purpose before saying anything.
+                    onError(if (finishRequested) "" else "Didn't hear any speech.")
                     return@launch
                 }
 
                 val wav = wrapPcmAsWav(rawBytes, SAMPLE_RATE, 1, 16)
                 val text = transcribeWav(context, wav)
-                android.util.Log.d("MonolithSpeech", "Transcript result: '${text.take(80)}'")
+                android.util.Log.d("MonolithSpeech", "Transcript result: ${text.length} chars")
                 if (text.isNotBlank()) {
-                    onFinalTranscript(text)
+                    deliver(text)
                 } else {
                     onError("Couldn't transcribe audio.")
                 }
