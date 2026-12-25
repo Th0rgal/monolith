@@ -11,10 +11,16 @@
 , binutils
 , python3
 , curl
+, coreutils
 , android-tools
 , libnotify
 , wl-clipboard
 , xdg-utils
+, mpv
+, systemdLibs
+, systemd
+, pipewire
+, ffmpeg-headless
 , wayland
 , libxkbcommon
 , freetype
@@ -26,6 +32,9 @@
 , ibm-plex
 , lilex
 , dejavu_fonts
+, fuzzel
+, unicode-emoji
+, noto-fonts-color-emoji
 , lean-ui-src
 }:
 
@@ -69,7 +78,7 @@ let
   };
 
   fontsConf = makeFontsConf {
-    fontDirectories = [ ibm-plex lilex dejavu_fonts ];
+    fontDirectories = [ ibm-plex lilex noto-fonts-color-emoji dejavu_fonts ];
   };
 
   pythonEnv = python3.withPackages (ps: [ ps.pillow ]);
@@ -87,7 +96,7 @@ let
     checkPhase = ''
       runHook preCheck
       PYTHONPATH=. ${pythonEnv}/bin/python3 -m relay_daemon.server --self-test
-      PYTHONPATH=. ${pythonEnv}/bin/python3 -m unittest test_paste
+      PATH="${lib.makeBinPath [ mpv ffmpeg-headless ]}:$PATH" PYTHONPATH=. ${pythonEnv}/bin/python3 -m unittest discover
       runHook postCheck
     '';
 
@@ -98,7 +107,7 @@ let
       makeWrapper "${pythonEnv}/bin/python3" "$out/bin/relay-locald" \
         --set RELAY_BADGE_FONT "${dejavu_fonts}/share/fonts/truetype/DejaVuSans-Bold.ttf" \
         --set PYTHONPATH "$out/lib/relay-locald" \
-        --prefix PATH : "${lib.makeBinPath [ curl android-tools libnotify wl-clipboard ]}" \
+        --prefix PATH : "${lib.makeBinPath [ coreutils curl android-tools libnotify wl-clipboard mpv pipewire ffmpeg-headless ]}" \
         --add-flags "-m relay_daemon.server"
       runHook postInstall
     '';
@@ -118,6 +127,8 @@ stdenv.mkDerivation {
   nativeBuildInputs = [ pkg-config makeWrapper clang lld binutils ];
   buildInputs = [
     wayland
+    mpv
+    systemdLibs
     libxkbcommon
     freetype
     harfbuzz
@@ -140,7 +151,8 @@ stdenv.mkDerivation {
     export CPATH="$(pkg-config --cflags-only-I wayland-client xkbcommon freetype2 harfbuzz fontconfig | sed 's/-I//g; s/ /:/g')''${CPATH:+:$CPATH}"
     export LIBRARY_PATH="${leanToolchain}/lib:$(pkg-config --libs-only-L wayland-client xkbcommon freetype2 harfbuzz fontconfig | sed 's/-L//g; s/ /:/g')''${LIBRARY_PATH:+:$LIBRARY_PATH}"
     export LEAN_NUM_THREADS=2
-    (cd lean && lake build RelayDesktop RelayDesktopSpec relay-shell)
+    ${pythonEnv}/bin/python3 render_reactions.py ${noto-fonts-color-emoji}/share/fonts/noto/NotoColorEmoji.ttf reactions.rgba ${unicode-emoji.emoji-test}/share/unicode/emoji/emoji-test.txt
+    (cd lean && lake build RelayDesktop RelayDesktopSpec relay-shell && lake env lean MentionTest.lean)
     runHook postBuild
   '';
 
@@ -155,6 +167,10 @@ stdenv.mkDerivation {
       export LIBGL_ALWAYS_SOFTWARE=1
     fi
     ${relayLocald}/bin/relay-locald --self-test
+    export RELAY_REACTIONS="$PWD/reactions.rgba"
+    export RELAY_TEST_IMAGE="$PWD/frame.png" RELAY_TEST_VIDEO="$PWD/clip.mp4"
+    ${ffmpeg-headless}/bin/ffmpeg -loglevel error -f lavfi -i testsrc2=size=320x240:duration=2 -c:v mpeg4 "$RELAY_TEST_VIDEO"
+    ${ffmpeg-headless}/bin/ffmpeg -loglevel error -i "$RELAY_TEST_VIDEO" -frames:v 1 "$RELAY_TEST_IMAGE"
     lean/.lake/build/bin/relay-shell --self-test
     ${pythonEnv}/bin/python3 test_startup.py lean/.lake/build/bin/relay-shell
     runHook postCheck
@@ -164,10 +180,13 @@ stdenv.mkDerivation {
     runHook preInstall
     mkdir -p "$out/bin" "$out/share/applications" "$out/share/icons/hicolor/scalable/apps"
     ln -s "${relayLocald}/bin/relay-locald" "$out/bin/relay-locald"
+    install -Dm0644 reactions.rgba "$out/share/relay/reactions.rgba"
+    cp -r favorites "$out/share/relay/"
     install -Dm0755 lean/.lake/build/bin/relay-shell "$out/bin/.relay-shell-unwrapped"
     makeWrapper "$out/bin/.relay-shell-unwrapped" "$out/bin/relay-shell" \
-      --prefix PATH : "${lib.makeBinPath [ xdg-utils ]}" \
+      --prefix PATH : "${lib.makeBinPath [ xdg-utils wl-clipboard systemd fuzzel ]}" \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ vulkan-loader ]}" \
+      --set RELAY_REACTIONS "$out/share/relay/reactions.rgba" \
       --set-default FONTCONFIG_FILE "${fontsConf}" \
       --set-default RELAY_LOCALD_BIN "${relayLocald}/bin/relay-locald"
     ln -s "$out/bin/relay-shell" "$out/bin/relay"

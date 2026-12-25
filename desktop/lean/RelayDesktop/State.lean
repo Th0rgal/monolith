@@ -107,7 +107,9 @@ namespace DeliveryState
 
 def fromString (s : String) : DeliveryState :=
   let l := s.trimAscii.toString.toLower
-  if l == "queued" || l == "sending" then .queued
+  if l == "queued" then .queued
+  else if l == "sending" || l == "pending" then .pending
+  else if l == "unconfirmed" then .unconfirmed
   else if l == "sent_mobile" then .sentMobile
   else if l == "failed" then .failed
   else .sent
@@ -136,6 +138,8 @@ structure ReactionChip where
   deriving DecidableEq, Repr, Inhabited
 
 structure ChatMessage where
+  clientId : String := ""
+  showClock : Bool := false
   id : Nat
   contactId : Nat
   channel : Channel
@@ -150,6 +154,18 @@ structure ChatMessage where
   replyToSender : String := ""
   replyToText : String := ""
   edited : Bool := false
+  isCall : Bool := false
+  canEdit : Bool := false
+  voice : Bool := false
+  playing : Bool := false
+  positionMs : Nat := 0
+  durationMs : Nat := 0
+  waveform : Array Nat := #[]
+  scanning : Bool := false
+  transcribing : Bool := false
+  transcript : String := ""
+  voiceError : String := ""
+  cachedTranscript : Bool := false
   mediaPath : String := ""
   mediaW : Nat := 0
   mediaH : Nat := 0
@@ -164,8 +180,10 @@ structure ContactSummary where
   channels : List Channel := [.whatsapp]
   phoneOrHandle : String := ""
   isPinned : Bool := false
+  isHidden : Bool := false
   isArchived : Bool := false
   isAlert : Bool := false
+  recentSms : Bool := false
   unreadLocal : Nat := 0
   hasUnackedRemote : Bool := false
   queuedCount : Nat := 0
@@ -174,6 +192,7 @@ structure ContactSummary where
   lastChannel : Channel := .whatsapp
   lastIncoming : Option Channel := none
   lastSender : String := ""
+  typing : String := ""
   lastBody : String := ""
   lastOutgoing : Bool := false
   deriving DecidableEq, Repr, Inhabited
@@ -195,12 +214,46 @@ structure ReplyDraft where
   snippet : String
   deriving DecidableEq, Repr, Inhabited
 
+structure DraftFile where
+  contactId : Nat
+  path : String
+  preview : String := ""
+  deriving Repr, Inhabited, DecidableEq
+
 /-- Local sends live outside the daemon snapshot until a matching row arrives. -/
+structure SignalTag where
+  start : Nat
+  handle : String
+  recipient : String
+  channel : Channel := .signal
+  deriving DecidableEq, Repr, Inhabited
+
+private def mentionChar (c : Char) := c.isAlphanum || c == '_' || c.toNat >= 128
+
+private def mentionBoundary (c : Char) := c.isWhitespace || "([{".toList.contains c
+
+-- Preserve only tags wholly outside the edited span.
+def moveTags (tags : List SignalTag) (old new : String) : List SignalTag := Id.run do
+  if tags.isEmpty || old == new then return tags
+  let common := fun (a b : List Char) => ((a.zip b).takeWhile fun (x,y) => x == y).length
+  let left := common old.toList new.toList
+  let right := min (min old.length new.length - left) (common old.toList.reverse new.toList.reverse)
+  let chars := new.toList.toArray
+  return tags.filterMap fun tag => do
+    let start ← if tag.start + tag.handle.length + 1 <= left then some tag.start
+      else if tag.start >= old.length - right then some (tag.start + new.length - old.length)
+      else none
+    guard (start == 0 || chars[start - 1]?.any mentionBoundary)
+    guard (!chars[start + tag.handle.length + 1]?.any mentionChar)
+    return { tag with start }
+
 structure LocalSend where
+  tags : List SignalTag := []
   message : ChatMessage
   reply : Option ReplyDraft
   afterId : Nat
   rowId : Nat := 0
+  attachment : Option (DraftFile × String) := none
   deriving DecidableEq, Repr, Inhabited
 
 def ContactSummary.replyChannel (c : ContactSummary) : Channel :=
@@ -208,11 +261,21 @@ def ContactSummary.replyChannel (c : ContactSummary) : Channel :=
   | some ch => if c.channels.contains ch then ch else c.lastChannel
   | none => c.lastChannel
 
-structure DraftFile where
-  contactId : Nat
-  path : String
-  preview : String := ""
-  deriving Repr, Inhabited, BEq
+structure VoiceDraft where
+  cid : Nat
+  key : String := ""
+  recording : Bool := true
+  duration : Nat := 0
+  peaks : Array Nat := #[]
+  position : Nat := 0
+  seekTo : Nat := 0
+  playing : Bool := false
+  included : Bool := false
+  beforeText : String := ""
+  sendChannel : Channel := .telegram
+  sendText : String := ""
+  action : String := "record"
+  deriving Inhabited, Repr, BEq
 
 /-- Complete pure state of Relay Desktop. -/
 structure RelayState where
@@ -236,42 +299,77 @@ structure RelayState where
   manualChannel : Bool := false
   localSends : List LocalSend := []
   draftFiles : List DraftFile := []
+  note : Option VoiceDraft := none
+  editing : Option (ChatMessage × LeanUI.Widgets.ComposerBuffer × Option ReplyDraft) := none
+  savingEdit : Bool := false
   savedDrafts : List (Nat × String) := []
-  uploading : Nat := 0
+  reactionError : Option (Nat × String) := none
   fileError : Option (Nat × String) := none
+  selectionAnchor : Option Nat := none
   composer : LeanUI.Widgets.ComposerBuffer := relayComposer
-  composerHideCaret : Bool := false
-  composerScrollbar : LeanUI.Widgets.ComposerScrollbarState := {}
   composerFocused : Bool := true
+  tags : List SignalTag := []
+  savedTags : List (Nat × List SignalTag) := []
+  mentionChannel : Channel := .telegram
+  mentionIds : List (String × String) := []
+  mentionMembers : List (String × String) := []
+  mentionContact : Nat := 0
+  mentionIndex : Nat := 0
+  mentionDismissed : Bool := false
   newRecipientOpen : Bool := false
   newRecipientPhone : String := ""
   replyDraft : Option ReplyDraft := none
   selection : SelectionState String := {}
   kitContextMenu : Option ContextMenuState := none
   kitPalette : PaletteState := { placeholder := "Jump to contact, channel, or command (Cmd+K)…" }
+  rosterThumb : Bool := false
   rosterScrollPx : Nat := 0
-  rosterScroll : ScrollPhysics := {}
-  rosterScrollbar : OverlayScrollbarState := {}
+  /-- None follows the bottom. Otherwise preserve the first row and its clipped pixels. -/
+  threadAnchor : Option (Nat × Nat) := none
+  /-- Remaining distance during the short animation to the bottom. -/
   threadScrollPx : Nat := 0
-  threadScroll : ScrollPhysics := {}
-  threadScrollbar : OverlayScrollbarState := {}
+  notificationTarget : Nat := 0
+  favoriteIcons : List (Nat × String) := []
+  favoriteTarget : Option Nat := none
+  reactionTarget : Option Nat := none
+  moreReactions : Bool := false
   hoveredHitId : Option Nat := none
+  voiceScrub : Option (Nat × Nat) := none
   syncing : Bool := false
   spinnerPhase : Nat := 0
+  sendSession : String := ""
+  wallMs : Nat := 0
   nextLocalMsgId : Nat := 900000
   statusBanner : String := ""
   deriving Repr, Inhabited
+
+def RelayState.editorRange (st : RelayState) : Nat × Nat :=
+  let pos := min st.composer.cursorOffset st.composer.text.length
+  let anchor := min (st.selectionAnchor.getD pos) st.composer.text.length
+  (min anchor pos, max anchor pos)
+
+/-- Replace selected Unicode scalars and retain a single undo step. -/
+def RelayState.replaceSelection (st : RelayState) (txt : String) : LeanUI.Widgets.ComposerBuffer :=
+  let (a, b) := st.editorRange
+  let buf := st.composer
+  if a == b then buf.insertText txt else
+    let pos := a + txt.length
+    { buf.pushUndoSnapshot with
+      text := (buf.text.take a).toString ++ txt ++ (buf.text.drop b).toString
+      cursorOffset := pos, imePreeditOffset := pos, preferredX := none, wheelTop := none
+      imePreeditText := "", imePreeditLen := 0 }
+
 
 /-- Committed composer text (no IME preedit). -/
 def RelayState.composerText (st : RelayState) : String := st.composer.text
 
 /-- Visible contacts matching the active `InboxFilter` and `ChannelFilter`.
-    In `All`, pinned/favorite conversations always appear first (preserving recency within each group). -/
+    Fresh unread SMS surface above favorites. Hidden contacts stay at the bottom. -/
 def visibleContacts (st : RelayState) : List ContactSummary :=
   let filtered := st.contacts.filter fun c =>
     let filterOk :=
       match st.filter with
-      | .all => !c.isArchived && !c.isAlert
+      | .all => !c.isArchived
       | .unread => !c.isArchived && c.unreadLocal > 0
       | .favorites => !c.isArchived && c.isPinned
       | .alerts => !c.isArchived && c.isAlert
@@ -281,12 +379,17 @@ def visibleContacts (st : RelayState) : List ContactSummary :=
       | .any => true
       | .only ch => c.channels.contains ch
     filterOk && chOk
-  if st.filter == .all then
-    let pinned := filtered.filter (·.isPinned)
-    let rest := filtered.filter (!·.isPinned)
-    pinned ++ rest
+  let hidden := filtered.filter (·.isHidden)
+  let filtered := filtered.filter (!·.isHidden)
+  let byTime := fun (a b : ContactSummary) => decide (a.lastTimestampMs >= b.lastTimestampMs)
+  if st.filter == .alerts || st.channelFilter == .only .sms then
+    filtered.mergeSort byTime ++ hidden
+  else if st.filter == .all || st.filter == .unread then
+    let (fresh, others) := filtered.partition fun c => c.recentSms && c.unreadLocal > 0
+    let (pinned, rest) := others.partition (·.isPinned)
+    fresh.mergeSort byTime ++ pinned ++ rest ++ hidden
   else
-    filtered
+    filtered ++ hidden
 
 def visibleContactIds (st : RelayState) : List String :=
   (visibleContacts st).map fun c => toString c.id
@@ -294,8 +397,52 @@ def visibleContactIds (st : RelayState) : List String :=
 def activeContact? (st : RelayState) : Option ContactSummary :=
   st.contacts.find? fun c => c.id == st.activeContactId
 
+def RelayState.mentionQuery (st : RelayState) : Option String := do
+  let note := st.note.filter (·.cid == st.activeContactId)
+  let groupText := st.composerChannel != .sms && st.editing.isNone && note.isNone &&
+    !st.draftFiles.any (·.contactId == st.activeContactId)
+  guard (!note.any (·.recording) && groupText &&
+    (activeContact? st).any (·.isGroup) &&
+    st.composerFocused && !st.kitPalette.isOpen && !st.mentionDismissed &&
+    st.selectionAnchor.isNone && st.composer.imePreeditText.isEmpty)
+  let before := (st.composer.text.take st.composer.cursorOffset).toString.toList.reverse
+  let query := before.takeWhile mentionChar
+  let '@' :: rest := before.drop query.length | none
+  guard (rest.head?.all mentionBoundary)
+  return String.ofList query.reverse
+
+def RelayState.mentionMatches (st : RelayState) : List (String × String) := Id.run do
+  if st.mentionContact != st.activeContactId || st.mentionChannel != st.composerChannel then return []
+  let some q := st.mentionQuery | return []
+  let needle := q.toLower
+  return st.mentionMembers.filter fun (name, handle) =>
+    handle.toLower.contains needle || name.toLower.contains needle
+
+def RelayState.updateDraft (st : RelayState) (buf : LeanUI.Widgets.ComposerBuffer) : RelayState :=
+  { st with composer := buf, selectionAnchor := none, mentionIndex := 0, mentionDismissed := false
+            tags := if st.editing.isSome then st.tags else moveTags st.tags st.composer.text buf.text }
+
+def RelayState.pickMention (st : RelayState) (index : Nat) : RelayState := Id.run do
+  let some (_, handle) := st.mentionMatches[index]? | return st
+  let some q := st.mentionQuery | return st
+  let cursor := st.composer.cursorOffset
+  let tail := (st.composer.text.drop cursor).toString
+  let stop := cursor + (tail.toList.takeWhile mentionChar).length
+  let selected := { st with selectionAnchor := some (cursor - q.length - 1)
+                            composer := { st.composer with cursorOffset := stop } }
+  let text := "@" ++ handle ++ (if stop == st.composer.text.length then " " else "")
+  let next := st.updateDraft (selected.replaceSelection text)
+  let start := cursor - q.length - 1
+  let tags := if st.composerChannel != .sms then
+      match st.mentionIds.lookup handle with
+      | some recipient => if recipient.isEmpty then next.tags else
+          { start, handle, recipient, channel := st.composerChannel } :: next.tags.filter (·.start != start)
+      | none => next.tags
+    else next.tags
+  return { next with tags, mentionDismissed := true }
+
 def totalUnreadCount (st : RelayState) : Nat :=
-  st.contacts.foldl (fun acc c => if !c.isArchived && !c.isAlert then acc + c.unreadLocal else acc) 0
+  st.contacts.foldl (fun acc c => if !c.isArchived then acc + c.unreadLocal else acc) 0
 
 def totalAlertsUnread (st : RelayState) : Nat :=
   st.contacts.foldl (fun acc c => if !c.isArchived && c.isAlert then acc + c.unreadLocal else acc) 0
@@ -342,14 +489,28 @@ inductive RelayAction where
   | escape
   deriving Repr
 
+def RelayState.currentNote (st : RelayState) : Option VoiceDraft :=
+  st.note.filter (·.cid == st.activeContactId)
+
+def RelayState.endEdit (st : RelayState) : RelayState :=
+  match st.editing with
+  | none => st
+  | some (_, draft, reply) =>
+    { st with editing := none, composer := draft, selectionAnchor := none, replyDraft := reply, fileError := none }
+
 /-- Keep the caption with its conversation even if a picker or upload is still open. -/
 def RelayState.switchDraft (st : RelayState) (cid : Nat) : RelayState :=
   if cid == st.activeContactId then st else
+  let st := st.endEdit
   let text := (st.savedDrafts.lookup cid).getD ""
   let saved := st.savedDrafts.filter (fun d => d.1 != cid && d.1 != st.activeContactId)
   let saved := if st.activeContactId == 0 || st.composer.text.isEmpty then saved
     else (st.activeContactId, st.composer.text) :: saved
-  { st with savedDrafts := saved, composer := relayComposer.insertText text, replyDraft := none }
+  let others := st.savedTags.filter (fun d => d.1 != cid && d.1 != st.activeContactId)
+  let savedTags := if st.tags.isEmpty then others else (st.activeContactId, st.tags) :: others
+  { st with savedTags, tags := (st.savedTags.lookup cid).getD [], savedDrafts := saved
+            mentionDismissed := false, mentionIndex := 0, selectionAnchor := none
+            composer := relayComposer.insertText text, replyDraft := none }
 
 /-- Non-recursive stealth-read contact selection helper shared by `.selectContact` and `.selectRosterRow`. -/
 def selectContactCore (st : RelayState) (cid : Nat) : RelayState :=
@@ -370,17 +531,23 @@ def selectContactCore (st : RelayState) (cid : Nat) : RelayState :=
     manualChannel := false
     selection := st.selection.plainClick (toString cid)
     replyDraft := none
-    threadScrollPx := 0
-    threadScroll := {} }
+    favoriteTarget := none
+    reactionTarget := none
+    threadAnchor := none
+    threadScrollPx := 0 }
 
 /-- Pure state transition function (`0` FFI). -/
 def reduce (st : RelayState) (act : RelayAction) : RelayState :=
   match act with
   | .selectFilter f =>
-    { st with filter := f, showBridgeSheet := false, rosterScrollPx := 0, rosterScroll := {} }
+    { st with filter := f, showBridgeSheet := false, rosterScrollPx := 0
+              channelFilter := if f == .alerts then .any else st.channelFilter }
 
   | .selectChannelFilter cf =>
-    { st with channelFilter := cf, showBridgeSheet := false, rosterScrollPx := 0, rosterScroll := {} }
+    -- SMS is a direct inbox shortcut, even from Favorites or OTP.
+    let reset := cf == .only .sms || (st.filter == .alerts && cf != .any)
+    { st with channelFilter := cf, showBridgeSheet := false, rosterScrollPx := 0
+              filter := if reset then .all else st.filter }
 
   | .toggleBridgeSheet =>
     { st with showBridgeSheet := !st.showBridgeSheet }
@@ -443,22 +610,24 @@ def reduce (st : RelayState) (act : RelayAction) : RelayState :=
     { st with composerChannel := nextCh, manualChannel := true }
 
   | .setComposerText txt =>
-    { st with composer := { st.composer.pushUndoSnapshot with
-        text := txt, cursorOffset := txt.length, imePreeditOffset := txt.length, wheelTop := none } }
+    st.updateDraft { st.composer.pushUndoSnapshot with
+        text := txt, cursorOffset := txt.length, imePreeditOffset := txt.length, wheelTop := none }
 
   | .appendComposerText txt =>
-    { st with composer := (st.composer.setPreedit "").insertText txt }
+    st.updateDraft (st.replaceSelection txt)
 
   | .backspaceComposer =>
-    { st with composer := st.composer.deleteAroundCursor 1 0 }
+    let (a, b) := st.editorRange
+    st.updateDraft (if a == b then st.composer.deleteAroundCursor 1 0 else st.replaceSelection "")
 
   | .setPreedit pre =>
     { st with composer := st.composer.setPreedit pre }
 
   | .setComposer buf =>
-    { st with composer := buf }
+    st.updateDraft buf
 
   | .startReply mid sender snippet =>
+    let st := st.endEdit
     let channel := (st.messages.find? (·.id == mid)).map (·.channel) |>.getD st.composerChannel
     { st with
       replyDraft := some { messageId := mid, sender, snippet }
@@ -505,7 +674,7 @@ def reduce (st : RelayState) (act : RelayAction) : RelayState :=
         messages := st.messages ++ [newMsg]
         contacts := contacts'
         pendingSmsCount := if isQueuedSms then st.pendingSmsCount + 1 else st.pendingSmsCount
-        composer := clearedComposer st.composer
+        selectionAnchor := none, composer := clearedComposer st.composer
         replyDraft := none
         nextLocalMsgId := st.nextLocalMsgId + 1 }
 
@@ -550,6 +719,7 @@ def reduce (st : RelayState) (act : RelayAction) : RelayState :=
       { st with kitContextMenu := none }
     else if st.kitPalette.isOpen then
       { st with kitPalette := { st.kitPalette with isOpen := false } }
+    else if st.editing.isSome then st.endEdit
     else if st.replyDraft.isSome then
       { st with replyDraft := none }
     else
