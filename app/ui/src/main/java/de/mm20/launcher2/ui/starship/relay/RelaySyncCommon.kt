@@ -17,6 +17,12 @@ internal const val RELAY_SYNC_LIST_LIMIT = 200
 internal const val RELAY_MS_THRESHOLD = 100_000_000_000L
 internal const val RELAY_MIN_MATCH_DIGITS = 8
 
+// WhatsApp uses one shared address for every author's Status updates.
+internal const val WA_STATUS_JID = "status@broadcast"
+
+internal fun isWhatsAppStatus(channel: RelayChannel, key: String): Boolean =
+    channel == RelayChannel.WHATSAPP && key.trim().equals(WA_STATUS_JID, ignoreCase = true)
+
 internal data class RelayGatewayConfig(
     val baseUrl: String,
     val token: String,
@@ -177,4 +183,75 @@ internal fun isTransactionalSmsSender(
         }
     }
     return false
+}
+
+internal fun RelayContact.matchesContactQuery(query: String): Boolean {
+    val term = query.trim()
+    val digits = if (term.none(Char::isLetter)) normalizePhoneDigits(term) else ""
+    return term.isEmpty() || displayName.contains(term, ignoreCase = true) || identities.any {
+        it.rawTitle.contains(term, ignoreCase = true) ||
+            it.phoneOrHandle.contains(term, ignoreCase = true) ||
+            (digits.isNotEmpty() && normalizePhoneDigits(it.phoneOrHandle).contains(digits))
+    }
+}
+
+private val smsNumberPattern = Regex("""\+?[0-9][0-9 ().-]*""")
+
+/** Only parse phone fields and known phone address formats. Account IDs also contain digits. */
+internal fun directSmsNumber(identity: RelayIdentity): String? {
+    val keys = listOf(identity.externalKey, identity.conversationKey).map { it.trim().lowercase() }
+    if (keys.any { it.endsWith("@g.us") || it.endsWith("@broadcast") || it.endsWith("@newsletter") ||
+            it.startsWith("group:") || it.startsWith("tg:-") || it.startsWith("ndid_-") ||
+            it.startsWith("did_-") || (identity.channel == RelayChannel.TELEGRAM && it.startsWith("-"))
+        }) return null
+
+    fun number(value: String, international: Boolean): String? {
+        val raw = value.trim()
+        if (!smsNumberPattern.matches(raw)) return null
+        val digits = raw.filter(Char::isDigit)
+        if (digits.length !in RELAY_MIN_MATCH_DIGITS..15) return null
+        return if ((international || raw.startsWith('+')) && !digits.startsWith('0')) "+$digits" else digits
+    }
+
+    if (identity.channel == RelayChannel.WHATSAPP) {
+        keys.firstOrNull { it.endsWith("@s.whatsapp.net") }?.let {
+            return number(it.substringBefore('@').substringBefore(':'), true)
+        }
+    }
+    if (identity.channel == RelayChannel.SIGNAL) {
+        keys.firstOrNull { it.startsWith('+') }?.let { return number(it, true) }
+    }
+    val raw = identity.phoneOrHandle.trim()
+    val candidate = number(raw, identity.channel != RelayChannel.SMS)
+        ?: identity.rawTitle.takeIf { it.trim().startsWith('+') }?.let { number(it, true) }
+        ?: return null
+    // Older builds sometimes stored the digits stripped from a UUID, Telegram ID or WA LID.
+    if (identity.channel != RelayChannel.SMS && keys.any { key ->
+            val opaque = key.endsWith("@lid") || identity.channel == RelayChannel.TELEGRAM ||
+                (identity.channel == RelayChannel.SIGNAL && !key.startsWith('+'))
+            opaque && key.filter(Char::isDigit) == candidate.removePrefix("+")
+        }) return null
+    return candidate
+}
+
+/** Composer-only routes. Opening a chat must not create an empty SMS thread. */
+internal fun RelayContact.replyIdentities(): List<RelayIdentity> {
+    val canonical = RelayStore.canonicalIdentitiesByChannel(identities, lastMessage)
+    val routes = canonical.toMutableList()
+    val seen = mutableSetOf<String>()
+    for (id in canonical + identities) {
+        if (id.channel != RelayChannel.SMS) continue
+        val phone = directSmsNumber(id) ?: continue
+        if (seen.add(phone.removePrefix("+")) && id !in canonical) routes.add(id)
+    }
+    for (id in identities) {
+        if (id.channel == RelayChannel.SMS) continue
+        val phone = directSmsNumber(id) ?: continue
+        val key = phone.removePrefix("+")
+        if (seen.add(key)) routes.add(RelayIdentity(
+            id = -id.id, contactId = this.id, channel = RelayChannel.SMS,
+            conversationKey = key, rawTitle = displayName, phoneOrHandle = phone, externalKey = key,
+        ))
+    }
+    return routes
 }

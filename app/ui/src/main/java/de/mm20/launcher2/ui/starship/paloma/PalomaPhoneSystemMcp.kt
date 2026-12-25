@@ -1,5 +1,6 @@
 package de.mm20.launcher2.ui.starship.paloma
 
+import de.mm20.launcher2.ui.starship.MonolithDesign
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentUris
@@ -38,8 +39,8 @@ object PalomaPhoneSystemMcp {
         "chrome" to "com.android.chrome",
         "music" to "com.spotify.music",
         "spotify" to "com.spotify.music",
-        "notes" to "md.th0rgal.orbvoice",
-        "scribe" to "md.th0rgal.orbvoice",
+        "notes" to MonolithDesign.SCRIBE_PACKAGE,
+        "scribe" to MonolithDesign.SCRIBE_PACKAGE,
         "orb" to "md.thomas.orb.preview",
         "sidesystem" to "md.thomas.sidesystem",
         "camera" to "com.motorola.camera5",
@@ -58,7 +59,7 @@ object PalomaPhoneSystemMcp {
         val pm = context.packageManager
 
         // 1. Direct package name or semantic shortcut
-        val directPkg = SEMANTIC_SHORTCUTS[key] ?: query
+        val directPkg = SEMANTIC_SHORTCUTS[key]?.let { MonolithDesign.resolvePackage(context, it) } ?: query
         pm.getLaunchIntentForPackage(directPkg)?.let { intent ->
             return launchIntentOnDisplay(context, intent, displayId, directPkg)
         }

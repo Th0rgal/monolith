@@ -39,9 +39,20 @@ object MonolithDesign {
     const val CURATED_PREFS_NAME = "monolith_curated_apps"
     const val CURATED_KEY_PACKAGES = "pinned_packages"
 
+    const val SCRIBE_PACKAGE = "md.th0rgal.scribe"
+    private const val LEGACY_SCRIBE = "md.th0rgal.orbvoice"
+
+    // Older Scribe builds still ship under the Orb Voice application ID.
+    fun resolvePackage(context: Context, pkg: String): String {
+        if (pkg != SCRIBE_PACKAGE && pkg != LEGACY_SCRIBE && pkg != "com.th0rgal.orbvoice") return pkg
+        val pm = context.packageManager
+        return listOf(SCRIBE_PACKAGE, LEGACY_SCRIBE, "com.th0rgal.orbvoice")
+            .firstOrNull { pm.getLaunchIntentForPackage(it) != null } ?: pkg
+    }
+
     val DEFAULT_CURATED_PACKAGES = listOf(
         "md.thomas.orb.preview",
-        "md.th0rgal.orbvoice",
+        SCRIBE_PACKAGE,
         "md.th0rgal.foliophotos",
         "md.thomas.fujibridge",
         "md.thomas.sidesystem",
@@ -122,11 +133,12 @@ object MonolithDesign {
     fun readCuratedPackages(context: Context): List<String> {
         val prefs = context.getSharedPreferences(CURATED_PREFS_NAME, Context.MODE_PRIVATE)
         val saved = prefs.getString(CURATED_KEY_PACKAGES, null)
-        return if (saved != null) {
+        val packages = if (saved != null) {
             saved.split(",").filter { it.isNotBlank() }
         } else {
             DEFAULT_CURATED_PACKAGES
         }
+        return packages.map { resolvePackage(context, it) }.distinct()
     }
 
     /**

@@ -40,7 +40,7 @@ def check_startup(binary):
                 with daemon.accept()[0] as inbox:
                     req = request(inbox)
                     assert req["op"] == "snapshot", req["op"]
-                    assert req["active_contact_id"] == 0 and not req.get("visible_ids")
+                    assert req["consume_notification"] and not req.get("visible_ids")
                     # Waiting for the RPC to time out before opening Wayland also fails.
                     ready, _, _ = select.select([compositor, inbox], [], [], 5)
                     assert compositor in ready and inbox not in ready, "blocked on inbox"

@@ -14,7 +14,13 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import kotlin.math.abs
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,7 +60,7 @@ import de.mm20.launcher2.ui.theme.typography.fontfamily.OrbMonoFontFamily
 import java.io.File
 
 /**
- * Full-screen FLAG_SECURE viewer for locally stored Relay image attachments,
+ * Full-screen FLAG_SECURE viewer for locally stored Relay photo and video attachments,
  * with an option to remove the local copy.
  */
 class SecureImageActivity : ComponentActivity() {
@@ -99,6 +105,11 @@ class SecureImageActivity : ComponentActivity() {
         val isViewOnce = message.ephemeral == RelayAttachments.Ephemeral.VIEW_ONCE
         val archiveMsgId = message.mediaMsgId
         setContent {
+            if (message.kind == RelayAttachments.Kind.VIDEO) {
+                SecureVideoViewer(mediaFile, isViewOnce, onDismiss = { finish() },
+                    onPurge = { purgeAndFinish(rowId, mediaFile, archiveMsgId) })
+                return@setContent
+            }
             SecureImageViewer(
                 mediaFile = mediaFile,
                 isViewOnce = isViewOnce,
@@ -151,6 +162,7 @@ private fun SecureImageViewer(
             .background(Color.Black),
     ) {
         var scale by remember(mediaFile) { mutableFloatStateOf(1f) }
+        var dragY by remember(mediaFile) { mutableFloatStateOf(0f) }
         var offset by remember(mediaFile) { mutableStateOf(Offset.Zero) }
         var aspect by remember(mediaFile) { mutableFloatStateOf(1f) }
         var animation by remember { mutableStateOf<Job?>(null) }
@@ -183,10 +195,53 @@ private fun SecureImageViewer(
                     )
                 }
                 .pointerInput(mediaFile) {
-                    detectTransformGestures { center, pan, zoom, _ ->
-                        animation?.cancel()
-                        transform(center, pan, (scale * zoom).coerceIn(1f, 5f),
-                            size.width.toFloat(), size.height.toFloat())
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val velocity = VelocityTracker()
+                        velocity.addPosition(down.uptimeMillis, down.position)
+                        var transforming = scale > 1f
+                        var dragging = false
+                        var moved = Offset.Zero
+                        val height = size.height.toFloat()
+                        val width = size.width.toFloat()
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.count { it.pressed }
+                            if (pressed == 0) break
+                            val pan = event.calculatePan()
+                            moved += pan
+                            // Once a pinch starts, lifting one finger must never dismiss the photo.
+                            if (pressed > 1) {
+                                transforming = true
+                                dragging = false
+                                dragY = 0f
+                            }
+                            if (pressed == 1 && moved.getDistance() < viewConfiguration.touchSlop && !dragging) continue
+                            if (transforming) {
+                                animation?.cancel()
+                                transform(event.calculateCentroid(useCurrent = false), pan,
+                                    (scale * event.calculateZoom()).coerceIn(1f, 5f), width, height)
+                            } else {
+                                if (!dragging && moved.y <= abs(moved.x) * 1.25f) continue
+                                animation?.cancel()
+                                dragging = true
+                                dragY = (dragY + pan.y).coerceAtLeast(0f)
+                                val change = event.changes.first { it.pressed }
+                                velocity.addPosition(change.uptimeMillis, change.position)
+                            }
+                            event.changes.forEach { it.consume() }
+                        } while (true)
+                        if (dragging) {
+                            val dismiss = dragY > height * 0.16f ||
+                                (dragY > 32.dp.toPx() && velocity.calculateVelocity().y > 900.dp.toPx())
+                            animation = scope.launch {
+                                animate(dragY, if (dismiss) height else 0f,
+                                    animationSpec = if (dismiss) androidx.compose.animation.core.tween(150)
+                                        else spring(dampingRatio = Spring.DampingRatioNoBouncy),
+                                ) { value, _ -> dragY = value }
+                                if (dismiss) onDismiss()
+                            }
+                        }
                     }
                 },
         ) {
@@ -204,7 +259,8 @@ private fun SecureImageViewer(
                     scaleX = scale
                     scaleY = scale
                     translationX = offset.x
-                    translationY = offset.y
+                    translationY = offset.y + dragY
+                    alpha = (1f - dragY / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
                 },
             )
         }

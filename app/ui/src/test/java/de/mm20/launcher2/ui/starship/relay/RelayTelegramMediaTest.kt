@@ -11,6 +11,18 @@ class RelayTelegramMediaTest {
         mediaSha256 = "preview", mediaPath = "file", mediaMsgId = "tg_123_456",
     )
 
+    @Test fun delayedPushAndGatewayText() {
+        val remote = RelayMessage(1, 7, RelayChannel.TELEGRAM, "group", "sender", "dsl", ts,
+            false, false, false, gatewayId = "tg:123:1")
+        val push = remote.copy(id = 2, timestamp = ts + 8000, gatewayId = null)
+        fun shown(vararg rows: RelayMessage) = telegramThread(rows.toList()) { it.gatewayId }.map { it.id }
+        assertEquals(listOf(1L), shown(push, remote))
+        assertEquals(listOf(1L, 2L), shown(remote, push.copy(sender = "other")))
+        assertEquals(listOf(1L, 2L), shown(remote, push.copy(timestamp = ts + 16000)))
+        assertEquals(listOf(1L, 2L), shown(remote, push.copy(gatewayId = "tg:123:2")))
+        assertEquals(listOf(1L, 2L), shown(remote, push.copy(notificationTimestamp = ts + 8000)))
+    }
+
     @Test fun onePreviewAndAnIndependentFollowUp() {
         val notification = post.copy(id = 2, body = "https://example.org")
         val followUp = post.copy(id = 3, body = "Separate text", timestamp = ts + 6000)

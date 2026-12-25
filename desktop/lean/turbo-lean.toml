@@ -14,6 +14,11 @@ reject_size_only_parsers = true
 
 [ffi]
 allow = [
+  "RelayDesktop.Main=RelayDesktop.playerStep=relay_player",
+  "RelayDesktop.Main=RelayDesktop.playerProperty=relay_player_property",
+  "RelayDesktop.Main=RelayDesktop.themeOpen=relay_theme_open",
+  "RelayDesktop.Main=RelayDesktop.themePoll=relay_theme_poll",
+  "RelayDesktop.Main=RelayDesktop.themeClose=relay_theme_close",
   "RelayDesktop.Main=RelayDesktop.localdRequestRaw=relay_locald_request",
   "LeanUI.FFI=LeanUI.FFI.iconMask=lean_ui_icon_mask",
   "LeanUI.FFI=LeanUI.FFI.boxAxis=lean_ui_box_axis",

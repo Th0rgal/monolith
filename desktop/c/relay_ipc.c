@@ -1,4 +1,4 @@
-/* relay_ipc.c — C11 POSIX AF_UNIX client for relay-locald JSON-line RPC (<= 115 LOC). */
+/* Local daemon RPC and session bus appearance notifications. */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <lean/lean.h>
@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/epoll.h>
+#include <systemd/sd-bus.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -99,4 +101,61 @@ LEAN_EXPORT lean_obj_res relay_locald_request(b_lean_obj_arg sock_path_obj,
     free(buf);
     close(fd);
     return lean_io_result_mk_ok(res);
+}
+
+// The single Wayland window owns this connection and drains it on its UI thread.
+static sd_bus *appearance_bus;
+static int appearance_fd = -1;
+static uint32_t pending_scheme;
+
+static int appearance_changed(sd_bus_message *msg, void *data, sd_bus_error *error) {
+    (void)data;
+    (void)error;
+    const char *group, *key;
+    uint32_t value;
+    if (sd_bus_message_read(msg, "ss", &group, &key) > 0 &&
+        !strcmp(group, "org.freedesktop.appearance") && !strcmp(key, "color-scheme") &&
+        sd_bus_message_read(msg, "v", "u", &value) > 0 && value <= 2)
+        pending_scheme = value == 2 ? 2 : 1; // No preference follows Relay's dark default.
+    return 0;
+}
+
+LEAN_EXPORT lean_obj_res relay_theme_open(lean_obj_arg world) {
+    (void)world;
+    int fd = -1;
+    if (sd_bus_open_user(&appearance_bus) >= 0 &&
+        sd_bus_match_signal(appearance_bus, NULL, "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings",
+            "SettingChanged", appearance_changed, NULL) >= 0)
+        fd = sd_bus_get_fd(appearance_bus);
+    // Keep the runtime's poll descriptor valid even if the session bus goes away.
+    struct epoll_event event = { .events = EPOLLIN };
+    if (fd >= 0) appearance_fd = epoll_create1(EPOLL_CLOEXEC);
+    if (appearance_fd < 0 || epoll_ctl(appearance_fd, EPOLL_CTL_ADD, fd, &event) < 0) {
+        if (appearance_fd >= 0) close(appearance_fd);
+        appearance_fd = -1;
+        appearance_bus = sd_bus_close_unref(appearance_bus);
+    }
+    return lean_io_result_mk_ok(lean_box_uint32((uint32_t)(appearance_fd + 1)));
+}
+
+LEAN_EXPORT lean_obj_res relay_theme_poll(lean_obj_arg world) {
+    (void)world;
+    if (appearance_bus) {
+        int result;
+        do result = sd_bus_process(appearance_bus, NULL); while (result > 0);
+        if (result < 0) appearance_bus = sd_bus_close_unref(appearance_bus);
+    }
+    uint32_t scheme = pending_scheme;
+    pending_scheme = 0;
+    return lean_io_result_mk_ok(lean_box_uint32(scheme));
+}
+
+LEAN_EXPORT lean_obj_res relay_theme_close(lean_obj_arg world) {
+    (void)world;
+    appearance_bus = sd_bus_close_unref(appearance_bus);
+    if (appearance_fd >= 0) close(appearance_fd);
+    appearance_fd = -1;
+    pending_scheme = 0;
+    return lean_io_result_mk_ok(lean_box(0));
 }

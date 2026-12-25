@@ -18,14 +18,31 @@
                                                   └───────────────────────────┘
 ```
 
-## Pasting into Relay Desktop
+## Conversation controls
 
-Press **Cmd+V** or **Ctrl+V** in the composer to paste text, images or copied local files. When a browser offers both an image and a URL, Relay attaches the image. Inline image data in HTML is supported. Review or remove previews before sending. Each draft can hold three files of up to 15 MB each.
+- In a WhatsApp, Signal or Telegram group, type **@** in a new text message, then filter by name or handle. Tap or click a member, or use **↑ / ↓** and **Enter** on desktop. **Esc** dismisses suggestions. A selection carries the member ID through normal text edits. Editing the handle removes the tag. Lookup sends no read receipt.
+- Relay uses the group's current membership when sending. Telegram can return up to 500 visible participants, including people without usernames. Hidden member lists, broadcasts and unavailable bridges can leave the picker empty. Send tagged text separately from attachments.
+
+- Relay Desktop shows **Typing…** with the channel in the conversation list and thread header when Telegram or Signal reports incoming typing. Group activity continues while any other participant is typing. Activity expires after six seconds without a refresh and never enters history or changes unread counts. Relay does not announce you as online to obtain WhatsApp typing updates.
+- Right-click your sent text on desktop or long-press it on Android and choose **Edit message**. Choose **Save** (Enter on desktop) or **Cancel** (Escape on desktop). Your unsent draft stays separate. Telegram, Signal and WhatsApp enforce their own editing limits. SMS and attachments are excluded. This needs the updated Spark gateway and provider bridges.
+- The desktop reaction picker sends Telegram reactions in the background. Selecting your current reaction again removes it. If delivery fails, check the warning by the composer before retrying.
+
+- Right-click a pinned conversation on desktop or long-press it on Android and choose **Change Favorite Icon**. Pick a heart or symbol, or use **More emoji…** to search on desktop or enter an emoji on Android. Choose ❤️ to reset. Each device remembers its own icons across restarts and re-pinning. Changing an icon never sends a reaction or changes the Favorites filter.
+- Right-click a conversation on desktop or long-press it on Android and choose **Hide**. Hidden rows stay visible at reduced opacity below other conversations, including favorites. **Unhide** restores normal ordering. Neither action changes notifications, favorites, or read receipts. Both clients keep edits locally and exchange them over the authenticated phone peer connection when reachable. The latest edit time wins.
+- In Relay Desktop, drag across text within a message or the composer. Double-click selects a word and triple-click selects a logical line. Use **Ctrl+C** or **Cmd+C** to copy. Right-click a message selection for **Copy selection**. Dragging over a link selects its text, while a click opens it.
+- On desktop, flick the conversation list or thread to coast. The list scrollbar appears on hover or while scrolling.
+- **All** includes service messages. Fresh unread SMS appear above favorites for up to 15 minutes. Select **SMS** to see all unarchived SMS conversations or **OTP** to find codes and service alerts. The OTP count shows unread alert messages.
+- Desktop text and attachments appear immediately with **Sending…**. If delivery fails, **Restore draft** brings the text or attachment back to an empty composer. Check the conversation before retrying an unconfirmed send.
+- Click a photo or video to view it inside Relay Desktop. Move the pointer to show the video controls. Hover over the timeline to preview a timestamp, then click or drag and release to seek. **Space** pauses or resumes video, **← / →** seek five seconds, and **Esc** returns to the conversation. Older photos may have only a thumbnail cached. Telegram videos up to 64 MiB can play when the original is available. Preview-only attachments open as still images.
+- On Android, open a video and tap to show or hide controls. Drag the timeline to seek, double-tap the left or right side to jump ten seconds, or tap the center playback button. Older archive entries may contain only a still preview.
+- With the desktop composer focused, use **Cmd+V** or **Ctrl+V** to paste text, a clipboard image, or local files copied in a file manager. Copied browser images take priority over their links. Inline images in copied HTML can also be attached. Review attachments before sending. A draft can contain up to three files of up to 15 MB each.
+- To send a voice note on desktop, select Telegram, WhatsApp or Signal and click the microphone beside the send arrow. While recording, the input shows a live waveform and timer. Click the square to stop and review, or use × or Escape to discard. Your typed caption returns when recording ends. The waveform stays local. Recording stops at ten minutes or when you switch conversations. **Include transcript** sends the recording to Orb for transcription and appends editable text to the composer. Only **Send** delivers it to the conversation. Telegram includes the text as a caption when it fits. Signal includes it with the audio attachment. WhatsApp and longer Telegram captions send the audio first, then the text. If the second send fails, check delivery before resending the remaining text.
+- Once a voice note downloads, use **Play** or **Pause** to listen and resume. Click or drag across the waveform to choose a time. Seeking before playback leaves the note paused. Relay computes the waveform locally. **Transcribe** sends the selected audio to the saved Orb connection using its automatic provider selection, which prefers ElevenLabs. Relay requests no training archive and keeps transcripts in daemon memory. Use **Hide text** and **Show text** to collapse and reopen them. The default language is French. Set `RELAY_VOICE_LANGUAGE` in the daemon environment to another Orb language code such as `en` or `pt`. Notes over ten minutes can play but cannot be transcribed.
 
 ## Key Capabilities Across Mobile & Desktop
 
 1. **4 Unified Channels (`WA`, `SG`, `TG`, `SMS`)**:
-   - **WhatsApp (`WA`)**, **Signal (`SG`)**, and **Telegram (`TG`)** sync bidirectionally in real time via Spark Gateway (`/api/relay/messages`, `/api/relay/send`, `/api/relay/react`, `/api/relay/media`).
+   - **WhatsApp (`WA`)**, **Signal (`SG`)**, and **Telegram (`TG`)** sync bidirectionally in real time via Spark Gateway (`/api/relay/messages`, `/api/relay/send`, `/api/relay/edit`, `/api/relay/react`, `/api/relay/media`).
    - **Mobile SMS (`SMS`)** syncs **both incoming (`MESSAGE_TYPE_INBOX`) and mobile-sent (`MESSAGE_TYPE_SENT`, badged `Sent on Razr`)** cellular SMS from the Razr 60 Ultra to Desktop whenever connected, and supports sending SMS from Desktop via a 3-tier transport hierarchy:
      1. **Direct Peer (`RelayMobilePeerServer` on `127.0.0.1:8766` / `razr.mesh:8766`)**: constant-time `Bearer` auth, triggers immediate `Telephony.Sms` sync, and dispatches multipart SMS via Android `SmsManager` with a 256-entry `client_msg_id` deduplication ring.
      2. **KDE Connect (`kdeconnect-cli --send-sms`)**: LAN fallback when paired on local Wi-Fi.
@@ -34,6 +51,8 @@ Press **Cmd+V** or **Ctrl+V** in the composer to paste text, images or copied lo
 2. **Stealth Reading (Ghost Mode — Zero Unsolicited Read Receipts)**:
    - Local SQLite separates `is_read_locally` from `is_read_receipt_sent` (`has_unacked_remote`).
    - Opening or reading a conversation on Desktop or Mobile clears the local unread count while strictly preserving remote unacknowledged state (formally proved in [`Spec.lean`](desktop/lean/RelayDesktop/Spec.lean): `stealthRead_clears_local_unread_only` & `stealthRead_never_sends_remote_receipt`).
+   - Desktop and Android exchange read message IDs through the authenticated Spark endpoint `POST /api/relay/reads`. Offline reads retry on reconnect. Both clients need the same gateway message ID. Historical defaults do not clear unread badges on another device.
+   - Telegram inbox updates and WhatsApp linked-device reads also clear Relay badges. Relay only observes these updates. The app does not open the native chat or send a receipt when syncing.
    - Remote acknowledgement only happens when explicitly clicking **`VU ✓`** (`Cmd+U`) or sending a reply.
 
 3. **Multi-Identity Contact Merging (`LIER`) & Multi-Selection**:

@@ -75,10 +75,46 @@ object RelayNotificationIngestor {
 
     private fun cacheKey(channel: RelayChannel, conversationKey: String) = "${channel.code}:$conversationKey"
 
+    private fun isCall(n: Notification) =
+        n.category == Notification.CATEGORY_CALL || n.category == Notification.CATEGORY_MISSED_CALL
+
+    @Suppress("DEPRECATION")
+    private fun recordCall(context: Context, sbn: StatusBarNotification, channel: RelayChannel) {
+        if (channel == RelayChannel.SMS) return
+        val n = sbn.notification
+        val extras = n.extras ?: return
+        val person = extras.getParcelable<android.app.Person>(Notification.EXTRA_CALL_PERSON)
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim()
+        val titleIsStatus = RelayCalls.label(title, false, false, false) != null &&
+            Regex("(?i)call|appel|chamada").containsMatchIn(title)
+        val caller = sanitizeDisplayName(person?.name?.toString() ?: if (titleIsStatus) text else title)
+        if (caller.isBlank() || caller.lowercase() in SYSTEM_NOISE_TITLES) return
+        val label = RelayCalls.label(
+            if (titleIsStatus) title else text,
+            n.category == Notification.CATEGORY_MISSED_CALL,
+            extras.getInt(Notification.EXTRA_CALL_TYPE) == Notification.CallStyle.CALL_TYPE_INCOMING,
+            extras.getBoolean(Notification.EXTRA_CALL_IS_VIDEO),
+        ) ?: return
+        val shortcut = n.shortcutId.orEmpty()
+        val external = resolveExternalKey(channel, shortcut)
+        val phone = person?.uri?.let { RelayAvatars.resolvePhoneFromPersonUri(context, it) }
+            .orEmpty().ifBlank { resolvePhoneOrHandle(context, channel, shortcut, caller, null) }
+        RelayStore.recordCall(context, channel, caller, phone, external, label,
+            n.`when`.takeIf { it in 1..sbn.postTime } ?: sbn.postTime)
+    }
+
     fun onNotificationPosted(context: Context, sbn: StatusBarNotification) {
         val channel = RelayChannel.fromPackage(sbn.packageName) ?: return
         val notif = sbn.notification ?: return
         if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        if (isCall(notif)) {
+            ioScope.launch {
+                runCatching { recordCall(context.applicationContext, sbn, channel) }
+                    .onFailure { Log.w(TAG, "Failed to record call: ${it.javaClass.simpleName}") }
+            }
+            return
+        }
         if ((notif.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
 
         val extras = notif.extras ?: return
@@ -102,7 +138,9 @@ object RelayNotificationIngestor {
         val conversationKey = sbn.tag?.takeIf { it.isNotBlank() } ?: rawTitle
         val shortcutId = notif.shortcutId?.trim().orEmpty()
         val externalKey = resolveExternalKey(channel, shortcutId)
-        val phoneOrHandle = resolvePhoneOrHandle(context, channel, shortcutId, rawTitle, messagingStyle)
+        if (isWhatsAppStatus(channel, conversationKey) || isWhatsAppStatus(channel, externalKey)) return
+        val phoneOrHandle = if (messagingStyle?.isGroupConversation == true || shortcutId.endsWith("@g.us")) ""
+            else resolvePhoneOrHandle(context, channel, shortcutId, rawTitle, messagingStyle)
 
         // Cache Reply and Mark-as-Read actions
         var replyAct: Notification.Action? = null
@@ -264,7 +302,7 @@ object RelayNotificationIngestor {
         }
 
         if (resolvedContactId > 0L && latestBody.isNotBlank()) {
-            RelayNotificationPoster.notifyIncomingMessage(
+            val posted = RelayNotificationPoster.notifyIncomingMessage(
                 context = context,
                 contactId = resolvedContactId,
                 channel = channel,
@@ -278,7 +316,7 @@ object RelayNotificationIngestor {
                 notifBmpForPoster.recycle()
             }
             // Only hide the source copy when Relay actually posts its own notification.
-            if (RelayNotificationPoster.isEnabled(context) &&
+            if (posted &&
                 RelayNotificationPoster.isSuppressSourceEnabled(context)
             ) {
                 runCatching {
@@ -305,6 +343,7 @@ object RelayNotificationIngestor {
         val notif = sbn.notification ?: return
         if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
+        if (isCall(notif)) return
         val extras = notif.extras
         val rawTitleUnstripped = extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
             ?: extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
@@ -313,6 +352,7 @@ object RelayNotificationIngestor {
         val conversationKey = sbn.tag?.takeIf { it.isNotBlank() } ?: rawTitle
         val shortcutId = notif.shortcutId?.trim().orEmpty()
         val externalKey = resolveExternalKey(channel, shortcutId)
+        if (isWhatsAppStatus(channel, conversationKey) || isWhatsAppStatus(channel, externalKey)) return
 
         if (conversationKey.isNotBlank()) {
             actionCache.remove(cacheKey(channel, conversationKey))
@@ -328,7 +368,8 @@ object RelayNotificationIngestor {
             conversationKey = conversationKey,
             externalKey = externalKey,
             rawTitle = rawTitle,
-            upToTimestampMs = System.currentTimeMillis(),
+            // A delayed removal must not clear messages from a newer notification.
+            upToTimestampMs = sbn.postTime,
         )
     }
 
@@ -409,7 +450,7 @@ object RelayNotificationIngestor {
             if (channel == RelayChannel.WHATSAPP && shortcutId.endsWith("@s.whatsapp.net", ignoreCase = true)) {
                 val d = normalizePhoneDigits(shortcutId)
                 if (d.length >= RELAY_MIN_MATCH_DIGITS) return d
-            } else if (channel == RelayChannel.SMS || channel == RelayChannel.SIGNAL) {
+            } else if (channel == RelayChannel.SMS || (channel == RelayChannel.SIGNAL && shortcutId.startsWith("+"))) {
                 val d = normalizePhoneDigits(shortcutId)
                 if (d.length >= RELAY_MIN_MATCH_DIGITS) return d
             }
@@ -454,12 +495,7 @@ object RelayNotificationIngestor {
         return ok
     }
 
-    /**
-     * Sends a message directly without launching external messaging apps:
-     * 1. Cached notification `RemoteInput` (instant, zero network overhead)
-     * 2. Native `SmsManager` for SMS
-     * 3. Live DGX Spark bridge (`POST /api/relay/send`) for Telegram, WhatsApp, and Signal
-     */
+    /** Prefer a receipt from the gateway or Android. Keep inline replies for notification-only chats. */
     fun sendReplyBlocking(
         context: Context,
         contactId: Long,
@@ -467,28 +503,39 @@ object RelayNotificationIngestor {
         text: String,
         replyToSender: String = "",
         replyToText: String = "",
+        pendingId: Long? = null,
+        startedAt: Long = System.currentTimeMillis(),
+        mentions: List<RelayTag> = emptyList(),
+        clientId: String = "",
     ): Pair<Boolean, String?> {
         val clean = text.trim()
         if (clean.isEmpty()) return false to "Empty message"
 
         // A local write failure after dispatch must never trigger a second send.
-        fun recordAccepted() {
+        fun recordAccepted(gatewayId: String = "") {
             try {
                 RelayStore.recordOutgoingMessage(
                     context = context,
                     contactId = contactId,
                     channel = identity.channel,
                     conversationKey = identity.conversationKey,
+                    gatewayId = gatewayId,
+                    pendingId = pendingId,
+                    now = startedAt,
+                    newSmsRoute = identity.takeIf { it.channel == RelayChannel.SMS && it.id < 0 },
                     body = clean,
                     replyToSender = replyToSender,
                     replyToText = replyToText,
                 )
             } catch (e: Exception) {
+                if (pendingId != null) throw e
                 Log.w(TAG, "Local send history update failed: ${e.javaClass.simpleName}")
             }
         }
 
-        val cached = actionCache[cacheKey(identity.channel, identity.conversationKey)]
+        val cached = if (mentions.isNotEmpty() || identity.channel == RelayChannel.SMS || identity.id < 0 ||
+            replyToText.isNotBlank() || (identity.externalKey.isNotBlank() && RelayGateway.loadConfig(context) != null)
+        ) null else actionCache[cacheKey(identity.channel, identity.conversationKey)]
         if (cached?.replyAction != null && cached.replyRemoteInput != null) {
             try {
                 val fillIn = Intent()
@@ -497,9 +544,14 @@ object RelayNotificationIngestor {
                 }
                 RemoteInput.addResultsToIntent(arrayOf(cached.replyRemoteInput), fillIn, bundle)
                 cached.replyAction.actionIntent.send(context, 0, fillIn)
+                // Android accepted the intent, but only a sync echo can confirm the send.
+                if (pendingId != null) {
+                    RelayStore.transitionSend(context, pendingId, RelayAttachments.State.UNCONFIRMED)
+                    return true to null
+                }
                 recordAccepted()
                 return true to null
-            } catch (t: Throwable) {
+            } catch (t: PendingIntent.CanceledException) {
                 Log.w(TAG, "RemoteInput reply failed, falling through to gateway: ${t.message}")
             }
         }
@@ -507,14 +559,18 @@ object RelayNotificationIngestor {
         if (identity.channel == RelayChannel.SMS) {
             return try {
                 val phone = identity.phoneOrHandle.ifBlank { identity.rawTitle }
-                @Suppress("DEPRECATION")
-                SmsManager.getDefault().sendTextMessage(phone, null, clean, null, null)
+                val failure = sendRelaySms(context.applicationContext, phone, clean)
+                if (failure != null) return false to failure
                 recordAccepted()
                 runCatching { RelaySmsSync.syncAsync(context) }
                 true to null
             } catch (t: Throwable) {
                 Log.w(TAG, "SMS send failed: ${t.message}")
-                false to (t.message ?: "SMS send failed")
+                false to when (t) {
+                    is SecurityException -> "SMS permission missing. Allow Relay to send SMS."
+                    is IllegalArgumentException -> "Invalid SMS number or text."
+                    else -> "SMS unconfirmed. Check Messages before retrying."
+                }
             }
         }
 
@@ -526,11 +582,13 @@ object RelayNotificationIngestor {
             phoneOrHandle = identity.phoneOrHandle,
             rawTitle = identity.rawTitle,
             text = clean,
+            mentions = mentions,
+            clientId = clientId,
             replyToSender = replyToSender,
             replyToText = replyToText,
         )
         return if (res.ok) {
-            recordAccepted()
+            recordAccepted(res.msgId.takeIf { it.isNotBlank() }?.let { "${identity.channel.code.lowercase()}:out:$it" }.orEmpty())
             true to null
         } else {
             val err = res.error.ifBlank { "Failed to send via ${identity.channel.label}" }

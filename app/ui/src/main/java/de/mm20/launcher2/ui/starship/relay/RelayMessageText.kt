@@ -21,7 +21,15 @@ internal fun messageLinks(text: String): Sequence<MessageLink> = URL_REGEX.findA
     MessageLink(match.range.first, match.range.first + label.length, url)
 }
 
+internal fun photoPreview(body: String): String {
+    val text = body.trimStart()
+    if (text.startsWith("①")) return cleanMediaCaption(text).ifBlank { "View-once media" }
+    if (!text.startsWith("🖼") && !text.startsWith("📷")) return body
+    return cleanMediaCaption(text).ifBlank { "Photo" }
+}
+
 internal fun cleanMediaCaption(raw: String): String {
+    if (raw.trim() == RelayAttachments.MISSED_VIEW_ONCE) return ""
     var trimmed = raw.trim().removePrefix("①").trimStart()
         .replaceFirst(mediaPrefix, "").trimStart()
     for (tag in listOf("[Image]", "[Photo]", "[Video]", "[Audio]", "[Voice]", "[Document]", "[Sticker]")) {

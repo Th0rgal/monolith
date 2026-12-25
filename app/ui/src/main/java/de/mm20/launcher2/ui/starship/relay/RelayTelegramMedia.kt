@@ -26,6 +26,8 @@ private fun RelayMessage.withoutArchive() = copy(
 
 private fun RelayMessage.caption() = cleanMediaCaption(body.trim().removePrefix("🫥").trimStart())
 
+internal const val TELEGRAM_PUSH_DELAY_MS = 15_000L
+
 // Repair the thread projection without deleting notification history or changing read receipts.
 internal fun telegramThread(
     rows: List<RelayMessage>,
@@ -36,6 +38,19 @@ internal fun telegramThread(
             it.ephemeral == RelayAttachments.Ephemeral.NONE
     }
     val hidden = mutableSetOf<Long>()
+    // Pre-v12 duplicates remain in storage. Hide only a unique push/gateway
+    // pair in the shared thread and notification view, preserving real repeats.
+    val legacy = incoming.filter {
+        it.notificationTimestamp == null && it.kind == RelayAttachments.Kind.TEXT &&
+            it.mediaPath.isNullOrBlank() && it.editedAt == null
+    }
+    for (push in legacy.filter { gatewayId(it).isNullOrBlank() }) {
+        fun matches(remote: RelayMessage, local: RelayMessage) =
+            remote.contactId == local.contactId && remote.sender == local.sender &&
+                remote.body == local.body && local.timestamp - remote.timestamp in 0L..TELEGRAM_PUSH_DELAY_MS
+        val remote = legacy.singleOrNull { !gatewayId(it).isNullOrBlank() && matches(it, push) } ?: continue
+        if (legacy.count { gatewayId(it).isNullOrBlank() && matches(remote, it) } == 1) hidden.add(push.id)
+    }
     val detached = mutableSetOf<Long>()
     val owners = mutableListOf<RelayMessage>()
     val replacements = mutableMapOf<Long, RelayMessage>()

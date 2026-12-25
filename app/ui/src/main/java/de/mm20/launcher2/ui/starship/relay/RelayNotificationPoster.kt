@@ -262,7 +262,7 @@ object RelayNotificationPoster {
         if (m.ephemeral == RelayAttachments.Ephemeral.VIEW_ONCE) {
             return "🔒 View-once photo"
         }
-        val raw = if (m.kind == RelayAttachments.Kind.IMAGE) cleanMediaCaption(m.body) else m.body.trim()
+        val raw = photoPreview(m.body).trim()
         val base = when {
             raw.isNotEmpty() && !raw.equals("null", ignoreCase = true) && !raw.equals("none", ignoreCase = true) -> raw
             m.kind == RelayAttachments.Kind.IMAGE -> "Photo"
@@ -271,7 +271,7 @@ object RelayNotificationPoster {
             m.kind == RelayAttachments.Kind.DOCUMENT -> "📄 Document"
             else -> "New message"
         }
-        val quote = m.replyToText?.replace('\n', ' ')?.trim().orEmpty()
+        val quote = m.replyToText?.let(::photoPreview)?.replace('\n', ' ')?.trim().orEmpty()
         if (quote.isEmpty()) return base
         val clipped = if (quote.length > 48) quote.take(47) + "…" else quote
         return SpannableStringBuilder().apply {
@@ -367,29 +367,30 @@ object RelayNotificationPoster {
         timestamp: Long,
         avatarBitmapOverride: Bitmap? = null,
         silentRefresh: Boolean = false,
-    ) {
+    ): Boolean {
         val appContext = context.applicationContext
-        if (contactId <= 0L) return
-        if (!isEnabled(appContext)) return
-        if (activeVisibleContactId == contactId) return
+        if (contactId <= 0L) return false
+        if (!isEnabled(appContext)) return false
+        if (activeVisibleContactId == contactId) return false
         val cleanBody = body.trim()
         if (cleanBody.isEmpty() || cleanBody.equals("null", ignoreCase = true) || cleanBody.equals("none", ignoreCase = true)) {
-            return
+            return false
         }
         // Debounce duplicate NotificationPosted bursts for the same timestamp (unless refreshing avatar silently)
         val prevTs = lastPostedTsByContact[contactId] ?: 0L
-        if (!silentRefresh && timestamp <= prevTs && timestamp > 0L) return
+        if (!silentRefresh && timestamp <= prevTs && timestamp > 0L) return false
         if (timestamp > prevTs) {
             lastPostedTsByContact[contactId] = timestamp
         }
 
         try {
             ensureChannel(appContext)
-            val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
+            val nm = appContext.getSystemService(NotificationManager::class.java) ?: return false
 
+            if (!nm.areNotificationsEnabled() || nm.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return false
             val allContacts = RelayStore.contacts.value
             val contact = allContacts.firstOrNull { it.id == contactId }
-            if (isFavoritesOnlyEnabled(appContext) && contact?.isPinned != true) return
+            if (channel != RelayChannel.SMS && isFavoritesOnlyEnabled(appContext) && contact?.isPinned != true) return false
             val displayName = contact?.displayName?.takeIf { it.isNotBlank() } ?: contactTitle.ifBlank { sender }
             val resolvedAvatar = decodeAvatarBitmap(appContext, contact, avatarBitmapOverride)
             val avatarBmp = resolvedAvatar
@@ -555,8 +556,10 @@ object RelayNotificationPoster {
                     }.onFailure { Log.d(TAG, "Avatar refresh failed", it) }
                 }
             }
+            return true
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to post Relay notification: ${t.message}")
+            return false
         }
     }
 }
@@ -600,7 +603,7 @@ class RelayNotificationActionReceiver : BroadcastReceiver() {
                     val identity = canonical.firstOrNull { it.channel.code.equals(channelCode, ignoreCase = true) }
                         ?: canonical.firstOrNull()
                         ?: return@launch
-                    RelayNotificationIngestor.sendReply(appContext, contactId, identity, replyText)
+                    RelayOutbox.enqueue(appContext, contactId, identity, replyText, "", "")
                 }
             }
         }

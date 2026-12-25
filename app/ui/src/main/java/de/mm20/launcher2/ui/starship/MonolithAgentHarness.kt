@@ -25,9 +25,9 @@ data class AgentResult(
 object MonolithAgentHarness {
 
     private val APP_ALIASES = mapOf(
-        "scribe" to "md.th0rgal.orbvoice",
-        "orb voice" to "md.th0rgal.orbvoice",
-        "voice" to "md.th0rgal.orbvoice",
+        "scribe" to MonolithDesign.SCRIBE_PACKAGE,
+        "orb voice" to MonolithDesign.SCRIBE_PACKAGE,
+        "voice" to MonolithDesign.SCRIBE_PACKAGE,
         "camera" to "com.motorola.camera5",
         "photo" to "com.motorola.camera5",
         "spotify" to "com.spotify.music",
@@ -213,7 +213,7 @@ object MonolithAgentHarness {
     }
 
     private fun launchPackage(context: Context, pkg: String): Boolean {
-        val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return false
+        val intent = context.packageManager.getLaunchIntentForPackage(MonolithDesign.resolvePackage(context, pkg)) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
         return true

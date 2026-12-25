@@ -89,7 +89,7 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
     private const val KEY_PACKAGES = "pinned_packages"
 
     private val DEFAULT_SEED_PACKAGES = listOf(
-        "com.th0rgal.orbvoice",
+        MonolithDesign.SCRIBE_PACKAGE,
         "sh.sandboxed.dashboard.preview",
         "md.thomas.sidesystem",
         "com.motorola.camera5",
@@ -116,11 +116,9 @@ internal object CuratedAppsComponent : ScaffoldComponent() {
 
         var pinnedPkgs by remember(allInstalled) {
             val saved = prefs.getString(KEY_PACKAGES, null)
-            val initial = if (saved != null) {
-                saved.split(",").filter { it.isNotBlank() && byKey.containsKey(it) }
-            } else {
-                DEFAULT_SEED_PACKAGES.filter { byKey.containsKey(it) }
-            }
+            val packages = saved?.split(",") ?: DEFAULT_SEED_PACKAGES
+            val initial = packages.map { MonolithDesign.resolvePackage(context, it) }
+                .filter { it in byKey }.distinct()
             mutableStateOf(initial)
         }
 

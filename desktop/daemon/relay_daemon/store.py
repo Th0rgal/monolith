@@ -12,6 +12,8 @@ Mirrors the exact domain semantics of Android's `RelayStore.kt`:
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
@@ -34,6 +36,14 @@ _SYSTEM_NOISE_TITLES = {
     "recent whatsapp messages",
     "whatsapp web",
 }
+
+# A numeric sender can be a regular phone. Require both a service keyword
+# and a short number before grouping its incoming SMS with authentication alerts.
+_AUTH_HINT = re.compile(
+    r"\b(?:otp|code|passcode|verification|verify|pin|2fa|c[oó]digo|verificaç[aã]o|authentification)\b",
+    re.IGNORECASE,
+)
+_AUTH_NUMBER = re.compile(r"\b(?:\d{4,8}|\d{3}[- ]\d{3})\b")
 
 _OTP_BODY_RE = re.compile(
     r"(?:\b(?:otp|code|verification|verify|passcode|pin|2fa|security code|"
@@ -86,6 +96,14 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_contact_ts ON messages(contact_id, timestamp_ms);
 CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages(timestamp_ms);
 
+-- Only transitions to read are published, never historical backfill defaults.
+CREATE TABLE IF NOT EXISTS relay_pending_reads (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
+);
+CREATE TRIGGER IF NOT EXISTS queue_relay_read AFTER UPDATE OF is_read_locally ON messages
+WHEN OLD.is_read_locally=0 AND NEW.is_read_locally=1 AND NEW.is_outgoing=0
+BEGIN INSERT OR IGNORE INTO relay_pending_reads VALUES(NEW.id); END;
+
 CREATE TABLE IF NOT EXISTS reactions (
   message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
   sender TEXT NOT NULL,
@@ -117,6 +135,16 @@ CREATE TABLE IF NOT EXISTS sync_meta (
 """
 
 
+def can_edit_message(row: sqlite3.Row | dict[str, Any]) -> bool:
+    if (not row["is_outgoing"] or row["delivery_status"] != "sent" or row["media_path"]
+            or not row["body"].strip() or row["body"].startswith(("🎤 ", "📷 ", "🎥 ", "📄 ", "[Image]", "[Video]"))):
+        return False
+    # Mobile peer exports can have synthetic hashes. They are not provider IDs.
+    pattern = {"TG": r"tg:(?:out|[0-9]+):[1-9][0-9]*", "SG": r"sg:.+:[0-9]{13}",
+               "WA": r"(?:wa:out:)?[A-Za-z0-9_-]+"}.get(row["channel"])
+    return bool(pattern and re.fullmatch(pattern, row["remote_msg_id"] or ""))
+
+
 def default_data_dir() -> Path:
     env_dir = os.environ.get("RELAY_DATA_DIR", "").strip()
     if env_dir:
@@ -142,7 +170,13 @@ def sanitize_display_name(raw: str) -> str:
         cleaned = cleaned[2:].strip()
     elif len(cleaned) > 1 and cleaned[0] == "~" and cleaned[1].isalpha():
         cleaned = cleaned[1:].strip()
-    return cleaned
+    return "" if cleaned.casefold() == "null" else cleaned
+
+
+def _is_uuid(key: str) -> bool:
+    return bool(re.fullmatch(
+        r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", key, re.I
+    ))
 
 
 def looks_like_opaque_hash(raw: str) -> bool:
@@ -239,6 +273,17 @@ def is_transactional_sms_sender(
     return False
 
 
+def video_preview_suffix(header: bytes) -> str:
+    """Older Telegram video archive entries contain only a still image."""
+    if header.startswith(b"\xff\xd8\xff"):
+        return ".preview.jpg"
+    if header.startswith(b"RIFF") and header[8:12] == b"WEBP":
+        return ".preview.webp"
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".preview.png"
+    return ""
+
+
 class RelayDesktopStore:
     """Thread-safe SQLite store for Relay Desktop."""
 
@@ -249,25 +294,94 @@ class RelayDesktopStore:
         with self._connect() as conn:
             conn.executescript(_SCHEMA_SQL)
             c_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(contacts)").fetchall()}
+            if "visibility_stamp" not in c_cols:
+                conn.execute("ALTER TABLE contacts ADD COLUMN visibility_stamp INTEGER NOT NULL DEFAULT 0")
             if "avatar_path" not in c_cols:
                 conn.execute("ALTER TABLE contacts ADD COLUMN avatar_path TEXT NOT NULL DEFAULT ''")
             m_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(messages)").fetchall()}
+            if "client_message_id" not in m_cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN client_message_id TEXT")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS message_client ON messages(client_message_id)")
+            conn.execute("""CREATE TABLE IF NOT EXISTS dispatch(
+                mid INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                payload TEXT NOT NULL, state TEXT NOT NULL, next_attempt INTEGER DEFAULT 0)""")
             if "media_path" not in m_cols:
                 conn.execute("ALTER TABLE messages ADD COLUMN media_path TEXT NOT NULL DEFAULT ''")
             if "media_w" not in m_cols:
                 conn.execute("ALTER TABLE messages ADD COLUMN media_w INTEGER NOT NULL DEFAULT 0")
             if "media_h" not in m_cols:
                 conn.execute("ALTER TABLE messages ADD COLUMN media_h INTEGER NOT NULL DEFAULT 0")
+            self.generation = time.time_ns()
+            self.global_revision = self.generation
+            self.thread_revisions = {}
+            self._repair_signal_names(conn)
+            self._repair_video_previews(conn)
             conn.commit()
 
-    def _connect(self) -> sqlite3.Connection:
+    @staticmethod
+    def _repair_video_previews(conn: sqlite3.Connection) -> None:
+        # Keep the original path valid for open viewers and for rollback.
+        media = default_data_dir() / "media"
+        for mid, name in conn.execute("SELECT id, media_path FROM messages WHERE media_path LIKE '%.mp4'"):
+            path = media / f"msg_{mid}.mp4"
+            if str(path) != name or path.is_symlink():
+                continue
+            try:
+                with path.open("rb") as stream:
+                    suffix = video_preview_suffix(stream.read(12))
+                if not suffix:
+                    continue
+                preview = path.with_suffix(suffix)
+                if not preview.exists():
+                    preview.hardlink_to(path)
+                if preview.is_symlink() or not preview.samefile(path):
+                    continue
+            except OSError:
+                continue
+            conn.execute("UPDATE messages SET media_path=? WHERE id=?", (str(preview), mid))
+
+    @staticmethod
+    def _repair_signal_names(conn: sqlite3.Connection) -> None:
+        # Only infer a name from a single direct peer, never from group authors
+        # or a contact shared by multiple identities.
+        rows = conn.execute("""
+            SELECT i.*, c.display_name FROM identities i JOIN contacts c ON c.id=i.contact_id
+            WHERE i.channel='SG' AND (lower(trim(c.display_name))='null'
+                OR lower(trim(i.raw_title))='null' OR c.display_name=i.conversation_key)
+              AND NOT EXISTS (SELECT 1 FROM identities j WHERE j.contact_id=c.id AND j.id<>i.id)
+        """).fetchall()
+        for row in rows:
+            key = row["conversation_key"]
+            if not _is_uuid(key):
+                continue
+            names = {sanitize_display_name(m["sender"]) for m in conn.execute("""
+                SELECT DISTINCT sender FROM messages WHERE contact_id=? AND channel='SG'
+                AND conversation_key=? AND is_outgoing=0
+            """, (row["contact_id"], key))}
+            names.discard("")
+            if len(names) == 1:
+                name = names.pop()
+                if name.lower() not in _SYSTEM_NOISE_TITLES and name != key:
+                    RelayDesktopStore._enrich_identity(conn, row["id"], row["contact_id"], name, "", key)
+
+    @contextmanager
+    def _connect(self, changed_thread=None) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=8.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=5000")
         conn.execute("PRAGMA synchronous=NORMAL")
-        return conn
+        with closing(conn), conn:
+            try:
+                yield conn
+            finally:
+                if conn.total_changes:
+                    self.generation += 1
+                    if changed_thread:
+                        self.thread_revisions[changed_thread] = self.generation
+                    else:
+                        self.global_revision = self.generation
 
     def get_meta(self, key: str, default: str = "") -> str:
         with self._lock, self._connect() as conn:
@@ -292,11 +406,13 @@ class RelayDesktopStore:
         raw_title: str,
         phone_or_handle: str = "",
         external_key: str = "",
+        incoming_peer: bool = False,
     ) -> tuple[int, str]:
         ch = normalize_channel(channel)
         conv_key = (conversation_key or external_key or phone_or_handle or raw_title).strip()
         clean_title = sanitize_display_name(raw_title)
-        if clean_title.lower() in _SYSTEM_NOISE_TITLES or clean_title.lower() == OUTGOING_SENDER.lower():
+        same_as_self = clean_title.casefold() == OUTGOING_SENDER.casefold()
+        if clean_title.lower() in _SYSTEM_NOISE_TITLES or (same_as_self and not incoming_peer):
             clean_title = ""
         digits = normalize_phone_digits(phone_or_handle) or normalize_phone_digits(conv_key)
         tg_id = extract_telegram_chat_id(external_key or conv_key) if ch == "TG" else ""
@@ -334,7 +450,7 @@ class RelayDesktopStore:
                         return matched_contact_id, str(r["conversation_key"])
 
         # 3. Cross-channel auto-merge by exact normalized human display name
-        if matched_contact_id is None and clean_title and any(c.isalpha() for c in clean_title):
+        if matched_contact_id is None and clean_title and not same_as_self and any(c.isalpha() for c in clean_title):
             norm_lower = clean_title.lower()
             c_row = conn.execute(
                 "SELECT id FROM contacts WHERE LOWER(TRIM(display_name)) = ? LIMIT 1",
@@ -398,13 +514,18 @@ class RelayDesktopStore:
                 "UPDATE identities SET external_key = ? WHERE id = ? AND external_key = ''",
                 (ext_key, identity_id),
             )
-        if clean_title and any(c.isalpha() for c in clean_title):
+        if clean_title and clean_title != ext_key and any(c.isalpha() for c in clean_title):
             conn.execute(
-                "UPDATE identities SET raw_title = ? WHERE id = ? AND (raw_title = '' OR raw_title GLOB '[+0-9 -]*')",
-                (clean_title, identity_id),
+                "UPDATE identities SET raw_title = ? WHERE id = ? AND (raw_title = '' "
+                "OR lower(trim(raw_title)) = 'null' OR (raw_title = conversation_key AND ?) "
+                "OR raw_title GLOB '[+0-9 -]*')",
+                (clean_title, identity_id, _is_uuid(ext_key)),
             )
             c_row = conn.execute("SELECT display_name FROM contacts WHERE id = ?", (contact_id,)).fetchone()
-            if c_row and not any(c.isalpha() for c in str(c_row["display_name"] or "")):
+            if c_row and (
+                (_is_uuid(ext_key) and c_row["display_name"] == ext_key)
+                or not any(c.isalpha() for c in sanitize_display_name(c_row["display_name"]))
+            ):
                 conn.execute("UPDATE contacts SET display_name = ? WHERE id = ?", (clean_title, contact_id))
 
     def ingest_remote_message(self, item: dict[str, Any]) -> bool:
@@ -424,18 +545,36 @@ class RelayDesktopStore:
         from_me = bool(item.get("from_me", False))
         remote_id = str(item.get("msg_id") or "").strip()
 
+        is_call = ch == "WA" and remote_id.startswith("wa:call:")
         react_emoji = str(item.get("reaction_emoji") or "").strip()
         react_target_raw = int(item.get("reaction_target_ts") or 0)
         react_remove = bool(item.get("reaction_remove", False))
         edited_target_raw = int(item.get("edited_target_ts") or 0)
 
         with self._lock, self._connect() as conn:
-            title_hint = chat_name or ("" if from_me else sender) or chat_phone or chat_jid
+            # Resolve keyed receipts before title matching. Repeated sync pages
+            # should not re-create identities or dirty an unchanged conversation.
+            client = str(item.get("client_message_id") or "") if from_me else ""
+            if client and remote_id and not (edited_target_raw or react_emoji or react_remove):
+                own = conn.execute("""SELECT id,remote_msg_id,delivery_status FROM messages
+                                      WHERE client_message_id=? AND channel=? AND is_outgoing=1""",
+                                   (client,ch)).fetchone()
+                if own:
+                    if own["delivery_status"] != "sent" or not own["remote_msg_id"]:
+                        self._confirm(conn, own["id"], remote_id)
+                    return False
+            incoming_peer = not from_me and ch == "SG" and _is_uuid(chat_jid)
+            if incoming_peer and sender and (chat_name == chat_jid or chat_name.casefold() == OUTGOING_SENDER.casefold()):
+                chat_name = sender
+            # A Signal group author cannot identify the group.
+            sender_hint = sender if not from_me and (ch != "SG" or not chat_jid.startswith("group:")) else ""
+            title_hint = chat_name or sender_hint or chat_phone or chat_jid
             contact_id, conv_key = self._resolve_or_create_contact(
                 conn,
                 channel=ch,
                 conversation_key=chat_jid,
                 raw_title=title_hint,
+                incoming_peer=incoming_peer,
                 phone_or_handle=chat_phone,
                 external_key=chat_jid,
             )
@@ -446,18 +585,39 @@ class RelayDesktopStore:
             # 1. Reaction event
             if react_emoji and react_target_raw > 0:
                 target_ms = react_target_raw if react_target_raw >= 100_000_000_000 else react_target_raw * 1000
-                t_row = conn.execute(
-                    """
-                    SELECT id FROM messages
-                    WHERE contact_id = ? AND channel = ?
-                      AND timestamp_ms BETWEEN ? AND ?
-                    ORDER BY ABS(timestamp_ms - ?) ASC LIMIT 1
-                    """,
-                    (contact_id, ch, target_ms - 15_000, target_ms + 15_000, target_ms),
-                ).fetchone()
+                if ch == "TG":
+                    target_id = str(item.get("reaction_target_id") or "")
+                    if not target_id.startswith(chat_jid + ":"):
+                        return False
+                    mid = target_id.split(":")[-1]
+                    t_row = conn.execute(
+                        """SELECT id FROM messages WHERE channel='TG' AND contact_id=? AND conversation_key=?
+                           AND remote_msg_id IN (?, ?, ?) ORDER BY (remote_msg_id=?) DESC LIMIT 1""",
+                        (contact_id, conv_key, target_id, f"tg:out:{mid}", mid, target_id),
+                    ).fetchone()
+                    if t_row is None:
+                        rows = conn.execute(
+                            """SELECT id FROM messages WHERE channel='TG' AND contact_id=? AND conversation_key=?
+                               AND is_outgoing=? AND timestamp_ms BETWEEN ? AND ? AND substr(trim(body),1,120)=?""",
+                            (contact_id, conv_key, int(bool(item.get("reaction_target_from_me"))),
+                             target_ms - 15000, target_ms + 15000, item.get("reaction_target_body")),
+                        ).fetchall()
+                        t_row = rows[0] if len(rows) == 1 else None
+                else:
+                    t_row = conn.execute(
+                        """
+                        SELECT id FROM messages
+                        WHERE contact_id = ? AND channel = ?
+                          AND timestamp_ms BETWEEN ? AND ?
+                        ORDER BY ABS(timestamp_ms - ?) ASC LIMIT 1
+                        """,
+                        (contact_id, ch, target_ms - 15_000, target_ms + 15_000, target_ms),
+                    ).fetchone()
                 if t_row is None:
                     return False
                 actor = OUTGOING_SENDER if from_me else (sender or title_hint)
+                if ch == "TG" and from_me:
+                    conn.execute("DELETE FROM reactions WHERE message_id=? AND is_outgoing=1", (t_row["id"],))
                 if react_remove:
                     conn.execute(
                         "DELETE FROM reactions WHERE message_id = ? AND sender = ? AND emoji = ?",
@@ -513,6 +673,22 @@ class RelayDesktopStore:
                         conn.commit()
                         return True
 
+            # Confirmed Relay edits carry the original gateway ID. Never retarget
+            # them by proximity when another message arrived in the same second.
+            target = str(item.get("edited_target_id") or "")
+            if edited_target_raw > 0 and target:
+                alias = target
+                if ch == "TG" and from_me:
+                    mid = target.split(":")[-1]
+                    alias = f"{chat_jid}:{mid}" if target.startswith("tg:out:") else f"tg:out:{mid}"
+                cur = conn.execute(
+                    "UPDATE messages SET body=?, edited_at_ms=? WHERE remote_msg_id IN (?,?) AND channel=? "
+                    "AND contact_id=? AND is_outgoing=? AND edited_at_ms<=? AND body<>?",
+                    (text, ts_ms, target, alias, ch, contact_id, int(from_me), ts_ms, text),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+
             # 2. Edit event
             if edited_target_raw > 0:
                 target_ms = edited_target_raw if edited_target_raw >= 100_000_000_000 else edited_target_raw * 1000
@@ -527,8 +703,8 @@ class RelayDesktopStore:
                 ).fetchone()
                 if t_row is not None:
                     conn.execute(
-                        "UPDATE messages SET body = ?, edited_at_ms = ? WHERE id = ?",
-                        (text, ts_ms, int(t_row["id"])),
+                        "UPDATE messages SET body = ?, edited_at_ms = ? WHERE id = ? AND edited_at_ms <= ?",
+                        (text, ts_ms, int(t_row["id"]), ts_ms),
                     )
                     conn.commit()
                     return True
@@ -540,6 +716,15 @@ class RelayDesktopStore:
                     (remote_id,),
                 ).fetchone()
                 if dup is not None:
+                    if is_call and (" Missed " in text or " · " in text):
+                        changed = conn.execute(
+                            """UPDATE messages SET body=? WHERE id=? AND is_outgoing=?
+                               AND body IN ('📞 Incoming voice call', '📹 Incoming video call',
+                                            '📞 Outgoing voice call', '📹 Outgoing video call')""",
+                            (text, dup["id"], int(from_me)),
+                        ).rowcount
+                        conn.commit()
+                        return bool(changed)
                     if dup["delivery_status"] in ("queued", "sending"):
                         conn.execute("UPDATE messages SET delivery_status = 'sent' WHERE id = ?", (int(dup["id"]),))
                         conn.commit()
@@ -549,12 +734,14 @@ class RelayDesktopStore:
                 """
                 SELECT id, delivery_status FROM messages
                 WHERE contact_id = ? AND channel = ? AND is_outgoing = ?
-                  AND body = ? AND ABS(timestamp_ms - ?) <= 8000
+                  AND client_message_id IS NULL AND body = ? AND ABS(timestamp_ms - ?) <= 8000
                 LIMIT 1
                 """,
                 (contact_id, ch, 1 if from_me else 0, text, ts_ms),
             ).fetchall()
-            if near:
+            # Identical incoming WhatsApp messages and rapid redials have distinct IDs.
+            # Keep fuzzy matching for echoes of locally sent messages.
+            if near and not is_call and not client and not (ch == "WA" and remote_id and (not from_me or text.startswith("①"))):
                 row0 = near[0]
                 if row0["delivery_status"] in ("queued", "sending"):
                     conn.execute(
@@ -595,7 +782,7 @@ class RelayDesktopStore:
                     str(item.get("reply_to_text") or "").strip()[:240],
                 ),
             )
-            if from_me:
+            if from_me and not is_call:
                 # An outgoing message on this channel implies incoming messages before it were acknowledged
                 conn.execute(
                     """
@@ -605,8 +792,26 @@ class RelayDesktopStore:
                     """,
                     (contact_id, ch, ts_ms),
                 )
+            if client:
+                conn.execute("UPDATE messages SET client_message_id=? WHERE remote_msg_id=?", (client, remote_id))
             conn.commit()
             return True
+
+    @staticmethod
+    def _confirm(conn, mid, remote):
+        if remote:
+            conn.execute("UPDATE messages SET delivery_status='sent',remote_msg_id=? WHERE id=?", (remote, mid))
+        else:
+            conn.execute("UPDATE messages SET delivery_status='sent' WHERE id=?", (mid,))
+        conn.execute("UPDATE sms_outbox SET status='sent' WHERE message_row_id=? AND status!='sent'", (mid,))
+        conn.execute("DELETE FROM dispatch WHERE mid=?", (mid,))
+
+    def recipient(self, cid, channel):
+        with self._lock, self._connect() as db:
+            row = db.execute("""SELECT i.*,c.display_name FROM identities i JOIN contacts c
+                              ON c.id=i.contact_id WHERE i.contact_id=? AND i.channel=? ORDER BY i.id LIMIT 1""",
+                             (cid, channel)).fetchone()
+            return dict(row) if row else {}
 
     def record_local_outgoing(
         self,
@@ -618,6 +823,8 @@ class RelayDesktopStore:
         body: str,
         delivery_status: str = "sent",
         remote_msg_id: str = "",
+        client_message_id: str = "",
+        request: Optional[dict] = None,
         reply_to_sender: str = "",
         reply_to_text: str = "",
     ) -> dict[str, Any]:
@@ -626,7 +833,16 @@ class RelayDesktopStore:
         if not clean_body:
             raise ValueError("Message body cannot be empty")
         now_ms = int(time.time() * 1000)
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connect(contact_id) as conn:
+            if client_message_id:
+                old = conn.execute("SELECT id,contact_id,channel,body FROM messages WHERE client_message_id=?",
+                                   (client_message_id,)).fetchone()
+                if old:
+                    if old["contact_id"] != contact_id or old["channel"] != ch or old["body"] != clean_body:
+                        raise ValueError("Client message ID conflict")
+                    if request is None:
+                        self._confirm(conn, old["id"], remote_msg_id)
+                    return {"message_row_id": old["id"], "contact_id": old["contact_id"]}
             if contact_id is not None and contact_id > 0:
                 c_row = conn.execute("SELECT id, display_name FROM contacts WHERE id = ?", (contact_id,)).fetchone()
                 if c_row is None:
@@ -700,6 +916,20 @@ class RelayDesktopStore:
                 ),
             )
             msg_row_id = int(cur.lastrowid)
+            if client_message_id:
+                conn.execute("UPDATE messages SET client_message_id=? WHERE id=?", (client_message_id, msg_row_id))
+            if request and ch == "SMS":
+                phone = phone_or_handle or conv_key
+                digits = normalize_phone_digits(phone)
+                dest = "+" + digits if len(digits) >= 10 else phone
+                conn.execute("""INSERT INTO sms_outbox(client_msg_id,message_row_id,contact_id,to_phone,chat_name,
+                              body,status,remote_outbox_id,created_ms,updated_ms) VALUES(?,?,?,?,?,?,'queued','',?,?)""",
+                             (client_message_id,msg_row_id,cid,dest,disp_name,clean_body,now_ms,now_ms))
+            elif request:
+                conn.execute("INSERT INTO dispatch(mid,payload,state) VALUES(?,?,'ready')",
+                             (msg_row_id,json.dumps(request)))
+                if request.get("preview"):
+                    conn.execute("UPDATE messages SET media_path=? WHERE id=?", (request["preview"],msg_row_id))
             conn.execute(
                 "UPDATE messages SET is_read_locally = 1, is_read_receipt_sent = 1 WHERE contact_id = ? AND channel = ?",
                 (cid, ch),
@@ -773,9 +1003,11 @@ class RelayDesktopStore:
         now_ms = int(time.time() * 1000)
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT message_row_id FROM sms_outbox WHERE client_msg_id = ?",
+                "SELECT message_row_id,status FROM sms_outbox WHERE client_msg_id = ?",
                 (client_msg_id,),
             ).fetchone()
+            if row is not None and row["status"] == "sent":
+                return
             conn.execute(
                 """
                 UPDATE sms_outbox
@@ -786,15 +1018,42 @@ class RelayDesktopStore:
                     updated_ms = ?
                 WHERE client_msg_id = ?
                 """,
-                (status, transport, transport, remote_outbox_id, remote_outbox_id, error[:240], now_ms, client_msg_id),
+                ("failed" if status == "unconfirmed" else status, transport, transport, remote_outbox_id, remote_outbox_id, error[:240], now_ms, client_msg_id),
             )
             if row is not None and int(row["message_row_id"]) > 0:
-                msg_delivery = "sent" if status == "sent" else ("failed" if status == "failed" else "queued")
+                msg_delivery = status if status in ("sent","failed","unconfirmed") else "queued"
                 conn.execute(
                     "UPDATE messages SET delivery_status = ? WHERE id = ?",
                     (msg_delivery, int(row["message_row_id"])),
                 )
             conn.commit()
+
+    def read_sync_rows(self) -> list[tuple[str, bool]]:
+        with self._lock, self._connect() as conn:
+            return [(row[0], bool(row[1])) for row in conn.execute("""
+                SELECT m.remote_msg_id, p.message_id IS NOT NULL FROM messages m
+                LEFT JOIN relay_pending_reads p ON m.id=p.message_id
+                WHERE m.is_outgoing=0 AND length(m.remote_msg_id) BETWEEN 1 AND 512
+                AND (m.is_read_locally=0 OR p.message_id IS NOT NULL)
+                ORDER BY p.message_id IS NOT NULL DESC, m.id DESC""")]
+
+    def apply_read_sync(self, sent: list[str], matched: list[str]) -> None:
+        if not sent and not matched:
+            return
+        with self._lock, self._connect() as conn:
+            conn.executemany("""UPDATE messages SET is_read_locally=1
+                WHERE remote_msg_id=? AND is_outgoing=0 AND is_read_locally=0""",
+                ((mid,) for mid in matched))
+            # Retire only successful uploads and reads already known to the server.
+            conn.executemany("""DELETE FROM relay_pending_reads WHERE message_id=(
+                SELECT id FROM messages WHERE remote_msg_id=?)""",
+                ((mid,) for mid in sent + matched))
+
+    def mark_visible(self, contact_id: int, ids: list[int]) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executemany("""UPDATE messages SET is_read_locally=1 WHERE id=? AND contact_id=?
+                AND is_outgoing=0 AND is_read_locally=0""",
+                ((mid, contact_id) for mid in ids if type(mid) is int and 0 < mid < 2**63))
 
     def mark_read_locally(self, contact_id: int) -> None:
         """Stealth read: marks messages read locally WITHOUT sending remote read receipts."""
@@ -821,6 +1080,32 @@ class RelayDesktopStore:
                 (1 if pinned else 0, contact_id),
             )
             conn.commit()
+
+    def set_hidden(self, cid: int, hidden: bool) -> None:
+        # Positive timestamps hide, negative timestamps restore. Keep both for offline peers.
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE contacts SET visibility_stamp=? * MAX(ABS(visibility_stamp)+1, ?) WHERE id=?",
+                         (1 if hidden else -1, int(time.time() * 1000), cid))
+            conn.commit()
+
+    def visibility(self, incoming: Optional[dict] = None) -> dict[str, int]:
+        with self._lock, self._connect() as conn:
+            changes = {}
+            rows = conn.execute("""SELECT c.id, c.visibility_stamp, i.channel, i.external_key, i.conversation_key
+                                   FROM contacts c JOIN identities i ON i.contact_id=c.id""")
+            for cid, stamp, channel, ext, conv in rows:
+                for key in (ext, conv):
+                    if not key or not key.strip():
+                        continue
+                    identity = f"{channel}:{key.strip()}".lower()
+                    if stamp:
+                        changes[identity] = stamp
+                    remote = (incoming or {}).get(identity)
+                    if type(remote) is int and abs(stamp) < abs(remote) < 2**63 - 1:
+                        conn.execute("UPDATE contacts SET visibility_stamp=? WHERE id=? AND ABS(visibility_stamp) < ?",
+                                     (remote, cid, abs(remote)))
+            conn.commit()
+            return changes
 
     def set_archived(self, contact_id: int, archived: bool) -> None:
         with self._lock, self._connect() as conn:
@@ -856,6 +1141,17 @@ class RelayDesktopStore:
             conn.commit()
             return True
 
+    def record_confirmed_edit(self, mid: int, original: str, text: str, ts: int) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE messages SET body=?, edited_at_ms=? WHERE id=? AND body=? AND edited_at_ms<=?",
+                         (text, ts, mid, original, ts))
+            conn.commit()
+
+    def reaction_target(self, message_id: int) -> Optional[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
+            return dict(row) if row else None
+
     def record_local_reaction(
         self,
         *,
@@ -871,6 +1167,8 @@ class RelayDesktopStore:
             m_row = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
             if m_row is None:
                 return None
+            if m_row["channel"] == "TG":
+                conn.execute("DELETE FROM reactions WHERE message_id=? AND is_outgoing=1", (message_id,))
             if remove:
                 conn.execute(
                     "DELETE FROM reactions WHERE message_id = ? AND sender = ? AND emoji = ?",
@@ -986,6 +1284,15 @@ class RelayDesktopStore:
             rows = conn.execute("SELECT id FROM contacts WHERE is_pinned = 1").fetchall()
             return [int(r["id"]) for r in rows]
 
+    def known_remote_ids(self, ids: list[str]) -> set[str]:
+        if not ids:
+            return set()
+        with self._lock, self._connect() as conn:
+            return {row[0] for row in conn.execute(
+                "SELECT remote_msg_id FROM messages WHERE remote_msg_id IN (" +
+                ",".join("?" for _ in ids) + ")", ids
+            )}
+
     def max_message_id(self) -> int:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT COALESCE(MAX(id), 0) AS mx FROM messages").fetchone()
@@ -1056,17 +1363,33 @@ class RelayDesktopStore:
                 )
             return out
 
+    def pending_signal_messages(self, since_ms: int) -> list[dict[str, Any]]:
+        # Signal can send an ordinary caption with no attachment marker.
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """SELECT id, remote_msg_id, timestamp_ms, body, channel
+                   FROM messages WHERE channel = 'SG' AND is_outgoing = 0
+                   AND remote_msg_id LIKE 'sg:%' AND timestamp_ms >= ?
+                   AND (media_path IS NULL OR media_path = '')
+                   AND body NOT LIKE '①%' ORDER BY timestamp_ms DESC""",
+                (since_ms,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def list_messages_needing_media(self, contact_id: int = 0, limit: int = 30) -> list[dict[str, Any]]:
         media_sql = (
-            "(body LIKE '%[Image]%' OR body LIKE '%[Photo]%' OR body LIKE '%Photo%' OR "
+            "((channel = 'WA' AND body LIKE '①%') OR body LIKE '%[Image]%' OR body LIKE '%[Photo]%' OR body LIKE '%Photo%' OR "
             "body LIKE '%Sticker%' OR body LIKE '%🖼%' OR body LIKE '%📷%' OR body LIKE '%💌%' OR "
+            "body LIKE '🎥%' OR body LIKE '📹%' OR body LIKE '🎬%' OR body LIKE '[Video]%' OR body = 'Video' OR "
+            "body LIKE '%🎤%' OR body LIKE '%🎵%' OR body LIKE '%[Voice]%' OR body LIKE '%[Audio]%' OR "
+            "body LIKE 'Voice message%' OR body LIKE 'Voice note%' OR body LIKE 'Audio message%' OR "
             "body LIKE '%[Document]%' OR body LIKE '%[File]%' OR body LIKE '%📄%' OR body LIKE '%📎%')"
         )
         with self._lock, self._connect() as conn:
             if contact_id > 0:
                 rows = conn.execute(
                     f"""
-                    SELECT id, contact_id, channel, conversation_key, sender, body, timestamp_ms
+                    SELECT id, remote_msg_id, contact_id, channel, conversation_key, sender, body, timestamp_ms
                     FROM messages
                     WHERE contact_id = ? AND (media_path IS NULL OR media_path = '') AND {media_sql}
                     ORDER BY timestamp_ms DESC LIMIT ?
@@ -1076,7 +1399,7 @@ class RelayDesktopStore:
             else:
                 rows = conn.execute(
                     f"""
-                    SELECT id, contact_id, channel, conversation_key, sender, body, timestamp_ms
+                    SELECT id, remote_msg_id, contact_id, channel, conversation_key, sender, body, timestamp_ms
                     FROM messages
                     WHERE (media_path IS NULL OR media_path = '') AND {media_sql}
                     ORDER BY timestamp_ms DESC LIMIT ?
@@ -1092,11 +1415,15 @@ class RelayDesktopStore:
                 out.append({**dict(r), "identities": [dict(i) for i in ids]})
             return out
 
-    def get_snapshot(self, *, active_contact_id: int = 0, thread_limit: int = 120) -> dict[str, Any]:
+    def get_snapshot(self, *, active_contact_id: int = 0, thread_limit: int = 120, scoped: bool = False) -> dict[str, Any]:
         """Return compact full UI snapshot (contacts + active thread + counts) in a single SQLite read."""
         with self._lock, self._connect() as conn:
-            c_rows = conn.execute("SELECT * FROM contacts").fetchall()
-            id_rows = conn.execute("SELECT * FROM identities ORDER BY id ASC").fetchall()
+            # All predicates are generated from a validated integer, never user SQL.
+            cid = int(active_contact_id)
+            scope = f" WHERE contact_id={cid}" if scoped else ""
+            contact_scope = f" WHERE id={cid}" if scoped else ""
+            c_rows = conn.execute("SELECT * FROM contacts" + contact_scope).fetchall()
+            id_rows = conn.execute("SELECT * FROM identities" + scope + " ORDER BY id ASC").fetchall()
             identities_by_cid: dict[int, list[dict[str, Any]]] = {}
             for r in id_rows:
                 cid = int(r["contact_id"])
@@ -1113,26 +1440,26 @@ class RelayDesktopStore:
 
             # Aggregate per-contact last message and unread counts
             stats_rows = conn.execute(
-                """
+                f"""
                 SELECT m.contact_id,
                        COUNT(*) AS total_msgs,
                        SUM(CASE WHEN m.is_outgoing = 0 AND m.is_read_locally = 0 THEN 1 ELSE 0 END) AS unread_local,
                        SUM(CASE WHEN m.is_outgoing = 0 AND m.is_read_receipt_sent = 0 THEN 1 ELSE 0 END) AS unacked_remote,
                        SUM(CASE WHEN m.delivery_status = 'queued' THEN 1 ELSE 0 END) AS queued_count,
                        MAX(m.timestamp_ms) AS last_ts
-                FROM messages m
+                FROM messages m {scope}
                 GROUP BY m.contact_id
                 """
             ).fetchall()
             stats_by_cid = {int(r["contact_id"]): r for r in stats_rows}
 
             last_msg_rows = conn.execute(
-                """
+                f"""
                 SELECT m.*
                 FROM messages m
                 JOIN (
                   SELECT contact_id, MAX(timestamp_ms) AS max_ts
-                  FROM messages
+                  FROM messages {scope}
                   GROUP BY contact_id
                 ) latest ON latest.contact_id = m.contact_id AND latest.max_ts = m.timestamp_ms
                 ORDER BY m.id ASC
@@ -1144,25 +1471,26 @@ class RelayDesktopStore:
 
             # A reply follows the last *received* message, including when the
             # last 120 visible rows are all outgoing or timestamps tie.
-            inbound = {int(r['id']): r['channel'] for r in conn.execute('''
+            inbound = {int(r['id']): r['channel'] for r in conn.execute(f'''
                 SELECT c.id, (SELECT channel FROM messages m
                     WHERE m.contact_id = c.id AND m.is_outgoing = 0
                     ORDER BY timestamp_ms DESC, id DESC LIMIT 1) AS channel
-                FROM contacts c
+                FROM contacts c {contact_scope}
             ''')}
             contacts: list[dict[str, Any]] = []
             multi_sender_cids = {
                 int(r["contact_id"])
                 for r in conn.execute(
-                    """
+                    f"""
                     SELECT DISTINCT contact_id
                     FROM messages
-                    WHERE is_outgoing = 0 AND TRIM(sender) != ''
+                    WHERE is_outgoing = 0 AND TRIM(sender) != '' {('AND contact_id=' + str(cid)) if scoped else ''}
                     GROUP BY contact_id, channel
                     HAVING COUNT(DISTINCT LOWER(TRIM(sender))) >= 2
                     """
                 ).fetchall()
             }
+            now_ms = int(time.time() * 1000)
             for c in c_rows:
                 cid = int(c["id"])
                 ids = identities_by_cid.get(cid, [])
@@ -1183,6 +1511,9 @@ class RelayDesktopStore:
                 is_alert = is_transactional_sms_sender(disp, ids, last_body)
                 last_sender_s = str(last_m["sender"]) if last_m is not None else ""
                 last_out_b = bool(last_m["is_outgoing"]) if last_m is not None else False
+                incoming_sms = last_m is not None and last_ch == "SMS" and not last_out_b
+                if incoming_sms and _AUTH_HINT.search(last_body) and _AUTH_NUMBER.search(last_body):
+                    is_alert = True
                 is_group = (
                     any(
                         str(i.get("external_key") or "").lower().endswith("@g.us")
@@ -1203,7 +1534,10 @@ class RelayDesktopStore:
                         "avatar_path": ap,
                         "is_pinned": bool(c["is_pinned"]),
                         "is_archived": bool(c["is_archived"]),
+                        "is_hidden": c["visibility_stamp"] > 0,
                         "is_alert": is_alert,
+                        "recent_sms": incoming_sms and not last_m["is_read_locally"]
+                                      and -30_000 <= now_ms - last_ts <= 15 * 60_000,
                         "channels": channels,
                         "identities": ids,
                         "unread_local": int(st["unread_local"] or 0) if st is not None else 0,
@@ -1220,6 +1554,7 @@ class RelayDesktopStore:
 
             contacts.sort(
                 key=lambda x: (
+                    x["is_hidden"],
                     0 if x["is_pinned"] else 1,
                     -int(x["last_timestamp_ms"]),
                     x["display_name"].lower(),
@@ -1268,6 +1603,7 @@ class RelayDesktopStore:
                     thread_messages.append(
                         {
                             "id": mid,
+                            "client_message_id": r["client_message_id"] or "",
                             "contact_id": int(r["contact_id"]),
                             "channel": str(r["channel"]),
                             "conversation_key": str(r["conversation_key"]),
@@ -1281,6 +1617,8 @@ class RelayDesktopStore:
                             "reply_to_sender": str(r["reply_to_sender"]),
                             "reply_to_text": str(r["reply_to_text"]),
                             "edited_at_ms": int(r["edited_at_ms"]),
+                            "is_call": r["channel"] == "WA" and (r["remote_msg_id"] or "").startswith("wa:call:"),
+                            "can_edit": can_edit_message(r),
                             "media_path": str(r["media_path"] or ""),
                             "media_w": int(r["media_w"] or 0),
                             "media_h": int(r["media_h"] or 0),

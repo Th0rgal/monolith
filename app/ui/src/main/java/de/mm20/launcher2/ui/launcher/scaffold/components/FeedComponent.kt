@@ -597,7 +597,7 @@ internal object FeedComponent : ScaffoldComponent() {
                 title = "Scribe",
                 dotColor = red,
                 modifier = Modifier.weight(1f),
-                onClick = { launchPackage(context, "com.th0rgal.orbvoice") },
+                onClick = { launchPackage(context, MonolithDesign.resolvePackage(context, MonolithDesign.SCRIBE_PACKAGE)) },
             )
             MinimalToolCard(
                 title = "SideSystem",

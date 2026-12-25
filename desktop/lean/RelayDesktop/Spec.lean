@@ -12,7 +12,7 @@ Verifies the core behavioral contracts of Relay Desktop:
    every `.queued` SMS to `.sent` and resets `pendingSmsCount = 0`.
 4. **Online Mobile SMS Immediate Send**: `submitComposer` on `.sms` when `mobileSmsConnected = true`
    appends a `.sent` message and leaves `pendingSmsCount` unchanged.
-5. **Modal Escape Priority**: `ContextMenu` -> `CommandPalette` -> `ReplyDraft` -> `SelectionState`.
+5. **Modal Escape Priority**: `ContextMenu` -> `CommandPalette` -> `Edit` -> `ReplyDraft` -> `SelectionState`.
 6. **Shell Invariants**: `resizeSidebarTo` clamps within `[160..420]`, `toggleTheme` is an involution,
    and Shift-click range selection includes both endpoints (`SelectionSpec`).
 -/
@@ -118,12 +118,22 @@ theorem escape_closes_palette_second (s : RelayState)
     (reduce s .escape).replyDraft = s.replyDraft := by
   simp [reduce, hcm, hp]
 
-/-- Escape Modal Priority 3: when neither `ContextMenu` nor `CommandPalette` is open, cancels `ReplyDraft`. -/
-theorem escape_cancels_reply_third (s : RelayState) (rd : ReplyDraft)
-    (hcm : s.kitContextMenu = none) (hp : s.kitPalette.isOpen = false) (hr : s.replyDraft = some rd) :
+/-- Escape restores the saved draft and reply before dismissing a reply. -/
+theorem escape_restores_edit_draft (s : RelayState) (m : ChatMessage)
+    (draft : LeanUI.Widgets.ComposerBuffer) (reply : Option ReplyDraft)
+    (hcm : s.kitContextMenu = none) (hp : s.kitPalette.isOpen = false)
+    (he : s.editing = some (m, draft, reply)) :
+    (reduce s .escape).editing = none ∧ (reduce s .escape).composer = draft ∧
+    (reduce s .escape).replyDraft = reply := by
+  simp [reduce, hcm, hp, he, RelayState.endEdit]
+
+/-- With no modal or edit active, Escape cancels a reply. -/
+theorem escape_cancels_reply_fourth (s : RelayState) (rd : ReplyDraft)
+    (hcm : s.kitContextMenu = none) (hp : s.kitPalette.isOpen = false)
+    (he : s.editing = none) (hr : s.replyDraft = some rd) :
     (reduce s .escape).replyDraft = none ∧
     (reduce s .escape).activeContactId = s.activeContactId := by
-  simp [reduce, hcm, hp, hr]
+  simp [reduce, hcm, hp, he, hr]
 
 /-- Sidebar Resize Bounds Theorem: `resizeSidebarTo` always stays within `[160, 420]`. -/
 theorem sidebarResize_within_160_420 (s : RelayState) (w : Nat) :

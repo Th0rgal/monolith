@@ -1590,7 +1590,7 @@ private fun StarshipDynamicIsland(
                             IslandPillBtn("Ask Paloma", Modifier.weight(1f)) { onStartVoice() }
                             IslandPillBtn("Scribe", Modifier.weight(1f)) {
                                 expanded = false
-                                onLaunch("md.th0rgal.orbvoice")
+                                onLaunch(MonolithDesign.resolvePackage(context, MonolithDesign.SCRIBE_PACKAGE))
                             }
                             IslandPillBtn("SideSystem", Modifier.weight(1f)) {
                                 expanded = false
