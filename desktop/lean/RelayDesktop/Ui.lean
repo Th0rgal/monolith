@@ -1376,8 +1376,20 @@ private def buildBridgeSheetView (st : RelayState) (theme : Theme) (chatW bodyH 
 def threadMessages (st : RelayState) : List ChatMessage :=
   (st.messages ++ st.localSends.map (·.message)).filter (·.contactId == st.activeContactId)
 
+-- Keep the shared Orb pill and its auto-hiding scrollbar. Reserve the
+-- thumb track inside the editor only when the measured draft overflows.
+private def reserveDraftGutter (dock : WidgetNode) : WidgetNode :=
+  match dock with
+  | .mk a b c style payload [.mk d e f pill body [attach, .mk i j k clip (.scrollClip scroll)
+      [.mk l m n text runs children], send], controls] =>
+    let editor := WidgetNode.mk l m n { text with padding := { text.padding with right := pxToSub 12 } }
+      runs children
+    let viewport := WidgetNode.mk i j k clip (.scrollClip scroll) [editor]
+    .mk a b c style payload [.mk d e f pill body [attach, viewport, send], controls]
+  | _ => dock
+
 private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup : TexLookup) (atlasGen : Nat) (chatW stageH : Nat)
-    (nowMs : Nat := 0) : WidgetNode :=
+    (nowMs : Nat := 0) (draftRuns : List InlineRun := []) : WidgetNode :=
   let pal := theme.palette
   let activeC := activeContact? st
   let titleTxt := activeC.map (·.displayName) |>.getD "Relay Unified Inbox"
@@ -1471,7 +1483,12 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
     -- under-row (`via <Channel> ⌄`, offline-SMS hint), with an optional reply chip above.
     let hasReply := st.replyDraft.isSome
     let files := st.draftFiles.filter (·.contactId == st.activeContactId)
-    let composerH : Nat := (if files.isEmpty then 0 else 44) + 10 + 42 + 30 + (if hasReply then 30 else 0)
+    let extras := (if files.isEmpty then 0 else 44) + (if hasReply then 30 else 0)
+    let cap := max 1 (min 12 ((stageH - smsStripH - extras - 150) / 18))
+    let width := pxToSub (max 1 (min 748 (chatW - 68) - 88))
+    let lines := max 1 (wrapInlineRuns width (pxToSub 18) draftRuns).1.length
+    let dockH := 82 + 18 * (min cap lines - 1)
+    let composerH := extras + dockH
     let timelineH : Nat := stageH - min stageH (35 + smsStripH + composerH)
 
     let contactName := activeC.map (·.displayName) |>.getD ""
@@ -1595,18 +1612,19 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
         ([chSelector] ++ hint)
 
     let buf := { st.composer with
+      maxPillLines := cap
       placeholder := match activeC with
         | some c => s!"Message {truncateChars c.displayName 32}"
         | none => "Message…" }
     let composerFocused := st.composerFocused && !st.kitPalette.isOpen
     let pillDock :=
-      -- The pill clips one 18px line; Relay's body type is 20px, so pin the editor line to 18px
-      -- (otherwise the clip overflows and paints a scrollbar thumb inside the pill).
-      LeanUI.Widgets.buildComposerWidget { theme with typo := { theme.typo with lineBase := pxToSub 18 } } (pxToSub chatW) (pxToSub composerH) buf
+      LeanUI.Widgets.buildComposerWidget { theme with typo := { theme.typo with lineBase := pxToSub 18 } }
+        (pxToSub chatW) (pxToSub dockH) buf (overrideRuns := draftRuns)
         (controls := some underRow) (focused := composerFocused)
         (hideCaret := st.composerHideCaret)
         (scrollbarOpacity := st.composerScrollbar.opacity true nowMs)
 
+    let pillDock := if lines > cap then reserveDraftGutter pillDock else pillDock
     let composerBar :=
       WidgetNode.box
         (BoxStyle.col 0 |>.withAlign .center |>.withFixedSize (pxToSub chatW) (pxToSub composerH))
@@ -1715,7 +1733,15 @@ def composeRelaySceneWithScroll {α : Type} (shape : TreeShaper α) (atlas0 : α
 
   -- 3. Right spacious Conversation Thread pane + composer & timeline scroll regions
   if stageDevW > 0 then
-    let chatNode := buildConversationPane st theme texLookup atlasGen stageLogW logH nowMs
+    -- Measure using the same shaped glyphs that the shared composer paints.
+    let (ac, draftRuns) ← if st.composer.displayText.isEmpty then pure (atlas, []) else do
+      let draftTheme := { theme with typo := { theme.typo with lineBase := pxToSub 18 } }
+      let runs := Widgets.buildComposerEditorRuns (Widgets.buildComposerInlineRuns draftTheme st.composer)
+      let (ac, node) ← shape atlas sc (WidgetNode.text {} (pxToSub 18) runs)
+      let .mk _ _ _ _ (.text _ shaped _) _ := node | pure (ac, [])
+      pure (ac, shaped)
+    atlas := ac
+    let chatNode := buildConversationPane st theme texLookup atlasGen stageLogW logH nowMs draftRuns
     let (ac2, stgOut, stgScrolls) ← renderPlacedWidgetWithScroll shape atlas sc theme focus (sbLogW : Int) 0 stageLogW logH chatNode
     atlas := ac2
     let threadSbPrims : Array Prim :=
