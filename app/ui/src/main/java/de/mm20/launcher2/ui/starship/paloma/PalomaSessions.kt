@@ -15,12 +15,17 @@ object PalomaModels {
     const val DEFAULT_MODEL = "builtin/fast"
     const val OBLITERATED_MODEL = "obliterated"
     const val ASSISTANT_MODEL = "builtin/assistant"
+    const val ERGO_MODEL = "ethereumfoundation/ergo"
 
     val OPTIONS: List<PalomaModelOption> = listOf(
         PalomaModelOption(DEFAULT_MODEL, "builtin/fast", "Fast router"),
+        PalomaModelOption(ERGO_MODEL, "ergo", "Faster steps · images go to builtin/fast"),
         PalomaModelOption(OBLITERATED_MODEL, "obliterated", "Uncensored"),
         PalomaModelOption(ASSISTANT_MODEL, "builtin/assistant", "Assistant"),
     )
+
+    /** Models whose endpoint rejects image input. */
+    fun isTextOnly(model: String): Boolean = model.equals(ERGO_MODEL, ignoreCase = true)
 
     fun normalize(raw: String?): String = raw?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_MODEL
 }

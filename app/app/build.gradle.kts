@@ -22,6 +22,13 @@ android {
         resources.excludes.add("META-INF/ASL2.0")
         resources.excludes.add("META-INF/LICENSE.md")
         resources.excludes.add("META-INF/NOTICE.md")
+        // Speaker recognition only runs on arm64 phones and only through JNI.
+        listOf("armeabi-v7a", "x86", "x86_64").forEach { abi ->
+            jniLibs.excludes.add("lib/$abi/libonnxruntime.so")
+            jniLibs.excludes.add("lib/$abi/libsherpa-onnx-*.so")
+        }
+        jniLibs.excludes.add("**/libsherpa-onnx-c-api.so")
+        jniLibs.excludes.add("**/libsherpa-onnx-cxx-api.so")
     }
 
     compileSdk {

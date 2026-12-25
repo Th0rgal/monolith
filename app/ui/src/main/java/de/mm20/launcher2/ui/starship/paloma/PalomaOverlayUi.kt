@@ -16,6 +16,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -159,7 +161,7 @@ fun PalomaBottomOverlayCard(
 ) {
     val isControlling = ui.phase == PalomaPhase.ControllingPhone
     val showCard = ui.overlayVisible && !isControlling
-    val showControlPill = ui.overlayVisible && isControlling && ui.activeStepLabel.isNotBlank()
+    val showControlPill = ui.overlayVisible && isControlling && (ui.activeStepLabel.isNotBlank() || ui.narration.isNotBlank())
     val cardAlpha = if (ui.backdropBlurEnabled) {
         if (isDark) 0.82f else 0.88f
     } else {
@@ -170,7 +172,7 @@ fun PalomaBottomOverlayCard(
     val meta = MonolithDesign.cardSecondary(isDark)
     val border = if (isDark) Color.White.copy(alpha = 0.16f) else Color(0xFF111318).copy(alpha = 0.12f)
 
-    // Compact live status pill during phone control (non-blocking, single-line)
+    // Live status during phone control (non-blocking): what she says or found, then the current step
     AnimatedVisibility(
         visible = showControlPill,
         enter = fadeIn(tween(140)) + slideInVertically(tween(160)) { it / 2 },
@@ -192,10 +194,11 @@ fun PalomaBottomOverlayCard(
         ) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(Color(0xE60B0B0E))
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+                    .animateContentSize()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -205,17 +208,33 @@ fun PalomaBottomOverlayCard(
                         .clip(CircleShape)
                         .background(Color(0xFFE0A96D).copy(alpha = pillDotAlpha)),
                 )
-                Text(
-                    text = ui.activeStepLabel,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = OrbMonoFontFamily,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    color = Color(0xFFF4F4F5),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Column(
                     modifier = Modifier.weight(1f, fill = false),
-                )
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    val narration = ui.narration.trim()
+                    if (narration.isNotEmpty()) {
+                        Text(
+                            text = narration,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFFF4F4F5),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (ui.activeStepLabel.isNotBlank() && ui.activeStepLabel != narration) {
+                        Text(
+                            text = ui.activeStepLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = OrbMonoFontFamily,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = if (narration.isEmpty()) Color(0xFFF4F4F5) else Color(0xFF9A9AA0),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 if (ui.externalAgent) {
                     Text(
                         text = "Stop",
@@ -265,11 +284,13 @@ fun PalomaBottomOverlayCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val statusText = when (ui.phase) {
-                    PalomaPhase.Listening -> "PALOMA · LISTENING"
-                    PalomaPhase.Thinking -> "PALOMA · THINKING"
-                    PalomaPhase.Streaming -> "PALOMA · REPLYING"
-                    else -> "PALOMA · TAP TO OPEN"
+                val statusText = when {
+                    ui.phase == PalomaPhase.Listening -> "PALOMA · LISTENING"
+                    ui.activeStepLabel.isNotBlank() -> "PALOMA · ${ui.activeStepLabel.uppercase()}"
+                    ui.phase == PalomaPhase.Thinking -> "PALOMA · THINKING"
+                    ui.phase == PalomaPhase.Streaming -> "PALOMA · REPLYING"
+                    ui.isSpeaking -> "PALOMA · SPEAKING"
+                    else -> "PALOMA · PRESS KEY TO TALK"
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -319,6 +340,17 @@ fun PalomaBottomOverlayCard(
                 )
             }
 
+            // While listening, keep her question visible above the answer being transcribed.
+            if (ui.phase == PalomaPhase.Listening && trimmedReply.isNotBlank()) {
+                Text(
+                    text = remember(trimmedReply, isDark) { parsePalomaMarkdown(trimmedReply, codeBg) },
+                    style = bodyTextStyle,
+                    color = ink,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
             when {
                 trimmedReply.isNotBlank() && ui.phase != PalomaPhase.Listening -> {
                     val formatted = remember(trimmedReply, isDark) {
@@ -363,6 +395,23 @@ fun PalomaBottomOverlayCard(
                         color = userVoiceColor,
                     )
                 }
+            }
+
+            if (ui.phase == PalomaPhase.Idle && ui.pendingUtterance.isNotBlank()) {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                Text(
+                    text = "“${ui.pendingUtterance}”  Was that for me? Tap to answer",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ink,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(codeBg)
+                        .clickable { PalomaHarness.confirmPendingUtterance(context) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                )
             }
         }
     }
@@ -521,6 +570,9 @@ fun PalomaDynamicIslandPill(
     onCollapse: () -> Unit,
     onListenNow: () -> Unit,
     onToggleAutoListen: () -> Unit,
+    onToggleVoiceFilter: () -> Unit,
+    onForgetVoice: () -> Unit,
+    onToggleVoiceInterrupt: () -> Unit,
     onCycleVerbosity: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleNarration: () -> Unit,
@@ -549,7 +601,6 @@ fun PalomaDynamicIslandPill(
         isThinking -> Color(0xFFC98500)
         isControlling -> Color(0xFFE0A96D)
         ui.isSpeaking || isStreaming -> Color(0xFF199E70)
-        ui.autoListenEnabled -> Color(0xFF199E70)
         else -> Color(0xFF8E8E93)
     }
 
@@ -560,7 +611,6 @@ fun PalomaDynamicIslandPill(
         isThinking -> "Thinking…"
         ui.isSpeaking -> "Speaking…"
         isStreaming -> "Replying…"
-        ui.autoListenEnabled -> "Auto-listen ready"
         else -> "Paloma ready"
     }
 
@@ -714,7 +764,7 @@ fun PalomaDynamicIslandPill(
                         }
                         Text(
                             text = if (ui.isMuted) "Audio muted · ${ui.verbosity.label}"
-                            else if (ui.autoListenEnabled) "Hands-free · ${ui.verbosity.label}"
+                            else if (ui.autoListenMode == PalomaAutoListenMode.Always) "Hands-free · ${ui.verbosity.label}"
                             else "Push-to-talk · ${ui.verbosity.label}",
                             color = Color(0xFF8E8E93),
                             fontSize = 10.5.sp,
@@ -753,8 +803,8 @@ fun PalomaDynamicIslandPill(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     IslandToggleChip(
-                        label = if (ui.autoListenEnabled) "Auto-listen · ON" else "Auto-listen",
-                        active = ui.autoListenEnabled,
+                        label = "Listen · ${ui.autoListenMode.label}",
+                        active = ui.autoListenMode != PalomaAutoListenMode.Off,
                         accentColor = Color(0xFF199E70),
                         onClick = onToggleAutoListen,
                         modifier = Modifier.weight(1f),
@@ -788,13 +838,40 @@ fun PalomaDynamicIslandPill(
                     )
                 }
 
+                val voiceSamples by PalomaVoiceprint.learned.collectAsState()
+                val voiceReady = voiceSamples >= PalomaVoiceMath.SAMPLES_NEEDED
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IslandToggleChip(
+                        label = when {
+                            !ui.voiceFilterEnabled -> "Voices · Anyone"
+                            voiceReady -> "Voices · Only you"
+                            else -> "Voices · Learning $voiceSamples/${PalomaVoiceMath.SAMPLES_NEEDED}"
+                        },
+                        active = ui.voiceFilterEnabled && voiceReady,
+                        accentColor = Color(0xFF199E70),
+                        onClick = onToggleVoiceFilter,
+                        onLongClick = onForgetVoice,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IslandToggleChip(
+                        label = if (ui.voiceInterruptEnabled) "Interrupt · Voice" else "Interrupt · Key",
+                        active = ui.voiceInterruptEnabled && voiceReady,
+                        accentColor = Color(0xFF86AEE4),
+                        onClick = onToggleVoiceInterrupt,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
                 // Row 3: Primary actions (Listen / Interrupt + Stop)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     val listenLabel = when {
-                        isListening -> "Listening…"
+                        isListening -> "Send now"
                         ui.isSpeaking || isStreaming || isThinking -> "Interrupt & Listen"
                         else -> "Listen Now"
                     }
@@ -856,6 +933,7 @@ private fun IslandToggleChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     dotColor: Color = if (active) accentColor else Color(0xFF636366),
+    onLongClick: (() -> Unit)? = null,
 ) {
     val bg = if (active) accentColor.copy(alpha = 0.16f) else Color(0xFF161618)
     val border = if (active) accentColor.copy(alpha = 0.50f) else Color(0xFF262626)
@@ -866,7 +944,7 @@ private fun IslandToggleChip(
             .clip(RoundedCornerShape(11.dp))
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(11.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),

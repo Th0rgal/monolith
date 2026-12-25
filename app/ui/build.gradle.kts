@@ -106,6 +106,9 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodelcompose)
     implementation(libs.androidx.lifecycle.runtimecompose)
 
+    // On-device speaker recognition for Paloma (see PalomaVoiceprint)
+    implementation("com.k2fsa:sherpa-onnx:2.0.4@aar")
+
     implementation(libs.koin.android)
     implementation(libs.koin.androidxcompose)
 
