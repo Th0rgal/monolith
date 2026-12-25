@@ -9,6 +9,7 @@ import LeanUI.Kit.ContextMenu
 import LeanUI.Kit.CommandPalette
 import LeanUI.Kit.SidebarTree
 import LeanUI.Kit.AppShell
+import LeanUI.Kit.Media
 import LeanUI.Widgets.Composer
 import RelayDesktop.State
 /-!
@@ -45,6 +46,7 @@ open LeanUI.Kit.SidebarTree
 open LeanUI.Kit.ContextMenu
 open LeanUI.Kit.CommandPalette
 open LeanUI.Kit.AppShell
+open LeanUI.Kit.Media
 open RelayDesktop
 
 -- =============================================================================
@@ -1922,6 +1924,15 @@ private def dockHeight (editorH : Nat) := 74 + editorH
 private def composerHeight (st : RelayState) (editorH : Nat) :=
   dockHeight editorH + composerExtras st
 
+/-- Prefix sums for a row-height list: `ps.size = heights.length + 1`, `ps[0] = 0`. -/
+private def rowPrefix (heights : List Nat) : Array Nat := Id.run do
+  let mut ps : Array Nat := #[0]
+  let mut y : Nat := 0
+  for h in heights do
+    y := y + h
+    ps := ps.push y
+  return ps
+
 private def threadOffset (st : RelayState) (rows : List (WidgetNode × Nat))
     (limit : Nat) : Nat := Id.run do
   let some (id, clip) := st.threadAnchor | return limit - st.threadScrollPx
@@ -1938,11 +1949,13 @@ def scrollThread (st : RelayState) (theme : Theme) (lookup : TexLookup)
   let limit := threadHeight rows - (stageH - 35 - composerHeight st editorH)
   let top := (Int.ofNat (threadOffset st rows limit) + deltaPx).toNat
   if top >= limit || (deltaPx > 0 && top + 24 >= limit) then return none
-  let mut y := 0
-  for msg in threadMessages st, (_, h) in rows do
-    if top < y + h then return some (msg.id, top - y)
-    y := y + h
-  return none
+  let ps := rowPrefix (rows.map (·.2))
+  match hitRowAtY ps top with
+  | some i =>
+    match (threadMessages st)[i]? with
+    | some msg => return some (msg.id, top - ps.getD i 0)
+    | none => return none
+  | none => return none
 
 /-- Only animate genuine appends. Replacing an optimistic send must not scroll twice. -/
 def appendedHeight (st : RelayState) (theme : Theme) (lookup : TexLookup)
@@ -2058,15 +2071,13 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
     let contentH := threadHeight builtAll
     let offset := threadOffset st builtAll (contentH - timelineH)
     -- Keep both edge rows, including a single attachment taller than the viewport.
-    let (start, visible) := Id.run do
-      let mut start := 0
-      let mut y := 0
-      let mut acc := []
-      for (node, h) in builtAll do
-        if y >= offset + timelineH then break
-        y := y + h
-        if y <= offset then start := y else acc := node :: acc
-      return (start, acc.reverse)
+    let (start, visible) :=
+      if builtAll.isEmpty then (0, [])
+      else
+        let ps := rowPrefix (builtAll.map (·.2))
+        let (first, last) := visibleRowRange ps offset timelineH 0
+        let nodes := ((builtAll.drop first).take (last - first)).map (·.1)
+        (ps.getD first 0, nodes)
 
     let timelineBody : WidgetNode :=
       if builtAll.isEmpty then

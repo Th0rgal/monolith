@@ -26,6 +26,7 @@ open LeanUI.Kit.SidebarTree
 open LeanUI.Kit.ContextMenu
 open LeanUI.Kit.CommandPalette
 open LeanUI.Kit.AppShell
+open LeanUI.Kit.ShellController
 open LeanUI.Kit.Shaper
 
 @[extern "relay_locald_request"]
@@ -546,8 +547,11 @@ inductive ScrollTarget where
   | thread | roster | composer
   deriving BEq, Inhabited
 
+instance : Inhabited ShellControllerState := ⟨{}⟩
+
 structure WindowApp where
   restoreComposerFocus : Bool := false
+  shellCtrl : ShellControllerState := {}
   textPress : Option TextPress := none
   messageLines : Array Ui.MessageLine := #[]
   messageRange : Option Ui.MessageRange := none
@@ -1358,13 +1362,15 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
   else
   match ev with
   | .time ms =>
-    ({ w with eventNowMs := ms.toNat }, none)
+    let (shell, now) := w.shellCtrl.stepClock ms.toNat
+    ({ w with shellCtrl := shell, eventNowMs := now }, none)
   | .modifiers m =>
     ({ w with mods := m }, none)
   | .windowFocus false =>
     ({ w with selectingMessage := false, textPress := none, mods := 0 }, none)
   | .pointerLeave =>
-    let w := { w with pointerInside := false, textPress := none, selectingMessage := false }
+    let w := { w with shellCtrl := w.shellCtrl.onBlurOrLeave
+                      pointerInside := false, textPress := none, selectingMessage := false }
     if w.ui.hoveredHitId.isSome then
       ({ w with ui := { w.ui with hoveredHitId := none } }, full)
     else (w, none)
@@ -1396,12 +1402,31 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
         ({ w with ui := { w.ui with favoriteTarget := none, reactionTarget := none, hoveredHitId := none } }, full)
       else (w, none)
     else if let some cm := w.ui.kitContextMenu then
-      if down then
-        let (nextCm, chosen?) := LeanUI.Kit.ContextMenu.onPointerClick cm logW logH lx ly
-        let w1 := { w with ui := { w.ui with kitContextMenu := nextCm } }
-        match chosen? with
-        | some it => (applyContextMenuChoice w1 it, full)
-        | none => (w1, full)
+      let shell0 := { w.shellCtrl with
+        contextMenuOpen := true
+        paletteOpen := w.ui.kitPalette.isOpen
+        modalOpen := false
+        activeDividerDrag := w.ui.shellLayout.resizingDivider }
+      let inside :=
+        (ContextMenu.primaryRect cm logW logH).contains lx ly
+          || (ContextMenu.secondaryRect cm logW logH).any (·.contains lx ly)
+          || (ContextMenu.tertiaryRect cm logW logH).any (·.contains lx ly)
+      if down && btn == 0x110 then
+        let (shell1, tgt) := shell0.routePointerDown inside false
+        match tgt with
+        | .swallowed =>
+          ({ w with shellCtrl := shell1, ui := { w.ui with kitContextMenu := none } }, full)
+        | .overlay =>
+          let (nextCm, chosen?) := LeanUI.Kit.ContextMenu.onPointerClick cm logW logH lx ly
+          let w1 := { w with shellCtrl := { shell1 with contextMenuOpen := nextCm.isSome }
+                             ui := { w.ui with kitContextMenu := nextCm } }
+          match chosen? with
+          | some it => (applyContextMenuChoice w1 it, full)
+          | none => (w1, full)
+        | .divider | .content => (w, none)
+      else if !down && btn == 0x110 && shell0.swallowNextPointerUp then
+        let (shell1, _) := shell0.routePointerUp
+        ({ w with shellCtrl := shell1 }, none)
       else (w, none)
     else if btn == 0x111 && down then -- Right-click opens adaptive ContextMenu (media menu on images)
       let hovered := LeanUI.hitTest rt.hitRegions px py
@@ -1537,9 +1562,22 @@ private def stepWindowEvent (rt : Runtime.RuntimeState WindowApp)
       (mods &&& 10 != 0 && (sym == 0x63 || sym == 0x43))
     let w := { w with mods := mods, textPress := none
                       messageRange := if keep || kst == .released then w.messageRange else none }
+    let shell0 := { w.shellCtrl with
+      paletteOpen := w.ui.kitPalette.isOpen
+      contextMenuOpen := w.ui.kitContextMenu.isSome
+      modalOpen := false
+      activeDividerDrag := w.ui.shellLayout.resizingDivider }
+    let (shell1, keyTgt) :=
+      if kst == .released then (shell0, ShellRouteTarget.content)
+      else shell0.routeKey true (sym == 0xff1b) (shell0.paletteOpen && !w.ui.kitPalette.preedit.isEmpty)
     if kst == .released then (w, none)
     else if w.ui.reactionTarget.isSome || w.ui.favoriteTarget.isSome then
       ({ w with ui := { w.ui with favoriteTarget := none, reactionTarget := none, hoveredHitId := none } }, full)
+    else if keyTgt == .swallowed then
+      let ui :=
+        if shell0.paletteOpen then { w.ui with kitPalette := w.ui.kitPalette.close }
+        else { w.ui with kitContextMenu := none }
+      ({ w with shellCtrl := shell1, ui := ui }, full)
     else if let some cm := w.ui.kitContextMenu then
       let (nextCm, chosen?) := LeanUI.Kit.ContextMenu.onKey cm sym
       let w1 := { w with ui := { w.ui with kitContextMenu := nextCm } }
@@ -2710,7 +2748,12 @@ private def runRelayWindow (isDark0 : Bool) (themeFd : Option UInt32) : IO Unit 
         | some v => v.frame.toList.toArray
         | none => w.atlas.toImageStore)
       (cursorShape := relayCursorShape)
-      (animationVisible := fun rt => rt.app.viewer.isSome || up || rt.app.ui.note.any (fun n => n.recording || n.playing || !n.action.isEmpty) || rt.app.mentionTask.isSome || rt.app.coasting || rt.app.sending.isSome || rt.app.followDistance > 0)
+      (animationVisible := fun rt =>
+        let sp : ScrollPhysics := { coasting := rt.app.coasting }
+        needsFrameFromShell sp {} rt.app.eventNowMs false false rt.app.ui.syncing (rt.app.followDistance > 0) false false
+          || rt.app.viewer.isSome || up
+          || rt.app.ui.note.any (fun n => n.recording || n.playing || !n.action.isEmpty)
+          || rt.app.mentionTask.isSome || rt.app.sending.isSome)
       (animationPeriodMs := fun rt => if rt.app.viewer.any (fun v => !v.failed && (v.video || v.loading)) || rt.app.coasting || rt.app.followDistance > 0 then 16 else if rt.app.ui.note.any (·.recording) then 20 else if rt.app.snapshotTask.isSome || rt.app.ui.messages.any (·.delivery == .pending) || rt.app.mentionTask.isSome || rt.app.sending.isSome || rt.app.picking.isSome || rt.app.noteTask.isSome then 80 else if rt.app.ui.note.any (fun n => n.playing) || rt.app.ui.messages.any (·.playing) then 250 else 1000)
     if let some n := rtFinal.app.ui.note then
       if !n.key.isEmpty && n.action != "send" then
