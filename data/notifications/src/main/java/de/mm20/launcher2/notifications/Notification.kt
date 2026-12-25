@@ -73,11 +73,12 @@ data class Notification(
     val progressMax: Int?
         get() = extras.getInt(NotificationCompat.EXTRA_PROGRESS_MAX).takeIf { it > 0 }
 
+    // Apps may post styled text (Spanned), for which getString() returns null.
     val title: String?
-        get() = extras.getString(NotificationCompat.EXTRA_TITLE)?.takeIf { it.isNotBlank() }
+        get() = extras.getCharSequence(NotificationCompat.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() }
 
     val text: String?
-        get() = extras.getString(NotificationCompat.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+        get() = extras.getCharSequence(NotificationCompat.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }
 
     val isGroupSummary: Boolean
         get() = flags and NotificationCompat.FLAG_GROUP_SUMMARY != 0
