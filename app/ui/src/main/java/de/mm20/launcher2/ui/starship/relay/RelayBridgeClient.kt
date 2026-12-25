@@ -43,7 +43,25 @@ data class RelayBridgeStatus(
     val serviceActive: Boolean,
     val canReconnect: Boolean,
     val pairing: RelayBridgePairing? = null,
-)
+    val queuedCount: Int = 0,
+    val lastSeenUnix: Long = 0L,
+) {
+    val isSms get() = channel.equals("SMS", ignoreCase = true)
+    val isIdle get() = isSms && status == "standby" && queuedCount == 0
+    val needsAttention get() = !connected && status != "reconnecting"
+}
+
+/** A status request can finish after a more recent, successful phone heartbeat. */
+internal fun reconcileSmsStatus(
+    snapshot: List<RelayBridgeStatus>,
+    heartbeat: RelayBridgeStatus?,
+    ageMs: Long,
+): List<RelayBridgeStatus> {
+    if (heartbeat == null || ageMs !in 0L until 45_000L) return snapshot
+    val sms = snapshot.firstOrNull { it.isSms } ?: return snapshot + heartbeat
+    if (sms.lastSeenUnix > heartbeat.lastSeenUnix || sms.status != "standby") return snapshot
+    return snapshot.map { if (it.isSms) heartbeat else it }
+}
 
 data class RelayReconnectResult(
     val ok: Boolean,
@@ -78,11 +96,79 @@ object RelayBridgeClient {
     private val _bridges = MutableStateFlow<List<RelayBridgeStatus>>(emptyList())
     val bridges: StateFlow<List<RelayBridgeStatus>> = _bridges.asStateFlow()
 
+    private var lastHeartbeat: RelayBridgeStatus? = null
+    private var heartbeatAtMs = 0L
+
+    @Synchronized
+    internal fun onSmsHeartbeat(mobile: JSONObject, canSend: Boolean) {
+        val status = parseBridge(mobile)
+        if (!status.isSms) return
+        val current = if (canSend) status else status.copy(
+            status = "permission", connected = false, detail = "Allow SMS sending in Android settings",
+        )
+        lastHeartbeat = current
+        heartbeatAtMs = android.os.SystemClock.elapsedRealtime()
+        val previous = _bridges.value
+        _bridges.value = if (previous.any { it.isSms }) previous.map { if (it.isSms) current else it }
+            else previous + current
+    }
+
+    @Synchronized
+    private fun publishStatus(snapshot: List<RelayBridgeStatus>): List<RelayBridgeStatus> {
+        val updated = reconcileSmsStatus(snapshot, lastHeartbeat,
+            android.os.SystemClock.elapsedRealtime() - heartbeatAtMs)
+        _bridges.value = updated
+        return updated
+    }
+
     fun refreshStatusAsync(context: Context) {
         val appContext = context.applicationContext
         scope.launch {
-            runCatching { fetchStatusBlocking(appContext) }
+            val result = runCatching { fetchStatusBlocking(appContext) }
                 .onFailure { Log.d(TAG, "status refresh error: ${it.javaClass.simpleName}") }
+            RelayHealth.report("gateway", if (result.getOrNull() == null) "Cannot reach Relay gateway" else null)
+            runCatching { RelayHealth.check(appContext) }
+        }
+    }
+
+    internal fun receipt(context: Context, key: String, channel: String): String? {
+        val config = RelayGateway.loadConfig(context) ?: return null
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = RelayGateway.openGet(
+                url = "${config.baseUrl}/api/relay/receipt?client_message_id=${Uri.encode(key)}",
+                token = config.token, acceptJson = true,
+            )
+            if (conn.responseCode != 200) return null
+            val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            if (!obj.optBoolean("ok") || obj.optString("channel") != channel ||
+                obj.optString("client_message_id") != key) return null
+            obj.optNonNullString("msg_id").takeIf { it.isNotBlank() }?.let { "${channel.lowercase()}:out:$it" }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    internal fun mentionMembers(context: Context, jid: String): List<RelayMember> {
+        val config = RelayGateway.loadConfig(context) ?: return emptyList()
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = RelayGateway.openGet(
+                url = "${config.baseUrl}/api/relay/mentions?chat_jid=${Uri.encode(jid)}",
+                token = config.token, acceptJson = true,
+            )
+            if (conn.responseCode != 200) return emptyList()
+            val rows = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).getJSONArray("members")
+            List(rows.length()) { i ->
+                val row = rows.getJSONObject(i)
+                RelayMember(row.getString("name"), row.getString("handle"), row.optString("recipient"))
+            }
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn?.disconnect()
         }
     }
 
@@ -98,8 +184,8 @@ object RelayBridgeClient {
             if (conn.responseCode !in 200..299) return null
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val parsed = parseStatusJson(body)
-            _bridges.value = parsed
-            parsed
+            if (parsed.isEmpty()) return null
+            publishStatus(parsed)
         } catch (t: Throwable) {
             Log.d(TAG, "status fetch failed: ${t.javaClass.simpleName}")
             null
@@ -184,7 +270,24 @@ object RelayBridgeClient {
         }
     }
 
-    /** Sends or removes an emoji reaction via DGX Spark `POST /api/relay/react` (currently Signal). */
+    fun editMessageBlocking(context: Context, message: RelayMessage, peer: String, text: String) = runCatching {
+        val config = RelayGateway.loadConfig(context) ?: error("Gateway not configured")
+        val payload = JSONObject().apply {
+            put("channel", message.channel.code)
+            put("chat_jid", peer)
+            put("target_msg_id", message.gatewayId.orEmpty())
+            put("target_ts_ms", message.timestamp)
+            put("original", message.body)
+            put("text", text)
+        }
+        val (code, raw) = postRelayText("${config.baseUrl}/api/relay/edit", config.token, payload.toString())
+        if (code !in 200..299) error(parseErrorDetail(raw).ifBlank { "Edit failed (HTTP $code)" })
+        val result = JSONObject(raw)
+        check(result.optBoolean("ok")) { "Edit unconfirmed" }
+        RelayStore.applyConfirmedEdit(context, message, text, result.getLong("ts") * 1000, result.getString("target_msg_id"))
+    }
+
+    /** Sends or removes an emoji reaction via DGX Spark `POST /api/relay/react` (Signal and Telegram). */
     fun sendReactionBlocking(
         context: Context,
         channelCode: String,
@@ -194,6 +297,9 @@ object RelayBridgeClient {
         remove: Boolean = false,
         senderHint: String = "",
         bodyHint: String = "",
+        targetFromMe: Boolean = false,
+        targetMsgId: String = "",
+        chatName: String = "",
     ): Result<Unit> {
         val config = RelayGateway.loadConfig(context)
             ?: return Result.failure(IllegalStateException("Gateway not configured"))
@@ -217,14 +323,19 @@ object RelayBridgeClient {
                 put("remove", remove)
                 put("sender_hint", senderHint.trim())
                 put("body_hint", bodyHint.trim().take(120))
+                put("target_from_me", targetFromMe)
+                put("target_msg_id", targetMsgId)
+                put("chat_name", chatName)
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
             val code = conn.responseCode
             if (code in 200..299) {
+                val response = conn.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+                if (!response.optBoolean("ok", channelCode == "SG")) error("Reaction not confirmed")
                 Result.success(Unit)
             } else {
                 val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                Result.failure(IllegalStateException(err.take(180).ifBlank { "HTTP $code" }))
+                Result.failure(IllegalStateException(parseErrorDetail(err).ifBlank { "HTTP $code" }))
             }
         } catch (t: Throwable) {
             Result.failure(t)
@@ -243,17 +354,27 @@ object RelayBridgeClient {
         text: String,
         replyToSender: String = "",
         replyToText: String = "",
+        mentions: List<RelayTag> = emptyList(),
+        clientId: String = "",
     ): RelaySendResult {
         val config = RelayGateway.loadConfig(context)
             ?: return RelaySendResult(ok = false, channel = channelCode, error = "Gateway not configured")
         val uncertain = "Send unconfirmed. Check the conversation before retrying."
         return try {
             val payload = JSONObject().apply {
+                if (clientId.isNotBlank()) put("client_message_id", clientId)
                 put("channel", channelCode.uppercase())
                 put("chat_jid", chatJid.trim())
                 put("phone_or_handle", phoneOrHandle.trim())
                 put("raw_title", rawTitle.trim())
                 put("text", text)
+                if (mentions.isNotEmpty()) put("mentions", org.json.JSONArray().apply {
+                    for (tag in mentions) put(JSONObject().apply {
+                        put("start", tag.start)
+                        put("handle", tag.handle)
+                        put("recipient", tag.recipient)
+                    })
+                })
                 if (replyToSender.isNotBlank()) put("reply_to_sender", replyToSender.trim())
                 if (replyToText.isNotBlank()) put("reply_to_text", replyToText.trim().take(240))
             }
@@ -264,7 +385,7 @@ object RelayBridgeClient {
                 return RelaySendResult(
                     ok = false,
                     channel = channelCode,
-                    error = if (code in 400..499) parseErrorDetail(raw).ifBlank { "HTTP $code" }
+                    error = if (code in listOf(400,401,403,404,413,422)) parseErrorDetail(raw).ifBlank { "HTTP $code" }
                         else "$uncertain (HTTP $code)",
                 )
             }
@@ -281,7 +402,7 @@ object RelayBridgeClient {
                 ts = obj.optLong("ts", 0L),
             )
         } catch (e: RelayConnectionException) {
-            RelaySendResult(false, channelCode, error = e.message.orEmpty())
+            RelaySendResult(false, channelCode, error = "Offline before dispatch")
         } catch (e: Exception) {
             RelaySendResult(false, channelCode, error = uncertain)
         }
@@ -419,26 +540,27 @@ object RelayBridgeClient {
             val out = ArrayList<RelayBridgeStatus>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val pairingObj = obj.optJSONObject("pairing")
-                out.add(
-                    RelayBridgeStatus(
-                        channel = obj.optNonNullString("channel"),
-                        label = obj.optNonNullString("label"),
-                        status = obj.optNonNullString("status"),
-                        connected = obj.optBoolean("connected", false),
-                        detail = obj.optNonNullString("detail"),
-                        account = obj.optNonNullString("account"),
-                        serviceActive = obj.optBoolean("service_active", false),
-                        canReconnect = obj.optBoolean("can_reconnect", true),
-                        pairing = pairingObj?.let(::parsePairingObj),
-                    ),
-                )
+                out.add(parseBridge(obj))
             }
             out
         } catch (_: Throwable) {
             emptyList()
         }
     }
+
+    private fun parseBridge(obj: JSONObject) = RelayBridgeStatus(
+        channel = obj.optNonNullString("channel"),
+        label = obj.optNonNullString("label"),
+        status = obj.optNonNullString("status"),
+        connected = obj.optBoolean("connected", false),
+        detail = obj.optNonNullString("detail"),
+        account = obj.optNonNullString("account"),
+        serviceActive = obj.optBoolean("service_active", false),
+        canReconnect = obj.optBoolean("can_reconnect", true),
+        pairing = obj.optJSONObject("pairing")?.let(::parsePairingObj),
+        queuedCount = obj.optInt("queued_count", 0),
+        lastSeenUnix = obj.optLong("last_seen_unix", 0L),
+    )
 
     private fun parsePairingObj(obj: JSONObject): RelayBridgePairing = RelayBridgePairing(
         channel = obj.optNonNullString("channel"),
@@ -486,6 +608,8 @@ object RelayBridgeClient {
         filename: String,
         mimeType: String,
         caption: String = "",
+        voiceSeconds: Int = 0,
+        clientId: String = "",
     ): RelaySendResult {
         val config = RelayGateway.loadConfig(context)
             ?: return RelaySendResult(ok = false, channel = channelCode, error = "Gateway not configured")
@@ -509,6 +633,7 @@ object RelayBridgeClient {
             }
             val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
             val payload = JSONObject().apply {
+                if (clientId.isNotBlank()) put("client_message_id", clientId)
                 put("channel", channelCode.uppercase())
                 put("chat_jid", chatJid.trim())
                 put("phone_or_handle", phoneOrHandle.trim())
@@ -516,9 +641,16 @@ object RelayBridgeClient {
                 put("filename", filename)
                 put("mime", mimeType)
                 put("caption", caption.trim())
+                if (voiceSeconds > 0) put("voice_seconds", voiceSeconds)
                 put("data_b64", b64)
             }
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+            val bytes = payload.toString().toByteArray(Charsets.UTF_8)
+            conn.instanceFollowRedirects = false
+            conn.setFixedLengthStreamingMode(bytes.size)
+            try { conn.connect() } catch (_: java.io.IOException) {
+                return RelaySendResult(false, channelCode, error = "Offline before dispatch")
+            }
+            conn.outputStream.use { it.write(bytes) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
@@ -526,12 +658,15 @@ object RelayBridgeClient {
                 return RelaySendResult(
                     ok = false,
                     channel = channelCode,
-                    error = parseErrorDetail(raw).ifBlank { "HTTP $code" },
+                    error = if (code >= 500 || code == 408) "Attachment unconfirmed" else if (code == 404) {
+                        "Relay upload service unavailable. Your attachment is still in the draft."
+                    } else parseErrorDetail(raw).ifBlank { "HTTP $code" },
                 )
             }
             val obj = JSONObject(raw)
             RelaySendResult(
-                ok = obj.optBoolean("ok", true),
+                ok = obj.optBoolean("ok", false),
+                error = if (obj.optBoolean("ok", false)) "" else "Attachment unconfirmed",
                 channel = obj.optNonNullString("channel").ifBlank { channelCode },
                 chatJid = obj.optNonNullString("chat_jid"),
                 msgId = obj.optNonNullString("msg_id"),
@@ -541,7 +676,7 @@ object RelayBridgeClient {
             RelaySendResult(
                 ok = false,
                 channel = channelCode,
-                error = t.message ?: t.javaClass.simpleName,
+                error = "Attachment unconfirmed",
             )
         } finally {
             conn?.disconnect()
@@ -552,19 +687,13 @@ object RelayBridgeClient {
      * Copies a user-picked [Uri] into `relay_media/`, sends it over DGX Spark when supported
      * (`WA`/`SG`/`TG`), or opens a targeted Android `ACTION_SEND` handoff for SMS/MMS only.
      */
-    fun sendAttachmentBlocking(
-        context: Context,
-        contactId: Long,
-        identity: RelayIdentity,
-        uri: Uri,
-        caption: String = "",
-    ): Pair<Boolean, String?> {
+    internal fun prepareAttachment(context: Context, uri: Uri, voiceSeconds: Int = 0): RelayOutbox.Media {
         val appContext = context.applicationContext
         val rawName = queryDisplayName(appContext, uri)
         val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifBlank { "file_${System.currentTimeMillis()}" }
-        val mime = appContext.contentResolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        val mime = if (voiceSeconds > 0) "audio/ogg" else appContext.contentResolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
         val mediaDir = File(appContext.filesDir, "relay_media").apply { mkdirs() }
-        val dst = File(mediaDir, "out_${System.currentTimeMillis()}_$safeName")
+        val dst = File(mediaDir, "out_${java.util.UUID.randomUUID()}_$safeName")
         val copied = runCatching {
             appContext.contentResolver.openInputStream(uri)?.use { input ->
                 dst.outputStream().use { output ->
@@ -579,56 +708,53 @@ object RelayBridgeClient {
                     }
                     if (total > 15 * 1024 * 1024) {
                         dst.delete()
-                        return false to "File exceeds 15 MB limit"
+                        throw IllegalArgumentException("File exceeds 15 MB limit")
                     }
                 }
             } != null && dst.length() > 0L
         }.getOrDefault(false)
         if (!copied) {
             dst.delete()
-            return false to "Could not read selected file"
+            throw IllegalArgumentException("Could not read selected file or file exceeds 15 MB")
         }
 
         val kind = mimeToKind(mime)
-        val bodyLabel = caption.trim().ifBlank {
-            when (kind) {
+        return RelayOutbox.Media(dst.absolutePath, safeName, mime, "", voiceSeconds, kind)
+    }
+
+    internal fun attachmentLabel(media: RelayOutbox.Media): String {
+        return media.caption.trim().ifBlank {
+            when (media.kind) {
                 RelayAttachments.Kind.IMAGE -> "📷 Photo"
                 RelayAttachments.Kind.VIDEO -> "🎬 Video"
-                RelayAttachments.Kind.AUDIO -> "🎤 Audio"
-                else -> "📄 $rawName"
+                RelayAttachments.Kind.AUDIO -> if (media.seconds > 0) "🎤 Voice message" else "🎤 Audio"
+                else -> "📄 ${media.filename}"
             }
         }
 
+    }
+
+    fun sendAttachmentBlocking(
+        context: Context,
+        contactId: Long,
+        identity: RelayIdentity,
+        uri: Uri,
+        caption: String = "",
+        voiceSeconds: Int = 0,
+    ): Pair<Boolean, String?> {
+        val appContext = context.applicationContext
+        val media = try { prepareAttachment(appContext, uri, voiceSeconds).copy(caption = caption) }
+            catch (e: Exception) { return false to e.message }
+        val mime = media.mime
+        val dst = File(media.path)
         if (identity.channel != RelayChannel.SMS) {
-            val chatJid = identity.externalKey.ifBlank { identity.conversationKey }
-            val res = sendMediaBlocking(
-                context = appContext,
-                channelCode = identity.channel.code,
-                chatJid = chatJid,
-                phoneOrHandle = identity.phoneOrHandle,
-                rawTitle = identity.rawTitle,
-                file = dst,
-                filename = safeName,
-                mimeType = mime,
-                caption = caption,
-            )
-            if (!res.ok) {
-                dst.delete()
-                return false to res.error.ifBlank { "Attachment delivery unconfirmed" }
-            }
-            // Never offer to resend an accepted upload if writing local history fails.
-            runCatching {
-                RelayStore.recordOutgoingMessage(
-                    context = appContext,
-                    contactId = contactId,
-                    channel = identity.channel,
-                    conversationKey = identity.conversationKey,
-                    body = bodyLabel,
-                    kind = kind,
-                    mediaPath = dst.absolutePath,
-                )
-            }.onFailure { Log.w(TAG, "Local attachment history update failed", it) }
-            return true to null
+            return runCatching {
+                kotlinx.coroutines.runBlocking {
+                    RelayOutbox.enqueue(appContext, contactId, identity, attachmentLabel(media), "", "",
+                        media = media).await()
+                }
+                true to null
+            }.getOrElse { false to "Could not save attachment" }
         }
 
         // SMS attachments still require the system MMS app.

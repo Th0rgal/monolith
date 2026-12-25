@@ -8,6 +8,57 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RelayCoreUnitTest {
+    @Test
+    fun callNotificationsRequireDirectionOrMissedEvidence() {
+        assertNull(RelayCalls.label("Outgoing voice call", false, false, false))
+        assertNull(RelayCalls.label("Ongoing call", false, false, false))
+        assertEquals("Missed video call", RelayCalls.label("Appel vidéo manqué", false, false, false))
+        assertEquals("Incoming voice call", RelayCalls.label("", false, true, false))
+        assertEquals("Missed call", RelayCalls.label("", true, false, false))
+    }
+
+    @Test
+    fun incomingSmsAlertsSkipReadSentAndBackfilledRows() {
+        assertTrue(shouldAlertSms(100, false, false, false))
+        assertFalse(shouldAlertSms(100, true, false, false))
+        assertFalse(shouldAlertSms(100, false, true, false))
+        assertFalse(shouldAlertSms(100, false, false, true))
+        assertFalse(shouldAlertSms(900001, false, false, false))
+    }
+
+    @Test
+    fun persistentOutageWarnsOnceAndCanWarnAgainAfterRecovery() {
+        assertFalse(shouldWarnConnection(29_999, "offline", ""))
+        assertTrue(shouldWarnConnection(30_000, "offline", ""))
+        assertFalse(shouldWarnConnection(60_000, "offline", "offline"))
+        assertFalse(shouldWarnConnection(60_000, "", "offline"))
+        assertTrue(shouldWarnConnection(30_000, "offline", ""))
+    }
+
+    @Test
+    fun onlyWhatsAppStatusIsExcluded() {
+        assertTrue(isWhatsAppStatus(RelayChannel.WHATSAPP, " Status@Broadcast "))
+        assertFalse(isWhatsAppStatus(RelayChannel.TELEGRAM, "status@broadcast"))
+        for (jid in listOf("123@broadcast", "123@g.us", "123@lid", "123@s.whatsapp.net")) {
+            assertFalse(isWhatsAppStatus(RelayChannel.WHATSAPP, jid))
+        }
+    }
+
+
+    @Test
+    fun followMeasuredBottomOnlyWhilePinned() {
+        val follow = ThreadFollow()
+        assertEquals(ThreadFollow.Action.Wait, follow.action(false, true))
+        follow.ready = true
+        assertEquals(ThreadFollow.Action.Wait, follow.action(false, false))
+        assertEquals(ThreadFollow.Action.Scroll, follow.action(false, true))
+        assertEquals(ThreadFollow.Action.Wait, follow.action(true, true))
+        follow.pinned = false
+        assertEquals(ThreadFollow.Action.Wait, follow.action(false, true))
+        assertEquals(ThreadFollow.Action.Wait, follow.action(true, false))
+        assertEquals(ThreadFollow.Action.Pin, follow.action(false, false))
+    }
+
 
     private fun msg(
         id: Long,
@@ -129,6 +180,10 @@ class RelayCoreUnitTest {
             ),
         )
 
+        val status = items[1].copy(chatJid = "status@broadcast")
+        assertNull(RelayMediaClient.match(status.senderJid, status.tsUnix, listOf(status), now = { nowMs }))
+        assertNull(RelayMediaClient.matchByTime(status.tsUnix, listOf(status), now = { nowMs }))
+
         val matchedSg = RelayMediaClient.match("group:abc123", 1_795_945_948_000L, items, now = { nowMs })
         assertNotNull(matchedSg)
         assertEquals("sg_1_100", matchedSg?.msgId)
@@ -208,5 +263,109 @@ class RelayCoreUnitTest {
         assertEquals("SMS", parsedSms[0].channel)
         assertTrue(parsedSms[0].fromMe)
         assertEquals("Sent from mobile", parsedSms[0].text)
+    }
+
+    @Test
+    fun localReactionBelongsOnlyToItsTargetAndCanBeRemovedAcrossChannels() {
+        for (channel in RelayChannel.entries) {
+            val messages = listOf(msg(1, "same", channel = channel), msg(2, "same", channel = channel))
+            val mine = RelayReactionEntry(2L, "Me", "❤️", true, 123L)
+            val other = RelayReactionEntry(2L, "Alice", "❤️", false, 124L)
+            val added = RelayReactions.processThreadReactions(messages, mapOf(2L to listOf(mine, other)))
+            assertEquals(mapOf(2L to setOf("❤️")), added.myReactionsByMessageId)
+            assertEquals(mapOf(2L to listOf("❤️" to 2)), added.reactionsByMessageId)
+            val removed = RelayReactions.processThreadReactions(messages, mapOf(2L to listOf(other)))
+            assertTrue(removed.myReactionsByMessageId.isEmpty())
+            assertEquals(mapOf(2L to listOf("❤️" to 1)), removed.reactionsByMessageId)
+        }
+    }
+
+    @Test
+    fun mergedContactSearchFindsSmsAliasAndFormattedNumber() {
+        val identities = listOf(
+            RelayIdentity(1, 1, RelayChannel.SIGNAL, "conv1", "Alex"),
+            RelayIdentity(2, 1, RelayChannel.SMS, "conv2", "Alex Mobile", "+33 6 12 34 56 78"),
+        )
+        val contact = RelayContact(1, "Alex", identities, null, 0, false)
+        assertTrue(contact.matchesContactQuery("mobile"))
+        assertTrue(contact.matchesContactQuery("612-3456"))
+        assertFalse(contact.matchesContactQuery("Other"))
+        val channels = RelayStore.canonicalIdentitiesByChannel(identities, null)
+        assertEquals(listOf(RelayChannel.SIGNAL, RelayChannel.SMS), channels.map { it.channel })
+        assertEquals("+33 6 12 34 56 78", channels.last().phoneOrHandle)
+    }
+
+    @Test
+    fun smsStandbyWarnsEvenWithoutQueuedSends() {
+        val idle = RelayBridgeClient.parseStatusJson(
+            """{"bridges":[{"channel":"SMS","status":"standby","connected":false,"last_seen_unix":101,"queued_count":0}]}""",
+        ).single()
+        assertTrue(idle.needsAttention)
+        assertEquals(101L, idle.lastSeenUnix)
+        assertTrue(idle.copy(queuedCount = 1).needsAttention)
+        assertTrue(idle.copy(status = "permission").needsAttention)
+        assertTrue(idle.copy(channel = "TG", status = "offline").needsAttention)
+    }
+
+    @Test
+    fun freshSmsHeartbeatWinsOverLateStandbyButExpires() {
+        val old = RelayBridgeStatus("SMS", "Mobile SMS", "standby", false, "", "", false, false, lastSeenUnix = 100L)
+        val fresh = old.copy(status = "connected", connected = true, lastSeenUnix = 150L)
+        val signal = old.copy(channel = "SG", status = "offline")
+        assertEquals(listOf(fresh, signal), reconcileSmsStatus(listOf(old, signal), fresh, 10L))
+        assertEquals(listOf(old), reconcileSmsStatus(listOf(old), fresh, 45_000L))
+        val newer = old.copy(lastSeenUnix = 151L, queuedCount = 2)
+        assertEquals(listOf(newer), reconcileSmsStatus(listOf(newer), fresh, 100L))
+    }
+
+    @Test
+    fun composerOffersSmsBeforeFirstTextAndKeepsRealSmsRoute() {
+        val wa = RelayIdentity(1, 1, RelayChannel.WHATSAPP, "Alice", "Alice", "", "33612345678:4@s.whatsapp.net")
+        val tg = RelayIdentity(2, 1, RelayChannel.TELEGRAM, "tg:123456789", "Alice", "33612345678")
+        val sg = RelayIdentity(3, 1, RelayChannel.SIGNAL, "+447700900123", "Alice")
+        val contact = RelayContact(1, "Alice", listOf(wa, tg, sg), null, 0, false)
+        val options = contact.replyIdentities()
+        assertEquals(wa, options.first())
+        assertEquals(listOf("+33612345678", "+447700900123"),
+            options.filter { it.channel == RelayChannel.SMS }.map { it.phoneOrHandle })
+        assertEquals(3, contact.identities.size)
+        val sms = RelayIdentity(4, 1, RelayChannel.SMS, "33612345678", "Alice", "+33 6 12 34 56 78")
+        val updated = contact.copy(identities = listOf(wa, tg, sms)).replyIdentities()
+        assertEquals(sms, updated.single { it.channel == RelayChannel.SMS })
+        assertEquals("+33612345678", directSmsNumber(tg))
+    }
+
+    @Test
+    fun smsNeverUsesGroupIdsUsernamesOrOpaqueAccountsAsNumbers() {
+        val wa = RelayIdentity(1, 1, RelayChannel.WHATSAPP, "Alice", "Alice")
+        assertNull(directSmsNumber(wa.copy(externalKey = "123456789@g.us", phoneOrHandle = "33612345678")))
+        assertNull(directSmsNumber(wa.copy(externalKey = "987654321@lid", phoneOrHandle = "987654321")))
+        assertEquals("+33612345678", directSmsNumber(wa.copy(externalKey = "987654321@lid", phoneOrHandle = "33612345678")))
+        assertNull(directSmsNumber(wa.copy(channel = RelayChannel.TELEGRAM, externalKey = "tg:123456789", phoneOrHandle = "123456789")))
+        assertNull(directSmsNumber(wa.copy(channel = RelayChannel.SIGNAL, externalKey = "group:abc", phoneOrHandle = "33612345678")))
+        assertNull(directSmsNumber(wa.copy(channel = RelayChannel.SIGNAL, externalKey = "abc1234-56789", phoneOrHandle = "123456789")))
+        assertNull(directSmsNumber(wa.copy(phoneOrHandle = "@alice123456789")))
+    }
+
+    @Test
+    fun editSyncPreservesExactMessageId() {
+        val event = RelayTextSync.parseMessagesJson(
+            """[{"msg_id":"relay-edit:1:tg:out:9","channel":"TG","chat_jid":"tg:123","ts_unix":1770000010,"from_me":true,"text":"updated","edited_target_ts":1770000000,"edited_target_id":"tg:out:9"}]""",
+        ).single()
+        assertTrue(event.fromMe)
+        assertEquals("tg:out:9", event.editedTargetId)
+        assertEquals(1770000000L, event.editedTargetTs)
+        assertEquals("updated", event.text)
+    }
+
+    @Test
+    fun telegramReactionSyncPreservesExactTargetAndDirection() {
+        val event = RelayTextSync.parseMessagesJson(
+            """[{"msg_id":"tg:react:100:123:9","channel":"TG","chat_jid":"tg:123","ts_unix":1770000010,"from_me":true,"reaction_emoji":"❤️","reaction_remove":true,"reaction_target_ts":1770000000,"reaction_target_id":"tg:123:9","reaction_target_body":"Hello","reaction_target_from_me":false}]""",
+        ).single()
+        assertTrue(event.reactionRemove)
+        assertEquals("tg:123:9", event.reactionTargetId)
+        assertEquals("Hello", event.reactionTargetBody)
+        assertEquals(false, event.reactionTargetFromMe)
     }
 }

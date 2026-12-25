@@ -38,7 +38,13 @@ object RelayAttachments {
         AVAILABLE("available"),
         OPENED("opened"),
         PURGED("purged"),
+        QUEUED("queued"),
+        SENDING("sending"),
+        FAILED("failed"),
+        UNCONFIRMED("unconfirmed"),
         FINAL("final");
+
+        val isLocalSend get() = this == QUEUED || this == SENDING || this == FAILED || this == UNCONFIRMED
 
         companion object {
             fun fromDb(value: String?): State =
@@ -171,6 +177,8 @@ object RelayAttachments {
 
     private val PLAIN_TEXT = Attachment(Kind.TEXT, Ephemeral.NONE, State.FINAL)
 
+    const val MISSED_VIEW_ONCE = "① View-once media · Preview unavailable"
+
     fun classify(
         channel: RelayChannel,
         text: String?,
@@ -222,6 +230,10 @@ object RelayAttachments {
 
         if (channel != RelayChannel.WHATSAPP) {
             return PLAIN_TEXT
+        }
+
+        if (trimmed == MISSED_VIEW_ONCE) {
+            return Attachment(Kind.IMAGE, Ephemeral.VIEW_ONCE, State.PLACEHOLDER)
         }
 
         // Handle bracket tags synced from wa-memory ([Image], [Video], [Document], etc.)

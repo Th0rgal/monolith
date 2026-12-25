@@ -183,10 +183,13 @@ object RelayMobilePeerServer {
                 if (alreadySent) {
                     return true to "already_sent"
                 }
+                val pending = "sending:$idempotencyKey"
+                if (prefs.contains(pending)) return false to "SMS unconfirmed"
+                if (!prefs.edit().putBoolean(pending, true).commit()) return false to "SMS storage unavailable"
                 return try {
                     transmitCellularSms(context, cleanPhone, cleanText)
-                    prefs.edit().putString(KEY_DEDUP_IDS, nextCsv).apply()
-                    recordLocalSentSms(context, cleanPhone, chatName, cleanText)
+                    prefs.edit().putString(KEY_DEDUP_IDS, nextCsv).remove(pending).commit()
+                    recordLocalSentSms(context, cleanPhone, chatName, cleanText, idempotencyKey)
                     true to ""
                 } catch (t: Throwable) {
                     false to (t.message ?: t.javaClass.simpleName)
@@ -213,12 +216,12 @@ object RelayMobilePeerServer {
         }
     }
 
-    private fun recordLocalSentSms(context: Context, toPhone: String, chatName: String, text: String) {
+    private fun recordLocalSentSms(context: Context, toPhone: String, chatName: String, text: String, clientId: String = "") {
         val digits = normalizePhoneDigits(toPhone)
         val resolved = RelayAvatars.resolveNameByPhone(context, toPhone).orEmpty()
         val displayTitle = sanitizeDisplayName(chatName).ifBlank { resolved.ifBlank { toPhone } }
         val tsMs = System.currentTimeMillis()
-        RelayStore.insertOutgoingMessage(
+        RelayStore.insertSyncedMessage(
             context = context,
             channel = RelayChannel.SMS,
             chatJid = digits.ifBlank { toPhone },
@@ -227,6 +230,7 @@ object RelayMobilePeerServer {
             sender = "Thomas",
             body = text,
             timestampMs = tsMs,
+            clientId = clientId,
             refresh = true,
         )
     }
@@ -344,6 +348,12 @@ object RelayMobilePeerServer {
                         200,
                         JSONObject().put("ok", true).put("favorites", arr),
                     )
+                }
+
+                method == "POST" && path == "/relay/peer/visibility" -> {
+                    val changes = JSONObject(bodyText)
+                    writeJsonResponse(sock, 200, JSONObject().put("ok", true)
+                        .put("visibility", RelayStore.exchangeVisibility(ctx, changes)))
                 }
 
                 method == "POST" && path == "/relay/peer/favorites" -> {

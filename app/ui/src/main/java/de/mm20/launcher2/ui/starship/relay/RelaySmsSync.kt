@@ -38,15 +38,41 @@ object RelaySmsSync {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlight = AtomicBoolean(false)
+    private val observerStarted = AtomicBoolean(false)
+    private val observer by lazy {
+        object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                scope.launch {
+                    // Local receipt must not wait on a stalled gateway upload.
+                    runCatching { syncLocalTelephonySms(app) }
+                        .onFailure { RelayHealth.report("inbox", "Cannot read SMS inbox") }
+                    syncAsync(app)
+                }
+            }
+        }
+    }
+    private lateinit var app: Context
     private val loopStarted = AtomicBoolean(false)
 
     fun startPeriodicBridgeLoop(context: Context) {
         val appContext = context.applicationContext
         if (!loopStarted.compareAndSet(false, true)) return
+        app = appContext
         scope.launch {
+            var nextTextSync = 0L
             while (true) {
+                // Source apps can collapse or omit notifications while the inbox is closed.
+                val now = android.os.SystemClock.elapsedRealtime()
+                val problems = RelayHealth.issues.value
+                if (now >= nextTextSync || "gateway" in problems || "texts" in problems ||
+                    RelayBridgeClient.bridges.value.any { it.needsAttention }) {
+                    RelayBridgeClient.refreshStatusAsync(appContext)
+                    RelayTextSync.syncFastAsync(appContext)
+                    nextTextSync = now + 60_000L
+                }
                 runCatching { syncBlocking(appContext, pushGateway = true) }
                     .onFailure { Log.d(TAG, "periodic sms bridge error: ${it.javaClass.simpleName}") }
+                runCatching { RelayHealth.check(appContext) }
                 delay(BRIDGE_HEARTBEAT_INTERVAL_MS)
             }
         }
@@ -58,7 +84,12 @@ object RelaySmsSync {
         scope.launch {
             runCatching {
                 RelayMobilePeerServer.refreshMeshListener()
+                // Link callbacks can precede usable DNS during Wi-Fi/cellular handover.
+                delay(2_000L)
+                RelayBridgeClient.refreshStatusAsync(appContext)
+                RelayTextSync.syncFastAsync(appContext)
                 syncBlocking(appContext, pushGateway = true)
+                RelayHealth.check(appContext)
             }.onFailure { Log.d(TAG, "onNetworkAvailable sync error: ${it.javaClass.simpleName}") }
         }
     }
@@ -76,23 +107,39 @@ object RelaySmsSync {
     fun syncBlocking(context: Context, pushGateway: Boolean = true) {
         if (!inFlight.compareAndSet(false, true)) return
         try {
-            syncLocalTelephonySms(context)
+            runCatching { syncLocalTelephonySms(context) }
+                .onFailure { RelayHealth.report("inbox", "Cannot read SMS inbox") }
             if (pushGateway) {
-                pushGatewaySmsAndDrainOutbox(context)
+                val ok = runCatching { pushGatewaySmsAndDrainOutbox(context) }.getOrDefault(false)
+                RelayHealth.report("upload", if (ok) null else "SMS upload failed · retrying")
             }
         } finally {
             inFlight.set(false)
         }
     }
 
-    private fun syncLocalTelephonySms(context: Context) {
+    /** Backfill on first use of the SMS filter. Keep the gateway's push cursor independent. */
+    fun loadHistory(context: Context) {
+        syncLocalTelephonySms(context, includeHistory = true)
+    }
+
+    @Synchronized
+    private fun syncLocalTelephonySms(context: Context, includeHistory: Boolean = false) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+            RelayHealth.report("inbox", "Allow SMS access in Android settings")
             return
+        }
+        if (::app.isInitialized && !observerStarted.get()) {
+            runCatching { context.contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer) }
+                .onSuccess { observerStarted.set(true) }
         }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val nowMs = System.currentTimeMillis()
         val storedSince = prefs.getLong(KEY_SINCE_MS, 0L)
-        val effectiveSince = if (storedSince > 0L) {
+        val backfill = includeHistory && !prefs.getBoolean("historyImported", false)
+        val effectiveSince = if (backfill) {
+            0L
+        } else if (storedSince > 0L) {
             (storedSince - OVERLAP_MS).coerceAtLeast(0L)
         } else {
             (nowMs - INITIAL_WINDOW_MS).coerceAtLeast(0L)
@@ -104,6 +151,7 @@ object RelaySmsSync {
             Telephony.Sms.DATE,
             Telephony.Sms.TYPE,
             Telephony.Sms.READ,
+            Telephony.Sms._ID,
         )
         val selection = "${Telephony.Sms.DATE} > ? AND ${Telephony.Sms.TYPE} IN (?, ?)"
         val selectionArgs = arrayOf(
@@ -112,76 +160,49 @@ object RelaySmsSync {
             Telephony.Sms.MESSAGE_TYPE_SENT.toString(),
         )
 
-        data class SmsRow(
-            val address: String,
-            val body: String,
-            val dateMs: Long,
-            val type: Int,
-            val read: Boolean,
-        )
-
-        val rows = mutableListOf<SmsRow>()
-        context.contentResolver.query(
-            Telephony.Sms.CONTENT_URI,
-            projection,
-            selection,
-            selectionArgs,
-            "${Telephony.Sms.DATE} DESC",
-        )?.use { cursor ->
-            while (cursor.moveToNext() && rows.size < MAX_ROWS) {
-                val address = cursor.getString(0)?.trim().orEmpty()
-                val body = cursor.getString(1)?.trim().orEmpty()
-                val dateMs = cursor.getLong(2)
-                val type = cursor.getInt(3)
-                val read = cursor.getInt(4) == 1
-                if (address.isNotEmpty() && body.isNotEmpty() && dateMs > 0L) {
-                    rows.add(SmsRow(address, body, dateMs, type, read))
-                }
-            }
-        }
-
-        if (rows.isEmpty()) return
-
+        val names = mutableMapOf<String, String>()
         var insertedAny = false
         var maxDateMs = storedSince
-
-        for (row in rows.asReversed()) {
-            if (row.dateMs > maxDateMs) maxDateMs = row.dateMs
-            val digits = normalizePhoneDigits(row.address)
-            val resolvedName = RelayAvatars.resolveNameByPhone(context, row.address).orEmpty()
-            val chatKey = digits.ifBlank { row.address }
-
-            val inserted = if (row.type == Telephony.Sms.MESSAGE_TYPE_SENT) {
-                RelayStore.insertOutgoingMessage(
-                    context = context,
-                    channel = RelayChannel.SMS,
-                    chatJid = chatKey,
-                    chatPhone = digits,
-                    chatName = resolvedName.ifBlank { row.address },
-                    sender = "Thomas",
-                    body = row.body,
-                    timestampMs = row.dateMs,
-                    refresh = false,
-                )
-            } else {
-                RelayStore.ingestSyncedSmsIncoming(
-                    context = context,
-                    phone = row.address,
-                    displayName = resolvedName.ifBlank { row.address },
-                    body = row.body,
-                    timestampMs = row.dateMs,
-                    alreadyRead = row.read,
-                    refresh = false,
-                )
+        try {
+            val cursor = context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI, projection, selection, selectionArgs,
+                "${Telephony.Sms.DATE} DESC",
+            ) ?: error("SMS provider unavailable")
+            cursor.use {
+                while (it.moveToNext()) {
+                    val address = it.getString(0)?.trim().orEmpty()
+                    val body = it.getString(1)?.trim().orEmpty()
+                    val dateMs = it.getLong(2)
+                    if (address.isEmpty() || body.isEmpty() || dateMs <= 0L) continue
+                    val name = names.getOrPut(address) {
+                        RelayAvatars.resolveNameByPhone(context, address).orEmpty().ifBlank { address }
+                    }
+                    val inserted = RelayStore.ingestSyncedSms(
+                        context = context, phone = address, displayName = name,
+                        body = body, timestampMs = dateMs, alreadyRead = it.getInt(4) == 1,
+                        providerId = it.getLong(5), syncedThrough = storedSince,
+                        outgoing = it.getInt(3) == Telephony.Sms.MESSAGE_TYPE_SENT,
+                    )
+                    if (inserted != null) {
+                        insertedAny = true
+                        if (shouldAlertSms(nowMs - dateMs, it.getInt(4) == 1,
+                                it.getInt(3) == Telephony.Sms.MESSAGE_TYPE_SENT, includeHistory)) {
+                            RelayNotificationPoster.notifyIncomingMessage(context, inserted, RelayChannel.SMS,
+                                name, name, body, dateMs)
+                        }
+                    }
+                    maxDateMs = maxOf(maxDateMs, dateMs)
+                }
             }
-            if (inserted) insertedAny = true
-        }
-
-        if (insertedAny) {
-            RelayStore.notifyMessagesChanged()
-        }
-        if (maxDateMs > storedSince) {
-            prefs.edit().putLong(KEY_SINCE_MS, maxDateMs).apply()
+            RelayHealth.report("inbox", null)
+            if (maxDateMs > storedSince || backfill) {
+                prefs.edit().apply {
+                    putLong(KEY_SINCE_MS, maxDateMs)
+                    if (backfill) putBoolean("historyImported", true)
+                }.apply()
+            }
+        } finally {
+            if (insertedAny) RelayStore.notifyMessagesChanged()
         }
     }
 
@@ -189,8 +210,8 @@ object RelaySmsSync {
      * Pushes any unsynced incoming & mobile-sent SMS rows from [RelayStore] to the Relay gateway
      * (`POST /api/relay/messages/ingest`) and drains queued Desktop -> Mobile SMS outbox jobs.
      */
-    private fun pushGatewaySmsAndDrainOutbox(context: Context) {
-        val config = RelayGateway.loadConfig(context) ?: return
+    private fun pushGatewaySmsAndDrainOutbox(context: Context): Boolean {
+        val config = RelayGateway.loadConfig(context) ?: return false
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val nowMs = System.currentTimeMillis()
         val storedGatewaySince = prefs.getLong(KEY_GATEWAY_PUSH_SINCE_MS, 0L)
@@ -230,13 +251,13 @@ object RelaySmsSync {
                 .put("device_id", "razr")
                 .put("device_name", deviceName)
                 .put("mesh_url", meshUrl)
-                .put("sms_ready", hasSendSms)
+                .put("sms_ready", hasSendSms && "inbox" !in RelayHealth.issues.value)
             if (smsItems.isNotEmpty()) {
                 val arr = JSONArray()
                 for (it in smsItems) arr.put(it)
                 payload.put("messages", arr)
             } else {
-                payload.put("claim_outbox", hasSendSms)
+                payload.put("claim_outbox", hasSendSms && "inbox" !in RelayHealth.issues.value)
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
             val code = conn.responseCode
@@ -251,16 +272,20 @@ object RelaySmsSync {
             conn?.disconnect()
         }
 
-        if (responseRaw == null) return
+        if (responseRaw == null) return false
+        val response = JSONObject(responseRaw)
+        if (!response.optBoolean("ok") || !response.has("mobile")) return false
 
-        if (smsItems.isNotEmpty()) {
+        val accepted = response.optInt("rejected", 0) == 0
+        if (accepted && smsItems.isNotEmpty()) {
             val maxTsMs = smsItems.maxOfOrNull { it.optLong("ts_ms", 0L) } ?: 0L
             if (maxTsMs > storedGatewaySince) {
                 prefs.edit().putLong(KEY_GATEWAY_PUSH_SINCE_MS, maxTsMs).apply()
             }
         }
 
-        val outboxArr = runCatching { JSONObject(responseRaw).optJSONArray("outbox") }.getOrNull() ?: return
+        response.optJSONObject("mobile")?.let { RelayBridgeClient.onSmsHeartbeat(it, hasSendSms) }
+        val outboxArr = response.optJSONArray("outbox") ?: return accepted
         for (i in 0 until outboxArr.length()) {
             val job = outboxArr.optJSONObject(i) ?: continue
             val outboxId = job.optNonNullString("outbox_id")
@@ -279,6 +304,7 @@ object RelaySmsSync {
             )
             ackGatewayOutboxItem(config, outboxId, ok, err)
         }
+        return accepted
     }
 
     private fun ackGatewayOutboxItem(

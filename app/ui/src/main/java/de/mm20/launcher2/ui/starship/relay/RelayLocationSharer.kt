@@ -130,7 +130,8 @@ object RelayLocationSharer {
                 val text = String.format(Locale.US, "📍 https://maps.google.com/?q=%.6f,%.6f", lat, lon)
                 @Suppress("DEPRECATION")
                 SmsManager.getDefault().sendTextMessage(phone, null, text, null, null)
-                RelayStore.recordOutgoingMessage(appContext, contactId, identity.channel, identity.conversationKey, text)
+                RelayStore.recordOutgoingMessage(appContext, contactId, identity.channel, identity.conversationKey, text,
+                    newSmsRoute = identity.takeIf { it.id < 0 })
                 true to null
             } catch (t: Throwable) {
                 false to (t.message ?: "SMS location send failed")

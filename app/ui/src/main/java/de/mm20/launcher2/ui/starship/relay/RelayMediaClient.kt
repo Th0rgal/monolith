@@ -130,6 +130,7 @@ object RelayMediaClient {
 
         for (item in items) {
             if (item.state != "available" || item.tsUnix <= 0L) continue
+            if (item.chatJid.trim().equals(WA_STATUS_JID, ignoreCase = true)) continue
 
             val itemTsMs = normalizeToEpochMs(item.tsUnix)
             if (nowMs - itemTsMs > MAX_AGE_MS) continue
@@ -178,6 +179,7 @@ object RelayMediaClient {
         var uniqueMatch: Item? = null
         for (item in items) {
             if (item.state != "available" || item.tsUnix <= 0L) continue
+            if (item.chatJid.trim().equals(WA_STATUS_JID, ignoreCase = true)) continue
 
             val itemTsMs = normalizeToEpochMs(item.tsUnix)
             if (nowMs - itemTsMs > MAX_AGE_MS) continue
@@ -202,6 +204,13 @@ object RelayMediaClient {
         return expected.isEmpty() || actualHex.equals(expected, ignoreCase = true)
     }
 
+    private fun RelayMessage.exactViewOnce() =
+        channel == RelayChannel.WHATSAPP && ephemeral == RelayAttachments.Ephemeral.VIEW_ONCE &&
+            (!gatewayId.isNullOrBlank() || body == RelayAttachments.MISSED_VIEW_ONCE)
+
+    internal fun canAttachArchive(row: RelayMessage, id: String, reserved: Set<String>): Boolean =
+        if (row.exactViewOnce()) id == row.gatewayId else id !in reserved
+
     private suspend fun syncInternal(
         context: Context,
         contactId: Long?,
@@ -219,10 +228,12 @@ object RelayMediaClient {
         )
         if (candidates.isEmpty()) return
 
+        // Do not let a nearby caption or another placeholder claim a private preview.
+        val reserved = RelayStore.viewOnceArchiveIds(context, minTsMs)
         val claimedRows = candidates.filter { row ->
             val maxAttemptsForRow = if (contactId != null) MAX_ATTEMPTS + 2 else MAX_ATTEMPTS
             nowMs - row.timestamp <= MAX_AGE_MS &&
-                (row.state != RelayAttachments.State.PLACEHOLDER || getRowAttempts(row.id) < maxAttemptsForRow) &&
+                (row.exactViewOnce() || row.state != RelayAttachments.State.PLACEHOLDER || getRowAttempts(row.id) < maxAttemptsForRow) &&
                 inFlightRowIds.add(row.id)
         }
         if (claimedRows.isEmpty()) return
@@ -249,7 +260,8 @@ object RelayMediaClient {
             val orderedRows = claimedRows.sortedBy { if (it.state == RelayAttachments.State.PLACEHOLDER) 0 else 1 }
             for (row in orderedRows) {
                 val pool = availableItems.filter {
-                    row.acceptsTelegramMedia(it.msgId, it.tsUnix) &&
+                    row.acceptsTelegramMedia(it.msgId, it.tsUnix, row.gatewayId) &&
+                        canAttachArchive(row, it.msgId, reserved) &&
                         it.msgId !in usedArchiveIds && getArchiveAttempts(it.msgId) < MAX_ATTEMPTS
                 }
                 if (pool.isEmpty()) continue
@@ -272,7 +284,7 @@ object RelayMediaClient {
                 } else {
                     CAPTION_MATCH_WINDOW_MS
                 }
-                val matched = candidateKeys.firstNotNullOfOrNull { key ->
+                val matched = if (row.exactViewOnce()) pool.firstOrNull() else candidateKeys.firstNotNullOfOrNull { key ->
                     match(key, row.timestamp, pool, now, windowMs = windowMs)
                 } ?: if (row.state == RelayAttachments.State.PLACEHOLDER) {
                     matchByTime(row.timestamp, pool, now)

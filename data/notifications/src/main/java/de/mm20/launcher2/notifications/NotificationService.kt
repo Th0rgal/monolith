@@ -30,6 +30,7 @@ class NotificationService : NotificationListenerService() {
         Log.d("MM20", "Notification listener connected")
         permissionsManager.reportNotificationListenerState(true)
         instance = WeakReference(this)
+        listenerConnected = true
 
         scope.launch {
             val statusBarNotifications = getNotifications().sortedBy { it.postTime }
@@ -88,12 +89,16 @@ class NotificationService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
+        listenerConnected = false
         permissionsManager.reportNotificationListenerState(false)
         notificationRepository.setNotifications(emptyList())
         Log.d("MM20", "Notification listener disconnected")
     }
 
     companion object {
+        @Volatile
+        var listenerConnected = false
+            private set
         private var instance: WeakReference<NotificationService>? = null
         @Volatile
         var onRawNotificationPosted: ((android.content.Context, StatusBarNotification) -> Unit)? = null
