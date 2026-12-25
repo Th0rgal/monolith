@@ -461,6 +461,7 @@ structure WindowApp where
   eventNowMs : Nat := 0
   lastDivClickMs : Nat := 0
   lastSyncPollMs : Nat := 0
+  initialSnapshot : Option (Task (Except IO.Error String)) := none
   pendingRpcs : List Json := []
   sending : Option (Nat × Task (Except IO.Error String)) := none
   pendingOpenUrl : Option String := none
@@ -1302,16 +1303,15 @@ def runInteractive : IO Unit := do
   let sockPath ← resolveRelaySocketPath
   let isDark0 ← detectInitialIsDark
   let up ← ensureLocaldRunning sockPath
-  let mut initUi : RelayState :=
+  let initUi : RelayState :=
     if up then { isDark := isDark0 }
     else demoRelayState isDark0 (mobileConnected := false)
-  if up then
-    let snap0 ← callLocald sockPath (mkRpcSync 0 false) 12000
-    let (loaded, ok) := applySnapshotJson initUi snap0 0
-    if ok then initUi := loaded
-
-  let now0 ← IO.monoMsNow
-  let (initApp, _) ← syncImageCache { ui := initUi, lastSyncPollMs := now0 }
+  -- Bridge refreshes belong to the daemon. Open Wayland concurrently with
+  -- the local inbox read, even when the daemon's store is busy.
+  let initialSnapshot ← if up then
+      some <$> IO.asTask (prio := .dedicated) (callLocald sockPath (mkRpcSnapshot 0) 2500)
+    else pure none
+  let initApp : WindowApp := { ui := initUi, initialSnapshot, lastSyncPollMs := ← IO.monoMsNow }
   let fonts ← KitFontBank.openDefault
   try
     let rcfg : Runtime.RuntimeConfig := { width := 1280, height := 800, title := "Relay" }
@@ -1321,6 +1321,13 @@ def runInteractive : IO Unit := do
     let pollFrame (rt : Runtime.RuntimeState WindowApp) : IO (WindowApp × Damage) := do
       let mut w := rt.app
       let mut dirty := false
+      if let some task := w.initialSnapshot then
+        if !w.pendingRpcs.isEmpty || w.ui.activeContactId != 0 then
+          w := { w with initialSnapshot := none }
+        else if ← IO.hasFinished task then
+          let (loaded, ok) := applySnapshotJson w.ui (task.get.toOption.getD "")
+          w := { w with initialSnapshot := none, ui := if ok then loaded else w.ui }
+          dirty := ok
       if let some url := w.pendingOpenUrl then
         w := { w with pendingOpenUrl := none }
         try
@@ -1485,7 +1492,7 @@ def runInteractive : IO Unit := do
       if w.ui.rosterScrollbar.needsAnimationTick rosterHasOverflow nowMs rosterDrag ||
          w.ui.threadScrollbar.needsAnimationTick threadHasOverflow nowMs threadDrag then
         dirty := true
-      if up && nowMs - w.lastSyncPollMs >= 3000 then
+      if up && w.initialSnapshot.isNone && nowMs - w.lastSyncPollMs >= 3000 then
         let resp ← callLocald sockPath (mkRpcSnapshot w.ui.activeContactId) 2500
         let (ui', ok) := applySnapshotJson w.ui resp 0
         w := { w with lastSyncPollMs := nowMs }
@@ -1565,6 +1572,7 @@ def runInteractive : IO Unit := do
         if rt.app.ui.rosterScroll.coasting || rt.app.ui.threadScroll.coasting ||
            rt.app.ui.rosterScrollbar.needsAnimationTick rOv rt.app.eventNowMs rDr ||
            rt.app.ui.threadScrollbar.needsAnimationTick tOv rt.app.eventNowMs tDr then 16
+        else if rt.app.initialSnapshot.isSome then 16
         else if rt.app.sending.isSome || rt.app.picking.isSome || rt.app.ui.uploading != 0 then 80
         else 1000)
     Runtime.shutdownRuntime rtFinal
