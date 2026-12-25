@@ -183,10 +183,16 @@ def _toast_image(directory: Path, title: str, avatar: Optional[Path], photo: Opt
                     return _toast_image(directory, title, avatar, None)
                 src.draft("RGB", (192, 192))
                 image = ImageOps.fit(ImageOps.exif_transpose(src).convert("RGB"), (192, 192))
-            mask = _PILImage.new("L", (76, 76))
-            ImageDraw.Draw(mask).ellipse((0, 0, 75, 75), fill=255)
-            ImageDraw.Draw(image).ellipse((108, 108, 191, 191), fill="white")
-            image.paste(badge.resize(mask.size), (112, 112), mask)
+            ss = 4
+            hi_ring = _PILImage.new("L", (84 * ss, 84 * ss), 0)
+            ImageDraw.Draw(hi_ring).ellipse((1, 1, 84 * ss - 2, 84 * ss - 2), fill=255)
+            ring = hi_ring.resize((84, 84), _PILImage.Resampling.LANCZOS)
+            white = _PILImage.new("RGB", (84, 84), "white")
+            image.paste(white, (108, 108), ring)
+            hi_mask = _PILImage.new("L", (76 * ss, 76 * ss), 0)
+            ImageDraw.Draw(hi_mask).ellipse((1, 1, 76 * ss - 2, 76 * ss - 2), fill=255)
+            mask = hi_mask.resize((76, 76), _PILImage.Resampling.LANCZOS)
+            image.paste(badge.resize((76, 76), _PILImage.Resampling.LANCZOS), (112, 112), mask)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Keep a bounded set of private thumbnails, including during bursts.
         with tempfile.NamedTemporaryFile(dir=directory, suffix=".png", delete=False) as out:
