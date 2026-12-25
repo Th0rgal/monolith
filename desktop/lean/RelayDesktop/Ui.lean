@@ -411,19 +411,38 @@ private def channelDots (theme : Theme) (chs : List Channel) : WidgetNode :=
 -- Proper Brand Vector Icons (`[0..160]` optical grid) & Group Illustration
 -- =============================================================================
 
-/-- WhatsApp: speech bubble with bottom-left tail + inner telephone handset curve. -/
-private def whatsappIconPaths : List (List (Int × Int)) :=
-  [ [(80, 22), (110, 28), (132, 50), (138, 80), (132, 110), (110, 132), (80, 138),
-     (56, 134), (24, 140), (32, 108), (22, 80), (28, 50), (50, 28), (80, 22)]
-  , [(56, 56), (62, 74), (76, 92), (96, 104), (108, 100), (104, 90), (94, 88),
-     (84, 82), (74, 70), (70, 58), (62, 52), (56, 56)] ]
+/-- `steps` samples of a circular arc on the `[0..160]` grid.
+Angles are mathematical degrees (0 = east, counterclockwise). Y grows downward. -/
+private def arcPts (cx cy r : Float) (degStart degEnd : Float) (steps : Nat) : List (Int × Int) :=
+  let n := max steps 1
+  ((List.range (n + 1)).map fun i =>
+    let t := i.toFloat / n.toFloat
+    let deg := degStart + (degEnd - degStart) * t
+    let rad := deg * (3.141592653589793 / 180.0)
+    let x := cx + r * rad.cos
+    let y := cy - r * rad.sin
+    ((Int.ofNat (x.round.toUInt64.toNat)), (Int.ofNat (y.round.toUInt64.toNat))) : List (Int × Int)).foldl (fun acc p =>
+      match acc.getLast? with
+      | some q => if q == p then acc else acc ++ [p]
+      | none => [p]) []
 
-/-- Signal: clean full-weight speech bubble with bottom-left tail (no noisy outer dashes). -/
+/-- Closed 24-segment circle on the optical grid (returns to the start point). -/
+private def circleOutlinePath : List (Int × Int) :=
+  arcPts 80 80 58 0 360 24
+
+/-- WhatsApp: 24-segment speech bubble, bottom-left tail, inner handset curve. -/
+private def whatsappIconPaths : List (List (Int × Int)) :=
+  [ (arcPts 80 78 56 220 540 22)
+      ++ [(18, 128), (14, 146), (36, 118)]
+  , (arcPts 78 74 24 150 10 14)
+      ++ (arcPts 92 68 8 30 (-90) 4)
+      ++ (arcPts 78 74 16 40 160 8) ]
+
+/-- Signal: 24-segment outer bubble with a short tail, plus a 24-segment inner ring. -/
 private def signalIconPaths : List (List (Int × Int)) :=
-  [ [(80, 22), (110, 28), (132, 50), (138, 80), (132, 110), (110, 132), (80, 138),
-     (56, 134), (24, 140), (32, 108), (22, 80), (28, 50), (50, 28), (80, 22)]
-  , [(80, 44), (98, 48), (112, 62), (116, 80), (112, 98), (98, 112), (80, 116),
-     (62, 112), (48, 98), (44, 80), (48, 62), (62, 48), (80, 44)] ]
+  [ (arcPts 80 76 56 215 545 22)
+      ++ [(22, 132), (16, 146), (34, 112)]
+  , arcPts 80 74 34 0 360 24 ]
 
 /-- Telegram: crisp paper plane pointing upper-right with inner wing crease. -/
 private def telegramIconPaths : List (List (Int × Int)) :=
@@ -437,12 +456,12 @@ private def smsIconPaths : List (List (Int × Int)) :=
   , [(48, 62), (112, 62)]
   , [(48, 84), (92, 84)] ]
 
-/-- Group illustration: two overlapping person silhouettes (front + back member). -/
+/-- Group illustration: two person silhouettes whose heads are 24-segment circles. -/
 private def groupUsersIconPaths : List (List (Int × Int)) :=
-  [ [(60, 42), (72, 46), (76, 58), (72, 70), (60, 74), (48, 70), (44, 58), (48, 46), (60, 42)]
-  , [(26, 122), (30, 102), (44, 92), (60, 90), (76, 92), (90, 102), (94, 122)]
-  , [(106, 48), (116, 52), (120, 62), (116, 72), (106, 76), (96, 72), (92, 62), (96, 52), (106, 48)]
-  , [(98, 94), (114, 94), (128, 104), (134, 120)] ]
+  [ arcPts 60 58 16 0 360 24
+  , (arcPts 60 108 36 200 340 12) ++ [(94, 136), (26, 136)]
+  , arcPts 108 64 13 0 360 24
+  , (arcPts 112 112 28 210 350 10) ++ [(140, 136), (88, 136)] ]
 
 /-- Curved Signal-style reply arrow pointing left-up. -/
 private def replyArrowPaths : List (List (Int × Int)) :=
@@ -495,10 +514,17 @@ private def contactAvatar (theme : Theme) (name : String) (isGroup : Bool) (avat
     (texLookup : TexLookup) (atlasGen : Nat) (ch : Channel) (size : Nat) : WidgetNode :=
   match texLookup avatarPath with
   | some srcRect =>
-    WidgetNode.mk none false false
+    let pal := theme.palette
+    let ring := withAlpha pal.textPrimary (if theme.isDark then 0x22 else 0x18)
+    WidgetNode.rrect
       (BoxStyle.row 0 |>.withFixedSize (pxToSub size) (pxToSub size))
-      (.image 0 (insetAvatarSrc srcRect) (pxToSub (size / 2)) atlasGen)
-      []
+      0x00000000
+      (CornerRadii.uniform (pxToSub (size / 2)))
+      (BorderStyle.uniform (pxToSub 1) ring)
+      [ WidgetNode.mk none false false
+          (BoxStyle.row 0 |>.withFixedSize (pxToSub size) (pxToSub size))
+          (.image 0 (insetAvatarSrc srcRect) (pxToSub (size / 2)) atlasGen)
+          [] ]
   | none =>
     let tint := channelTint theme ch
     let bg := withAlpha tint (if theme.isDark then 0x26 else 0x18)
@@ -702,8 +728,12 @@ private def rosterAvatar (theme : Theme) (name : String) (isGroup : Bool) (avata
   let badge : Nat := 14
   match texLookup avatarPath with
   | some srcRect =>
-    WidgetNode.box
+    let ring := withAlpha pal.textPrimary (if theme.isDark then 0x22 else 0x18)
+    WidgetNode.rrect
       (BoxStyle.col 0 |>.withFixedSize (pxToSub size) (pxToSub size))
+      0x00000000
+      (CornerRadii.uniform (pxToSub (size / 2)))
+      (BorderStyle.uniform (pxToSub 1) ring)
       [ WidgetNode.mk none false false
           (BoxStyle.row 0 |>.withFixedSize (pxToSub size) (pxToSub size))
           (.image 0 (insetAvatarSrc srcRect) (pxToSub (size / 2)) atlasGen)
