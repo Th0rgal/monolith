@@ -444,7 +444,7 @@ def reduce (st : RelayState) (act : RelayAction) : RelayState :=
 
   | .setComposerText txt =>
     { st with composer := { st.composer.pushUndoSnapshot with
-        text := txt, cursorOffset := txt.length, imePreeditOffset := txt.length } }
+        text := txt, cursorOffset := txt.length, imePreeditOffset := txt.length, wheelTop := none } }
 
   | .appendComposerText txt =>
     { st with composer := (st.composer.setPreedit "").insertText txt }

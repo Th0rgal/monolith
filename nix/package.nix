@@ -156,6 +156,7 @@ stdenv.mkDerivation {
     fi
     ${relayLocald}/bin/relay-locald --self-test
     lean/.lake/build/bin/relay-shell --self-test
+    ${pythonEnv}/bin/python3 test_startup.py lean/.lake/build/bin/relay-shell
     runHook postCheck
   '';
 
