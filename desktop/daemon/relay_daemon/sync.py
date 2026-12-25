@@ -17,8 +17,8 @@ import hashlib
 import io
 import json
 import mimetypes
-import os
 import re
+import os
 import shutil
 import struct
 import subprocess
@@ -30,12 +30,17 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
-from .store import RelayDesktopStore, default_data_dir, normalize_channel, normalize_phone_digits
+from .store import RelayDesktopStore, can_edit_message, default_data_dir, normalize_channel, normalize_phone_digits, video_preview_suffix
 
 try:
     from PIL import Image as _PILImage
 except Exception:
     _PILImage = None
+
+
+def _fit_size(w: int, h: int, max_w: int, max_h: int) -> tuple[int, int]:
+    scale = min(max_w / w, max_h / h, 1.0)
+    return max(1, round(w * scale)), max(1, round(h * scale))
 
 
 def _encode_premul_rgba(
@@ -44,8 +49,9 @@ def _encode_premul_rgba(
     max_h: int,
     *,
     square_crop: bool = False,
+    layout: Optional[tuple[int, int]] = None,
 ) -> Optional[tuple[bytes, int, int]]:
-    """Decode JPEG/PNG/WebP bytes into a 4-byte (u16 w, u16 h) + premultiplied RGBA8 blob."""
+    """Return a texture (u16 LE dimensions + premultiplied RGBA8) and layout size."""
     if _PILImage is None or not raw_bytes:
         return None
     try:
@@ -60,28 +66,57 @@ def _encode_premul_rgba(
             im = im.crop((x0, y0, x0 + side, y0 + side))
             im = im.resize((max_w, max_h), _PILImage.Resampling.LANCZOS)
         else:
-            scale = min(max_w / w, max_h / h, 1.0)
-            nw = max(1, int(round(w * scale)))
-            nh = max(1, int(round(h * scale)))
+            nw, nh = _fit_size(w, h, max_w, max_h)
             if nw != w or nh != h:
                 im = im.resize((nw, nh), _PILImage.Resampling.LANCZOS)
         rw, rh = im.size
-        raw = bytearray(im.tobytes())
-        # Premultiply RGB by A for LeanUI Prim.image
-        for i in range(0, len(raw), 4):
-            a = raw[i + 3]
-            if a == 0:
-                raw[i] = 0
-                raw[i + 1] = 0
-                raw[i + 2] = 0
-            elif a < 255:
-                raw[i] = (raw[i] * a + 127) // 255
-                raw[i + 1] = (raw[i + 1] * a + 127) // 255
-                raw[i + 2] = (raw[i + 2] * a + 127) // 255
+        # Pillow's RGBa is premultiplied RGBA8, as required by LeanUI.
         header = struct.pack("<HH", rw, rh)
-        return header + bytes(raw), rw, rh
+        # Fit both sizes from the original to avoid rounding twice.
+        dw, dh = _fit_size(w, h, *layout) if layout else im.size
+        return header + im.convert("RGBa").tobytes(), dw, dh
     except Exception:
         return None
+
+
+# Separate bubble layout from texture pixels. At 160% scale a 260 × 180
+# bubble needs 416 × 288 pixels. Two still fit across the 1024px atlas.
+_BUBBLE_SIZE = (260, 180)
+_PREVIEW_SIZE = (416, 288)
+
+
+def _image_preview(raw: bytes) -> Optional[tuple[bytes, int, int]]:
+    return _encode_premul_rgba(raw, *_PREVIEW_SIZE, layout=_BUBBLE_SIZE)
+
+
+def _upgrade_previews(media_dir: Path):
+    """Refresh old textures from local originals, one file per background sync."""
+    for original in media_dir.glob("msg_*.orig.*"):
+        preview = original.with_suffix("").with_suffix(".rgba")
+        try:
+            with preview.open("rb") as stream:
+                width, height = struct.unpack("<HH", stream.read(4))
+            max_w, max_h = _BUBBLE_SIZE
+            if (width == max_w and height <= max_h) or (height == max_h and width <= max_w):
+                encoded = _image_preview(original.read_bytes())
+                if encoded and len(encoded[0]) > 4 + width * height * 4:
+                    with tempfile.TemporaryDirectory(dir=media_dir) as folder:
+                        tmp = Path(folder) / preview.name
+                        tmp.write_bytes(encoded[0])
+                        tmp.replace(preview)
+        except (OSError, struct.error):
+            pass
+        yield
+
+
+def notification_preview(raw: str) -> str:
+    text = " ".join(raw.split())
+    if text.startswith("① View-once media"):
+        return "View-once media"
+    caption = _PHOTO.sub("", text.removeprefix("① ").lstrip() if text.startswith(("① 🖼", "① 📷")) else text)
+    if caption != text and caption.lower() in ("", "photo", "image", "sent a photo"):
+        return "Photo"
+    return caption[:180]
 
 
 def _notification_icon(avatar_path: str) -> Optional[Path]:
@@ -184,7 +219,8 @@ DEFAULT_PEER_URLS = (
     "http://127.0.0.1:8766",
 )
 INITIAL_LOOKBACK_SEC = 14 * 86400
-WATERMARK_OVERLAP_SEC = 30
+# The bridge can publish a missed receipt 30 seconds after its timestamp.
+WATERMARK_OVERLAP_SEC = 90
 
 
 def resolve_gateway_token() -> str:
@@ -332,6 +368,9 @@ class RelaySyncEngine:
             or os.environ.get("HINDSIGHT_API_URL")
             or DEFAULT_GATEWAY_URL
         ).rstrip("/")
+        self._notification_lock = threading.Lock()
+        self._notification_target = None
+        self._last_launch = float("-inf")
         self._explicit_token = token
         env_peers = (
             os.environ.get("RELAY_MOBILE_PEER_URLS", "").strip()
@@ -344,7 +383,11 @@ class RelaySyncEngine:
         else:
             self.peer_urls = list(DEFAULT_PEER_URLS)
         self._http = http_fn or curl_json
+        self._sms_lock = threading.Lock()
         self._sync_lock = threading.Lock()
+        self._preview_upgrades = _upgrade_previews(default_data_dir() / "media")
+        self._wa_replay_cursor = 0
+        self._wa_replay_due = 0
         self.bridges: list[dict[str, Any]] = [
             {"channel": "WA", "label": "WhatsApp", "status": "unknown", "connected": False, "detail": "Syncing…"},
             {"channel": "SG", "label": "Signal", "status": "unknown", "connected": False, "detail": "Syncing…"},
@@ -461,6 +504,50 @@ class RelaySyncEngine:
         self.kdeconnect_device_name = ""
         return None
 
+    def _recover_late_whatsapp(self, token: str, now: int) -> int:
+        # Phone history preserves the original message time, which can fall well
+        # behind the live cursor. Scan one page per poll without moving that cursor.
+        if now < self._wa_replay_due:
+            return 0
+        since = self._wa_replay_cursor or max(0, now - 86400)
+        code, page, _ = self._http(
+            f"{self.gateway_url}/api/relay/messages?since={since}&limit=500",
+            token=token, method="GET", timeout_sec=5.0,
+        )
+        if code != 200 or not isinstance(page, list):
+            self._wa_replay_due = now + 60
+            return 0
+        rows = [r for r in page if isinstance(r, dict)]
+        candidates = [r for r in rows if r.get("channel") == "WA" and r.get("msg_id")
+                    and str(r.get("chat_jid") or "").endswith(("@lid", "@s.whatsapp.net"))
+                    and not (r.get("reaction_target_ts") or r.get("edited_target_ts"))
+                    and (not r.get("from_me") or str(r["msg_id"]).startswith("wa:call:"))]
+        known = self.store.known_remote_ids([r["msg_id"] for r in candidates])
+        inserted = sum(self.store.ingest_remote_message(r) for r in candidates
+                       if r["msg_id"] not in known or str(r["msg_id"]).startswith("wa:call:"))
+        newest = max((int(r.get("ts_unix") or 0) for r in rows), default=0)
+        # Re-read the boundary second when a full page may split a batch.
+        if len(page) == 500 and newest > since:
+            self._wa_replay_cursor = max(since + 1, newest - 1)
+        else:
+            self._wa_replay_cursor = 0
+            self._wa_replay_due = now + 600
+        return inserted
+
+    def _sync_reads(self, token: str) -> None:
+        rows = self.store.read_sync_rows()
+        for start in range(0, len(rows), 500):
+            batch = rows[start:start + 500]
+            sent = [mid for mid, pending in batch if pending]
+            check = [mid for mid, pending in batch if not pending]
+            code, data, _ = self._http(
+                f"{self.gateway_url}/api/relay/reads", method="POST", token=token,
+                payload={"read": sent, "check": check}, timeout_sec=4.0)
+            if code != 200 or not isinstance(data, dict) or not isinstance(data.get("read"), list):
+                return
+            matches = {mid for mid in data["read"] if isinstance(mid, str)}
+            self.store.apply_read_sync(sent, [mid for mid in check if mid in matches])
+
     def sync_once(self, *, lookback_24h: bool = False, wait: bool = True) -> dict[str, Any]:
         if not self._sync_lock.acquire(blocking=wait):
             return {"ok": True, "skipped": True}
@@ -541,6 +628,9 @@ class RelaySyncEngine:
                 if max_seen_ts > raw_since:
                     self.store.set_meta("gateway_since_unix", str(max_seen_ts))
 
+                if raw_since > 0 and not lookback_24h:
+                    inserted_count += self._recover_late_whatsapp(tok, now_sec)
+
                 # Sync shared Mobile <-> Desktop favorites (pull remote + backfill local pinned)
                 f_code, f_data, _ = self._http(
                     f"{self.gateway_url}/api/relay/favorites",
@@ -566,6 +656,8 @@ class RelaySyncEngine:
                         if missing_cids:
                             self.push_favorites(missing_cids, True)
 
+                self._sync_reads(tok)
+
                 # Desktop notifications ONLY for Favorites (skip initial cold backfill)
                 if raw_since > 0 and inserted_count > 0 and prev_max_id > 0:
                     self._notify_new_favorites(prev_max_id, tok)
@@ -573,6 +665,7 @@ class RelaySyncEngine:
                 # Background avatar & inline media thumbnail sync (non-fatal)
                 self._sync_avatars(tok)
                 self._sync_media_thumbnails(tok)
+                next(self._preview_upgrades, None)
             else:
                 core_bridges = [b for b in self.bridges if b.get("channel") != "SMS"]
 
@@ -609,6 +702,12 @@ class RelaySyncEngine:
                         self.store.set_meta("peer_sms_since_ms", str(max_ms))
                 # Direct peer-to-peer favorites sync with Razr (works even if Spark gateway hasn't enabled /api/relay/favorites)
                 self._last_peer_base = peer_base
+                code, data, _ = self._http(
+                    f"{peer_base}/relay/peer/visibility", token=tok, method="POST",
+                    payload=self.store.visibility(), timeout_sec=4.0,
+                )
+                if code == 200 and isinstance(data, dict) and isinstance(data.get("visibility"), dict):
+                    self.store.visibility(data["visibility"])
                 pf_code, pf_data, _ = self._http(
                     f"{peer_base}/relay/peer/favorites",
                     token=tok,
@@ -707,7 +806,11 @@ class RelaySyncEngine:
         except Exception as exc:
             return False, str(exc)[:160]
 
-    def drain_pending_sms_outbox(
+    def drain_pending_sms_outbox(self, **kwargs):
+        with self._sms_lock:
+            return self._drain_sms(**kwargs)
+
+    def _drain_sms(
         self,
         *,
         peer_info: Optional[dict[str, Any]] = None,
@@ -729,8 +832,10 @@ class RelaySyncEngine:
             chat_name = str(job["chat_name"])
             body = str(job["body"])
 
+            delegated = bool(job.get("remote_outbox_id")) or str(job.get("transport", "")).startswith("gateway")
             # 1. Direct Mobile Peer (preferred: immediate SmsManager confirmation)
-            if peer is not None and bool(peer.get("sms_ready", True)):
+            if not delegated and peer is not None and bool(peer.get("sms_ready", True)):
+                self.store.update_sms_outbox_status(cid, status="sending", transport="mobile_peer")
                 code, data, err = self._http(
                     f"{peer['url']}/relay/peer/sms/send",
                     token=tok,
@@ -748,16 +853,22 @@ class RelaySyncEngine:
                     drained += 1
                     continue
 
+                self.store.update_sms_outbox_status(cid, status="unconfirmed", transport="mobile_peer")
+                continue
             # 2. KDE Connect LAN fallback
-            if kde is not None:
+            if kde is not None and not delegated:
+                self.store.update_sms_outbox_status(cid, status="sending", transport="kdeconnect")
                 ok, _ = self._send_sms_via_kdeconnect(kde[0], to_phone, body)
                 if ok:
                     self.store.update_sms_outbox_status(cid, status="sent", transport="kdeconnect")
                     drained += 1
                     continue
 
+                self.store.update_sms_outbox_status(cid, status="unconfirmed", transport="kdeconnect")
+                continue
             # 3. Spark Gateway SMS outbox when gateway hasn't received it yet
             if tok and self.gateway_url and (gw_online or not job.get("remote_outbox_id")):
+                self.store.update_sms_outbox_status(cid, status="sending", transport="gateway")
                 code, data, _ = self._http(
                     f"{self.gateway_url}/api/relay/send",
                     token=tok,
@@ -773,6 +884,7 @@ class RelaySyncEngine:
                     timeout_sec=10.0,
                 )
                 if code == 200 and isinstance(data, dict) and data.get("ok"):
+                    # Once delegated, only query this gateway queue by its stable key.
                     rem_id = str(data.get("msg_id") or "")
                     if not data.get("queued", True) or data.get("delivery_status") == "sent":
                         self.store.update_sms_outbox_status(
@@ -783,6 +895,8 @@ class RelaySyncEngine:
                         self.store.update_sms_outbox_status(
                             cid, status="queued", transport="gateway_queued", remote_outbox_id=rem_id
                         )
+                elif code in (400, 401, 403, 422):
+                    self.store.update_sms_outbox_status(cid, status="queued", transport="rejected")
         return drained
 
     def send_message(
@@ -796,6 +910,8 @@ class RelaySyncEngine:
         reply_to_sender: str = "",
         reply_to_text: str = "",
         reply_to_message_id: int = 0,
+        mentions: list[dict] | None = None,
+        client_message_id: str = "",
     ) -> dict[str, Any]:
         ch = normalize_channel(channel)
         clean_text = (text or "").strip()
@@ -805,13 +921,8 @@ class RelaySyncEngine:
         tok = self.token
         if ch in ("WA", "TG", "SG"):
             # Resolve contact metadata before sending via Spark bridge
-            snap = self.store.get_snapshot(active_contact_id=contact_id) if contact_id > 0 else {"contacts": []}
-            contact = next((c for c in snap["contacts"] if int(c["id"]) == contact_id), None)
-            id_entry = (
-                next((i for i in (contact.get("identities") or []) if i["channel"] == ch), None)
-                if contact
-                else None
-            )
+            id_entry = self.store.recipient(contact_id, ch) if contact_id else {}
+            contact = id_entry
             chat_jid = (
                 to_target.strip()
                 or (str(id_entry.get("external_key") or id_entry.get("conversation_key")) if id_entry else "")
@@ -831,6 +942,7 @@ class RelaySyncEngine:
                 token=tok,
                 method="POST",
                 payload={
+                    **({"client_message_id": client_message_id} if client_message_id else {}),
                     "channel": ch,
                     "chat_jid": chat_jid,
                     "phone_or_handle": phone_or_handle,
@@ -839,16 +951,19 @@ class RelaySyncEngine:
                     "reply_to_sender": reply_to_sender.strip(),
                     "reply_to_text": reply_to_text.strip()[:240],
                     "reply_to_msg_id": reply_remote_id,
+                    **({"signal_mentions" if ch == "SG" else "mentions": mentions} if mentions else {}),
                 },
                 timeout_sec=18.0,
             )
             if code != 200 or not isinstance(data, dict) or not data.get("ok"):
-                return {"ok": False, "error": err or f"Gateway {ch} send failed"}
+                return {"ok": False, "offline": code == 0 and err.startswith(("curl: (5)", "curl: (6)", "curl: (7)")),
+                        "unconfirmed": code not in (400,401,403,413,422), "error": err or f"Gateway {ch} send failed"}
             # Some bridges acknowledge a send without a message ID. Never
             # reuse the same UNIQUE remote ID for every such acknowledgement.
             gateway_id = str(data.get('msg_id') or '').strip()
             rem_id = f"{ch.lower()}:out:{gateway_id}" if gateway_id else ""
             rec = self.store.record_local_outgoing(
+                client_message_id=client_message_id,
                 contact_id=contact_id if contact_id > 0 else None,
                 channel=ch,
                 to_target=str(data.get("chat_jid") or chat_jid or raw_title),
@@ -968,16 +1083,108 @@ class RelaySyncEngine:
                 continue
             self._avatar_miss_until[cid] = now + 600.0
 
+    def _save_video(self, mid: int, raw: bytes, mime: str = "video/mp4") -> None:
+        ext = {"video/webm": ".webm", "video/quicktime": ".mov", "video/x-matroska": ".mkv",
+               "video/3gpp": ".3gp"}.get(mime.split(";")[0], ".mp4")
+        ext = video_preview_suffix(raw[:12]) or ext
+        path = default_data_dir() / "media" / f"msg_{mid}{ext}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            try:
+                tmp.write(raw)
+                tmp.close()
+                os.replace(tmp.name, path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        self.store.set_message_media(mid, str(path), 0, 0)
+
+    def _save_voice(self, mid: int, raw: bytes) -> None:
+        path = default_data_dir() / "media" / f"voice_{mid}.audio"
+        path.write_bytes(raw)
+        self.store.set_message_media(mid, str(path), 0, 0)
+
+    @staticmethod
+    def _signal_archive_id(remote_id: str) -> str:
+        parts = remote_id.split(":")
+        if len(parts) != 3 or parts[0] != "sg" or parts[1] == "out":
+            return ""
+        chat = re.sub(r"[^A-Za-z0-9_-]+", "", parts[1])[:24] or "0"
+        msg = re.sub(r"[^A-Za-z0-9_-]+", "", parts[2])[:32]
+        return f"sg_{chat}_{msg}" if msg else ""
+
     def _sync_media_thumbnails(self, tok: str) -> None:
         if not tok or self._http is not curl_json:
             return
         pending = self.store.list_messages_needing_media(limit=30)
-        if not pending:
+        # Check for late uploads even if there are no marked attachments.
+        now = time.monotonic()
+        scan_signal = now >= getattr(self, "_next_signal_scan", 0)
+        if not pending and not scan_signal:
             return
-        oldest_ms = min(int(m["timestamp_ms"]) for m in pending)
+        media_dir = default_data_dir() / "media"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        # Signal and Telegram use a deterministic archive key. Fetch directly even
+        # when the message predates the gateway's most recent archive page.
+        remaining = []
+        attempted = 0
+        if not hasattr(self, "_media_retry"):
+            self._media_retry = {}
+        for m in pending:
+            body = str(m["body"]).strip().lower()
+            m["voice"] = body.startswith(("🎤", "🎵", "[voice]", "[audio]", "voice message", "voice note", "audio message"))
+            m["video"] = body.startswith(("🎥", "📹", "🎬", "[video]")) or body == "video"
+            # A missed receipt has no media type or caption. Never guess from
+            # nearby photos, even in the same chat. Retry late previews by ID.
+            if m["channel"] == "WA" and body.startswith("①"):
+                mid = int(m["id"])
+                remote_id = str(m.get("remote_msg_id") or "")
+                if not remote_id or attempted >= 5 or now < self._media_retry.get(mid, 0):
+                    continue
+                attempted += 1
+                arc_id = urllib.parse.quote(remote_id, safe="")
+                raw = self._http_bytes(f"{self.gateway_url}/api/media-archive/items/{arc_id}/bytes", tok, timeout_sec=6)
+                preview = _encode_premul_rgba(raw, 260, 180, square_crop=False) if raw else None
+                if preview:
+                    blob, width, height = preview
+                    path = media_dir / f"msg_{mid}.rgba"
+                    path.write_bytes(blob)
+                    self.store.set_message_media(mid, str(path), width, height)
+                    self._media_retry.pop(mid, None)
+                else:
+                    self._media_retry[mid] = now + (90 if time.time() - m["timestamp_ms"]/1000 < 600 else 3600)
+                continue
+            remote = str(m.get("remote_msg_id") or "").split(":")
+            if (m["voice"] or m["video"]) and len(remote) >= 3 and remote[0] in ("tg", "sg") and remote[1] != "out":
+                if attempted >= 5 or now < self._media_retry.get(m["id"], 0):
+                    continue
+                attempted += 1
+                channel, chat, msg = remote[:3]
+                if channel == "sg":
+                    key = self._signal_archive_id(":".join(remote[:3]))
+                else:
+                    key = f"{channel}_{chat}_{msg}"
+                arc_id = urllib.parse.quote(key, safe="")
+                raw = self._http_bytes(f"{self.gateway_url}/api/media-archive/items/{arc_id}/bytes", tok, timeout_sec=30 if m["video"] else 8)
+                if raw:
+                    (self._save_video if m["video"] else self._save_voice)(int(m["id"]), raw)
+                    self._media_retry.pop(m["id"], None)
+                else:
+                    self._media_retry[m["id"]] = now + 90
+                continue
+            remaining.append(m)
+        pending = remaining
+        signal_rows = []
+        if scan_signal:
+            self._next_signal_scan = now + 30
+            signal_rows = self.store.pending_signal_messages((int(time.time()) - INITIAL_LOOKBACK_SEC) * 1000)
+        if not pending and not signal_rows:
+            return
+        oldest_ms = min(int(m["timestamp_ms"]) for m in pending + signal_rows)
+        backfill = signal_rows and now >= getattr(self, "_next_signal_backfill", 0)
+        page_limit = 500 if backfill else 80
         since_u = max(0, oldest_ms // 1000 - 120)
         code, items, _ = self._http(
-            f"{self.gateway_url}/api/media-archive/items?since={since_u}&limit=80",
+            f"{self.gateway_url}/api/media-archive/items?since={since_u}&limit={page_limit}",
             token=tok,
             method="GET",
             timeout_sec=6.0,
@@ -988,12 +1195,26 @@ class RelaySyncEngine:
             it for it in items
             if isinstance(it, dict)
             and it.get("state") == "available"
-            and not str(it.get("mime") or "").startswith("video/")
         ]
         if not avail:
             return
-        media_dir = default_data_dir() / "media"
-        media_dir.mkdir(parents=True, exist_ok=True)
+        if backfill:
+            self._next_signal_backfill = now + 3600
+        # Only exact IDs can associate an unmarked caption with a photo.
+        signal_images = {
+            it["msg_id"]: it for it in avail
+            if str(it.get("msg_id") or "").startswith("sg_")
+            and str(it.get("mime") or "").lower().startswith("image/")
+            and "x-relay-kind=" not in str(it["mime"]).lower()
+        }
+        queued = {m["id"] for m in pending}
+        pending.extend(
+            dict(row, voice=False, video=False)
+            for row in signal_rows
+            if row["id"] not in queued and self._signal_archive_id(row["remote_msg_id"]) in signal_images
+        )
+        avail = [it for it in avail if not str(it.get("msg_id") or "").startswith("sg_")
+                 or not str(it.get("mime") or "").lower().startswith("image/")]
         fetched = 0
         used_arc_ids: set[str] = set()
         for m in pending:
@@ -1010,17 +1231,29 @@ class RelaySyncEngine:
                     v = str(ident.get(k) or "").strip().lower()
                     if v:
                         keys.add(v)
-            matched = None
+            matched = signal_images.get(self._signal_archive_id(m["remote_msg_id"])) if m["channel"] == "SG" else None
             best_dt = 90
-            for it in avail:
+            for it in (() if matched else avail):
                 aid = str(it.get("msg_id") or "")
                 if aid in used_arc_ids:
                     continue
                 it_mime = str(it.get("mime") or "").lower()
                 is_img = it_mime.startswith("image/")
-                if want_doc and is_img:
+                if is_img and m["channel"] == "SG":
                     continue
-                if not want_doc and not is_img:
+                if m["video"] != it_mime.startswith("video/"):
+                    continue
+                if m["video"]:
+                    if aid == m.get("remote_msg_id"):
+                        matched = it
+                        break
+                elif m["voice"]:
+                    if not it_mime.startswith("audio/"):
+                        continue
+                    if aid == m.get("remote_msg_id"):
+                        matched = it
+                        break
+                elif it_mime.startswith("audio/") or want_doc == is_img:
                     continue
                 it_ts = int(it.get("ts_unix") or 0)
                 dt = abs(it_ts - m_ts)
@@ -1030,6 +1263,8 @@ class RelaySyncEngine:
                 jid_match = cj in keys or any(cj and (cj in k or k in cj) for k in keys if len(k) >= 4)
                 # WhatsApp LID JIDs (`@lid`) may not match `@s.whatsapp.net` keys; allow exact-second match (dt <= 3s)
                 lid_ts_match = (not jid_match) and cj.endswith("@lid") and str(m.get("channel") or "").upper() == "WA" and dt <= 3
+                if m["voice"] and (dt > 2 or not cj or cj not in keys):
+                    continue
                 if jid_match or lid_ts_match:
                     matched = it
                     best_dt = dt
@@ -1041,10 +1276,16 @@ class RelaySyncEngine:
             if not raw:
                 continue
             mime_l = str(matched.get("mime") or "").lower()
-            if mime_l.startswith("image/"):
+            if m["voice"]:
+                self._save_voice(mid, raw)
+                fetched += 1
+            elif m["video"]:
+                self._save_video(mid, raw, mime_l)
+                fetched += 1
+            elif mime_l.startswith("image/"):
                 if _PILImage is None:
                     continue
-                enc = _encode_premul_rgba(raw, 260, 180, square_crop=False)
+                enc = _image_preview(raw)
                 if not enc:
                     continue
                 blob, rw, rh = enc
@@ -1059,7 +1300,7 @@ class RelaySyncEngine:
                 fetched += 1
             else:
                 # Document / file attachment: save directly with a clean human-readable filename
-                clean_name = body_raw
+                clean_name = body_raw.partition("\n")[0].strip()
                 for pfx in ("[Document]", "[File]", "📄", "📎"):
                     if clean_name.startswith(pfx):
                         clean_name = clean_name[len(pfx):].strip()
@@ -1087,13 +1328,9 @@ class RelaySyncEngine:
             for m in items:
                 title = str(m.get("display_name") or m.get("sender") or "Relay").strip()
                 ch = str(m.get("channel") or "").strip().upper()
-                raw = " ".join(str(m.get("body") or "").split())
-                if not raw:
+                body = notification_preview(str(m.get("body") or ""))
+                if not body:
                     continue
-                body = _PHOTO.sub("", raw) or "Photo"
-                if _PHOTO.match(raw) and body.lower() in ("image", "sent a photo"):
-                    body = "Photo"
-                body = body[:180]
                 summary = f"{title} ({ch})" if ch else title
                 args = ["notify-send", "-a", "Relay", "-u", "normal"]
                 avatar = _notification_icon(m.get("avatar_path") or "")
@@ -1119,13 +1356,76 @@ class RelaySyncEngine:
                 icon = _toast_image(default_data_dir() / "toasts", title, avatar, photo)
                 if icon:
                     args.extend(["-i", str(icon), "-h", f"string:image-path:{icon}"])
-                subprocess.Popen(
-                    [*args, "--", summary, body],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                threading.Thread(
+                    target=self._wait_for_notification,
+                    args=([*args, "--action=default=Open", "--", summary, body],
+                          int(m["contact_id"]), int(m["id"])), daemon=True,
+                ).start()
         except Exception:
             pass
+
+    def _wait_for_notification(self, args, cid: int, mid: int) -> None:
+        try:
+            result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    timeout=3600, text=True)
+            if result.returncode or result.stdout.strip() != "default":
+                return
+            with self._notification_lock:
+                self._notification_target = (cid, mid, time.monotonic())
+            self._raise_relay()
+        except (OSError, subprocess.TimeoutExpired):
+            return
+
+    def take_notification(self):
+        with self._notification_lock:
+            target, self._notification_target = self._notification_target, None
+        if target and time.monotonic() - target[2] < 60:
+            return target[:2]
+        return None
+
+    def _raise_relay(self) -> None:
+        if shutil.which("hyprctl"):
+            try:
+                clients = json.loads(subprocess.check_output(["hyprctl", "clients", "-j"], timeout=2))
+                for client in clients:
+                    if client.get("class") in ("relay", "relay-shell", ".relay-shell-unwrapped"):
+                        address = client.get("address", "")
+                        if not re.fullmatch(r"0x[0-9a-fA-F]+", address):
+                            continue
+                        action = f'hl.dsp.focus({{window = hl.get_window("address:{address}")}})'
+                        subprocess.run(["hyprctl", "dispatch", action], timeout=2, check=True)
+                        return
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+        with self._notification_lock:
+            if time.monotonic() - self._last_launch < 5:
+                return
+            exe = Path.home() / ".nix-profile/bin/relay"
+            command = [str(exe) if exe.is_file() else "relay"]
+            if shutil.which("systemd-run"):
+                command = ["systemd-run", "--user", "--collect", "--quiet", *command]
+            subprocess.Popen(command, start_new_session=True)
+            self._last_launch = time.monotonic()
+
+    def send_voice(self, cid, channel, path, duration_ms, caption):
+        if channel not in ("WA", "TG", "SG"):
+            return {"ok": False, "error": "Choose Telegram, Signal or WhatsApp"}
+        # Telegram captions are limited to 1024 characters. Allow for UTF-16 surrogates.
+        separate = channel == "WA" or (channel == "TG" and len(caption.encode("utf-16-le")) > 2048)
+        if separate and len(caption.encode("utf-16-le")) > 8192:
+            return {"ok": False, "error": "Shorten the transcript to 4096 characters"}
+        result = self.send_media(contact_id=cid, channel=channel, file_path=str(path),
+                                 caption="" if separate else caption, voice_seconds=(duration_ms + 999) // 1000)
+        if result.get("ok") and separate and caption:
+            # Once audio is acknowledged, never offer an audio retry for a text failure.
+            try:
+                sent = self.send_message(contact_id=cid, channel=channel, text=caption,
+                                         to_target=result["target"])
+            except Exception:
+                sent = {}
+            if not sent.get("ok"):
+                result.update(keep_text=True, error="Voice sent. Check text delivery before retrying.")
+        return result
 
     def send_media(
         self,
@@ -1134,6 +1434,8 @@ class RelaySyncEngine:
         channel: str,
         file_path: str,
         caption: str = "",
+        voice_seconds: int = 0,
+        client_message_id: str = "",
     ) -> dict[str, Any]:
         p = Path(file_path)
         if not p.is_file() or p.stat().st_size <= 0:
@@ -1144,12 +1446,13 @@ class RelaySyncEngine:
         tok = self.token
         if not tok:
             return {"ok": False, "error": "Relay gateway token not configured"}
-        snap = self.store.get_snapshot(active_contact_id=contact_id) if contact_id > 0 else {"contacts": []}
-        contact = next((c for c in snap["contacts"] if int(c["id"]) == contact_id), None)
-        id_entry = next((i for i in (contact.get("identities") or []) if i["channel"] == ch), None) if contact else None
+        id_entry = self.store.recipient(contact_id, ch) if contact_id else {}
+        contact = id_entry
         chat_jid = str(id_entry.get("external_key") or id_entry.get("conversation_key")) if id_entry else ""
         phone_or_handle = str(id_entry.get("phone_or_handle") or "") if id_entry else ""
         raw_title = str(contact["display_name"]) if contact else ""
+        if voice_seconds and not (id_entry and (chat_jid or phone_or_handle)):
+            return {"ok": False, "error": "No matching recipient for this channel"}
         mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
         raw_bytes = p.read_bytes()
         code, data, err = self._http(
@@ -1157,6 +1460,7 @@ class RelaySyncEngine:
             token=tok,
             method="POST",
             payload={
+                **({"client_message_id": client_message_id} if client_message_id else {}),
                 "channel": ch,
                 "chat_jid": chat_jid,
                 "phone_or_handle": phone_or_handle,
@@ -1164,14 +1468,17 @@ class RelaySyncEngine:
                 "filename": p.name,
                 "mime": mime,
                 "caption": caption.strip(),
+                "voice_seconds": voice_seconds,
                 "data_b64": base64.b64encode(raw_bytes).decode("ascii"),
             },
             timeout_sec=75.0,
         )
         if code != 200 or not isinstance(data, dict) or not data.get("ok"):
-            return {"ok": False, "error": err or f"Gateway {ch} send_media failed"}
-        summary = caption.strip() or (f"📷 {p.name}" if mime.startswith("image/") else f"📄 {p.name}")
+            return {"ok": False, "offline": code == 0 and err.startswith(("curl: (5)", "curl: (6)", "curl: (7)")),
+                    "unconfirmed": code not in (400,401,403,413,422), "error": err or f"Gateway {ch} send_media failed"}
+        summary = caption.strip() or ("🎤 Voice message" if voice_seconds else f"📷 {p.name}" if mime.startswith("image/") else f"🎥 {p.name}" if mime.startswith("video/") else f"📄 {p.name}")
         rec = self.store.record_local_outgoing(
+            client_message_id=client_message_id,
             contact_id=contact_id if contact_id > 0 else None,
             channel=ch,
             to_target=str(data.get("chat_jid") or chat_jid or raw_title),
@@ -1180,15 +1487,31 @@ class RelaySyncEngine:
             delivery_status="sent",
             remote_msg_id=f"{ch.lower()}:out:{data.get('msg_id', '')}",
         )
-        if mime.startswith("image/"):
-            enc = _encode_premul_rgba(raw_bytes, 260, 180, square_crop=False)
-            if enc:
-                blob, rw, rh = enc
-                media_dir = default_data_dir() / "media"
-                media_dir.mkdir(parents=True, exist_ok=True)
-                out_p = media_dir / f"msg_{rec['message_row_id']}.rgba"
-                out_p.write_bytes(blob)
-                self.store.set_message_media(rec["message_row_id"], str(out_p), rw, rh)
+        if voice_seconds:
+            media_dir = default_data_dir() / "media"
+            media_dir.mkdir(parents=True, exist_ok=True)
+            if not client_message_id:
+                self._save_voice(rec["message_row_id"], raw_bytes)
+            return {"ok": True, "message_row_id": rec["message_row_id"],
+                    "target": str(data.get("chat_jid") or chat_jid)}
+        # The gateway has already acknowledged delivery. A local cache failure
+        # must never turn this into a failed send with a retry prompt.
+        try:
+            if mime.startswith("video/"):
+                self._save_video(rec["message_row_id"], raw_bytes, mime)
+            elif mime.startswith("image/"):
+                enc = _image_preview(raw_bytes)
+                if enc:
+                    blob, rw, rh = enc
+                    media_dir = default_data_dir() / "media"
+                    media_dir.mkdir(parents=True, exist_ok=True)
+                    out_p = media_dir / f"msg_{rec['message_row_id']}.rgba"
+                    out_p.write_bytes(blob)
+                    ext = ".png" if "png" in mime else ".webp" if "webp" in mime else ".jpg"
+                    out_p.with_suffix(".orig" + ext).write_bytes(raw_bytes)
+                    self.store.set_message_media(rec["message_row_id"], str(out_p), rw, rh)
+        except OSError:
+            pass
         return {"ok": True, "channel": ch, "contact_id": rec["contact_id"], "message_row_id": rec["message_row_id"]}
 
     def push_favorites(self, contact_ids: list[int], pinned: bool) -> None:
@@ -1221,24 +1544,52 @@ class RelaySyncEngine:
                     timeout_sec=4.0,
                 )
 
+    def edit_message(self, message_id: int, original: str, text: str) -> dict[str, Any]:
+        row = self.store.reaction_target(message_id)
+        text = text.strip()
+        if not row or not can_edit_message(row) or not text or original != row["body"] or text == original.strip():
+            return {"ok": False, "error": "Message changed or cannot be edited"}
+        if not self.token:
+            return {"ok": False, "error": "Gateway not configured"}
+        status, result, error = self._http(
+            f"{self.gateway_url}/api/relay/edit", token=self.token, method="POST",
+            payload={"channel": row["channel"], "chat_jid": row["conversation_key"],
+                     "target_ts_ms": row["timestamp_ms"], "target_msg_id": row["remote_msg_id"],
+                     "original": original, "text": text}, timeout_sec=22.0,
+        )
+        if status != 200 or not isinstance(result, dict) or not result.get("ok"):
+            return {"ok": False, "error": error or "Edit unconfirmed. Sync and check before retrying."}
+        self.store.record_confirmed_edit(message_id, original, text, int(result["ts"]) * 1000)
+        return {"ok": True}
+
     def send_reaction(self, *, message_id: int, emoji: str, remove: bool = False) -> dict[str, Any]:
-        msg_row = self.store.record_local_reaction(message_id=message_id, emoji=emoji, remove=remove)
-        if msg_row is None:
-            return {"ok": False, "error": "Unknown message_id"}
-        if str(msg_row.get("channel")) == "SG" and self.token:
-            self._http(
-                f"{self.gateway_url}/api/relay/react",
-                token=self.token,
-                method="POST",
+        msg_row = self.store.reaction_target(message_id)
+        if not msg_row or not emoji.strip():
+            return {"ok": False, "error": "Missing message or reaction"}
+        ch = msg_row["channel"]
+        if ch == "TG" and not remove and emoji.strip().rstrip("\ufe0f") in ("😂", "😮"):
+            return {"ok": False, "error": "Telegram doesn’t support this reaction. Choose another emoji."}
+        if ch in ("SG", "TG"):
+            if not self.token:
+                return {"ok": False, "error": "Gateway not configured"}
+            status, result, error = self._http(
+                f"{self.gateway_url}/api/relay/react", token=self.token, method="POST",
                 payload={
-                    "channel": "SG",
-                    "chat_jid": str(msg_row.get("conversation_key") or ""),
-                    "target_ts_ms": int(msg_row.get("timestamp_ms") or 0),
+                    "channel": ch,
+                    "chat_jid": msg_row["conversation_key"],
+                    "target_ts_ms": msg_row["timestamp_ms"],
+                    "target_msg_id": msg_row["remote_msg_id"] or "",
+                    "target_from_me": bool(msg_row["is_outgoing"]),
                     "emoji": emoji,
                     "remove": bool(remove),
-                    "sender_hint": str(msg_row.get("sender") or ""),
-                    "body_hint": str(msg_row.get("body") or "")[:120],
-                },
-                timeout_sec=12.0,
+                    "sender_hint": msg_row["sender"],
+                    "body_hint": msg_row["body"].strip()[:120],
+                }, timeout_sec=20.0,
             )
+            if status != 200 or not isinstance(result, dict) or not result.get("ok", ch == "SG"):
+                if status >= 500 or status == 0:
+                    service = "Telegram" if ch == "TG" else "Signal"
+                    error = f"{service} reaction unconfirmed. Check the message before retrying."
+                return {"ok": False, "error": error or "Could not sync reaction"}
+        self.store.record_local_reaction(message_id=message_id, emoji=emoji, remove=remove)
         return {"ok": True}
