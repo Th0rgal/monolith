@@ -31,6 +31,26 @@ class Features(unittest.TestCase):
         self.store.ingest_remote_message(dict(msg_id="tg:42:11", channel="TG", chat_jid="tg:42",
                                               chat_name="A", text="🎤 Voice message", ts_unix=int(time.time())))
 
+    def test_signal_linked_edit_keeps_original_author(self):
+        def ingest(stamp, text, mine=False, target=0):
+            mid = f"sg:42:{stamp}" + (f":edit:{stamp // 1000}" if target else "")
+            return self.store.ingest_remote_message(dict(
+                msg_id=mid, channel="SG", chat_jid="group:42", chat_name="Group",
+                sender="Member", text=text, from_me=mine, ts_unix=stamp // 1000,
+                edited_target_ts=target,
+            ))
+
+        ingest(1770000000806, "original", True)
+        ingest(1770000001111, "nearby")
+        self.assertTrue(ingest(1770000038113, "updated", target=1770000000))
+        self.assertFalse(ingest(1770000038113, "updated", target=1770000000))
+        self.assertFalse(ingest(1770000040113, "missing", target=1770000002))
+        ingest(1770000001222, "another", True)
+        self.assertFalse(ingest(1770000041113, "ambiguous", target=1770000001))
+        with self.store._connect() as conn:
+            rows = conn.execute("SELECT body,is_outgoing FROM messages WHERE channel='SG' ORDER BY id")
+            self.assertEqual([tuple(r) for r in rows], [("updated", 1), ("nearby", 0), ("another", 1)])
+
     def test_reaction_rejection_and_gateway_failure(self):
         engine = self.app.engine
         with patch.object(engine, "_http", return_value=(502, None, "error code: 502")) as http, \

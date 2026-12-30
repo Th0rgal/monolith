@@ -348,6 +348,13 @@ class RelayCoreUnitTest {
     }
 
     @Test
+    fun signalEditTargetsOnlyOriginalIdsInTheSameConversationAndSecond() {
+        val id = "sg:42:1770000038113:edit:1770000038"
+        assertEquals("sg:42:1770000000[0-9][0-9][0-9]", RelayEdits.signalTargetGlob(id, 1770000000000L))
+        assertNull(RelayEdits.signalTargetGlob("sg:*:42:edit:50", 1770000000000L))
+    }
+
+    @Test
     fun editSyncPreservesExactMessageId() {
         val event = RelayTextSync.parseMessagesJson(
             """[{"msg_id":"relay-edit:1:tg:out:9","channel":"TG","chat_jid":"tg:123","ts_unix":1770000010,"from_me":true,"text":"updated","edited_target_ts":1770000000,"edited_target_id":"tg:out:9"}]""",

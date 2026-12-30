@@ -1486,9 +1486,19 @@ object RelayStore {
         editTimestampMs: Long,
         targetTimestampMs: Long,
         targetGatewayId: String = "",
+        editEventId: String = "",
     ): Boolean {
         val cleanBody = newBody.trim()
         if (cleanBody.isEmpty() || targetTimestampMs <= 0L) return false
+        if (channel == RelayChannel.SIGNAL && targetGatewayId.isBlank()) {
+            // Linked-device edits can report fromMe=false. Keep the original author.
+            val pattern = RelayEdits.signalTargetGlob(editEventId, targetTimestampMs) ?: return false
+            val target = db(context).rawQuery(
+                "SELECT $MESSAGE_COLUMNS FROM messages WHERE channel=? AND gateway_id GLOB ? LIMIT 2",
+                arrayOf(channel.code, pattern),
+            ).use { if (it.count == 1 && it.moveToFirst()) readMessageRow(it) else null } ?: return false
+            return applyConfirmedEdit(context, target, cleanBody, editTimestampMs, target.gatewayId.orEmpty())
+        }
         if (targetGatewayId.isNotBlank()) {
             val alias = if (channel == RelayChannel.TELEGRAM && fromMe) {
                 val mid = targetGatewayId.substringAfterLast(':')

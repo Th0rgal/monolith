@@ -692,22 +692,40 @@ class RelayDesktopStore:
             # 2. Edit event
             if edited_target_raw > 0:
                 target_ms = edited_target_raw if edited_target_raw >= 100_000_000_000 else edited_target_raw * 1000
-                t_row = conn.execute(
-                    """
-                    SELECT id FROM messages
-                    WHERE contact_id = ? AND channel = ? AND is_outgoing = ?
-                      AND timestamp_ms BETWEEN ? AND ?
-                    ORDER BY ABS(timestamp_ms - ?) ASC LIMIT 1
-                    """,
-                    (contact_id, ch, 1 if from_me else 0, target_ms - 15_000, target_ms + 15_000, target_ms),
-                ).fetchone()
-                if t_row is not None:
-                    conn.execute(
-                        "UPDATE messages SET body = ?, edited_at_ms = ? WHERE id = ? AND edited_at_ms <= ?",
-                        (text, ts_ms, int(t_row["id"]), ts_ms),
-                    )
-                    conn.commit()
-                    return True
+                if ch == "SG":
+                    # Linked-device edits can say from_me=false. The original SG
+                    # ID encodes the chat and millisecond send time. Only the
+                    # target second survives sync, so never guess between rows.
+                    event = re.fullmatch(r"(sg:-?[0-9]+:)[0-9]+:edit:[0-9]+", remote_id)
+                    if not event:
+                        return False
+                    pattern = f"{event[1]}{target_ms // 1000}[0-9][0-9][0-9]"
+                    matches = conn.execute(
+                        "SELECT id FROM messages WHERE channel='SG' AND contact_id=? "
+                        "AND remote_msg_id GLOB ? LIMIT 2", (contact_id, pattern),
+                    ).fetchall()
+                    if len(matches) != 1:
+                        return False
+                    t_row = matches[0]
+                else:
+                    t_row = conn.execute(
+                        """
+                        SELECT id FROM messages
+                        WHERE contact_id = ? AND channel = ? AND is_outgoing = ?
+                          AND timestamp_ms BETWEEN ? AND ?
+                        ORDER BY ABS(timestamp_ms - ?) ASC LIMIT 1
+                        """,
+                        (contact_id, ch, int(from_me), target_ms - 15_000, target_ms + 15_000, target_ms),
+                    ).fetchone()
+                # An unmatched edit is never a new message.
+                if t_row is None:
+                    return False
+                cur = conn.execute(
+                    "UPDATE messages SET body=?, edited_at_ms=? WHERE id=? AND edited_at_ms<=? AND body<>?",
+                    (text, ts_ms, int(t_row["id"]), ts_ms, text),
+                )
+                conn.commit()
+                return cur.rowcount > 0
 
             # 3. Exact remote_msg_id or 5-second body+direction deduplication
             if remote_id:

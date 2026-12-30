@@ -10,6 +10,13 @@ data class RelayEditVersion(
  * Telegram, and WhatsApp messages (zero Android runtime dependencies so JVM unit tests run cleanly).
  */
 internal object RelayEdits {
+    // Signal gateway IDs contain the conversation and millisecond send time.
+    // Native edits only identify the target second, so callers must require a unique match.
+    fun signalTargetGlob(eventId: String, targetMs: Long): String? {
+        val match = Regex("""(sg:-?[0-9]+:)[0-9]+:edit:[0-9]+""").matchEntire(eventId) ?: return null
+        return match.groupValues[1] + (targetMs / 1000) + "[0-9][0-9][0-9]"
+    }
+
     const val EDIT_WINDOW_MS = 15L * 60L * 1000L
     const val SAME_TS_TOLERANCE_MS = 2_500L
     private const val MAX_HISTORY_VERSIONS = 10

@@ -274,6 +274,7 @@ object RelayTextSync {
                     editTimestampMs = normalizeToEpochMs(msg.tsUnix),
                     targetTimestampMs = normalizeToEpochMs(msg.editedTargetTs),
                     targetGatewayId = msg.editedTargetId,
+                    editEventId = msg.msgId,
                 )
                 if (edited) enrichedAny = true
             } else if (msg.fromMe || channel != RelayChannel.SMS) {
