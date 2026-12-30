@@ -236,3 +236,152 @@ internal object PalomaModelRouting {
     fun modelFor(selected: String, messages: JSONArray): String =
         if (PalomaModels.isTextOnly(selected) && hasUnseenImage(messages)) PalomaModels.DEFAULT_MODEL else selected
 }
+
+/**
+ * One candidate OpenAI-compatible chat endpoint in Paloma's cascade:
+ * 1. `orbrouterPrimary` (`dgx-spark` / Cloudflare Anycast when online)
+ * 2. `orbrouterFallback`
+ * 3. `localLinferUrl` (`http://127.0.0.1:8090/v1`, on-device `Qwen4-35B-A3B-Uncensored-Heretic-v3`
+ *    via Android-host `linfer-razrd` when offline / in airplane mode / when a local model is chosen).
+ */
+internal data class PalomaEndpointTier(
+    val baseUrl: String,
+    val model: String,
+    val apiKey: String?,
+    val isLocalLinfer: Boolean,
+)
+
+internal fun buildPalomaEndpointCascade(
+    secrets: PalomaSecrets,
+    requestedModel: String,
+): List<PalomaEndpointTier> {
+    val cleanLocalUrl = secrets.localLinferUrl.trim().trimEnd('/')
+    val cleanLocalModel = secrets.localModel.trim().ifEmpty { PalomaModels.LOCAL_HERETIC_MODEL }
+
+    // Explicit local model selection goes straight to on-device 127.0.0.1:8090 as Tier 1.
+    if (PalomaModels.isLocalModel(requestedModel)) {
+        val chosenLocalModel = requestedModel.trim().substringAfterLast('/').let { bare ->
+            if (bare.equals("local", ignoreCase = true) || bare.isEmpty()) cleanLocalModel else bare
+        }
+        return if (cleanLocalUrl.isNotEmpty()) {
+            listOf(
+                PalomaEndpointTier(
+                    baseUrl = cleanLocalUrl,
+                    model = chosenLocalModel,
+                    apiKey = null,
+                    isLocalLinfer = true,
+                )
+            )
+        } else emptyList()
+    }
+
+    val tiers = mutableListOf<PalomaEndpointTier>()
+    val seenUrls = mutableSetOf<String>()
+    if (secrets.hasRouterKey) {
+        for (remoteUrl in listOf(secrets.orbrouterPrimary, secrets.orbrouterFallback)) {
+            val clean = remoteUrl.trim().trimEnd('/')
+            if (clean.isNotEmpty() && seenUrls.add(clean)) {
+                tiers.add(
+                    PalomaEndpointTier(
+                        baseUrl = clean,
+                        model = requestedModel,
+                        apiKey = secrets.orbrouterApiKey,
+                        isLocalLinfer = false,
+                    )
+                )
+            }
+        }
+    }
+    if (cleanLocalUrl.isNotEmpty() && seenUrls.add(cleanLocalUrl)) {
+        tiers.add(
+            PalomaEndpointTier(
+                baseUrl = cleanLocalUrl,
+                model = cleanLocalModel,
+                apiKey = null,
+                isLocalLinfer = true,
+            )
+        )
+    }
+    return tiers
+}
+
+/**
+ * Stateful streaming filter stripping `<think>...</think>` reasoning blocks from incremental SSE
+ * `delta.content` pieces so spoken TTS and prose banners never voice raw chain-of-thought tags.
+ */
+internal class PalomaThinkStripper {
+    private val pending = StringBuilder()
+    private var insideThink = false
+    private var emittedVisible = false
+
+    fun feed(piece: String): String {
+        if (piece.isEmpty()) return ""
+        pending.append(piece)
+        val out = StringBuilder()
+        while (pending.isNotEmpty()) {
+            val current = pending.toString()
+            val lower = current.lowercase(java.util.Locale.ROOT)
+            if (insideThink) {
+                val closeIdx = lower.indexOf("</think>")
+                if (closeIdx >= 0) {
+                    pending.delete(0, closeIdx + "</think>".length)
+                    insideThink = false
+                    while (!emittedVisible && pending.isNotEmpty() && (pending[0] == '\n' || pending[0] == '\r')) {
+                        pending.deleteCharAt(0)
+                    }
+                    continue
+                }
+                // Hold potential partial `</think>` suffix across chunk boundaries
+                val keep = minOf(pending.length, "</think>".length - 1)
+                if (pending.length > keep) {
+                    pending.delete(0, pending.length - keep)
+                }
+                break
+            } else {
+                val openIdx = lower.indexOf("<think>")
+                if (openIdx >= 0) {
+                    if (openIdx > 0) {
+                        out.append(pending.substring(0, openIdx))
+                        emittedVisible = true
+                    }
+                    pending.delete(0, openIdx + "<think>".length)
+                    insideThink = true
+                    continue
+                }
+                // Check if tail of pending could be a prefix of `<think>`
+                val tag = "<think>"
+                var holdLen = 0
+                for (len in minOf(pending.length, tag.length - 1) downTo 1) {
+                    if (tag.startsWith(lower.substring(lower.length - len))) {
+                        holdLen = len
+                        break
+                    }
+                }
+                val emitLen = pending.length - holdLen
+                if (emitLen > 0) {
+                    var chunk = pending.substring(0, emitLen)
+                    if (!emittedVisible) chunk = chunk.trimStart('\n', '\r')
+                    if (chunk.isNotEmpty()) {
+                        out.append(chunk)
+                        emittedVisible = true
+                    }
+                    pending.delete(0, emitLen)
+                }
+                break
+            }
+        }
+        return out.toString()
+    }
+
+    fun flush(): String {
+        if (insideThink) {
+            pending.setLength(0)
+            return ""
+        }
+        var rest = pending.toString()
+        pending.setLength(0)
+        if (!emittedVisible) rest = rest.trimStart('\n', '\r')
+        if (rest.isNotEmpty()) emittedVisible = true
+        return rest
+    }
+}

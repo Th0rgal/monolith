@@ -15,6 +15,8 @@ import org.json.JSONObject
 data class PalomaSecrets(
     val orbrouterPrimary: String = "https://agent-backend.thomas.md/v1",
     val orbrouterFallback: String = "https://orbcore.thomas.md/v1",
+    val localLinferUrl: String = "http://127.0.0.1:8090/v1",
+    val localModel: String = "qwen4-35b-a3b-heretic-v3",
     val orbrouterApiKey: String = "",
     val model: String = "builtin/assistant",
     val openaiApiKey: String = "",
@@ -65,6 +67,16 @@ object PalomaConfig {
             .build()
     }
 
+    /** Wake-tolerant HTTP/1.1 client for Android-host `linfer-razrd` (`127.0.0.1:8090`, `--lazy-load`). */
+    val localLinferClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(180, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
+
     @Volatile
     private var cachedSecrets: PalomaSecrets? = null
     @Volatile
@@ -81,6 +93,8 @@ object PalomaConfig {
             val parsed = PalomaSecrets(
                 orbrouterPrimary = j.optString("orbrouter_primary", "https://agent-backend.thomas.md/v1").trimEnd('/'),
                 orbrouterFallback = j.optString("orbrouter_fallback", "https://orbcore.thomas.md/v1").trimEnd('/'),
+                localLinferUrl = j.optString("local_linfer_url", "http://127.0.0.1:8090/v1").trimEnd('/'),
+                localModel = j.optString("local_model", "qwen4-35b-a3b-heretic-v3").ifBlank { "qwen4-35b-a3b-heretic-v3" },
                 orbrouterApiKey = j.optString("orbrouter_api_key", ""),
                 model = j.optString("model", "builtin/assistant"),
                 openaiApiKey = j.optString("openai_api_key", ""),

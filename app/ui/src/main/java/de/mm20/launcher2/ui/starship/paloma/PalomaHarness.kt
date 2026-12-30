@@ -1005,7 +1005,7 @@ object PalomaHarness {
         val secrets = PalomaConfig.load(context)
         val selectedModel = PalomaModels.normalize(model)
         val s = store(context)
-        if (!secrets.hasRouterKey) {
+        if (!secrets.hasRouterKey && secrets.localLinferUrl.isBlank()) {
             val msg = "Paloma secrets not provisioned yet (missing paloma_secrets.json)."
             val afterMsg = s.appendMessage(PalomaMessage(role = "assistant", text = msg))
             val nextSummaries = s.sessionSummaries()
@@ -1300,37 +1300,44 @@ object PalomaHarness {
     private fun reasoningEffort(model: String): String =
         if (model.contains("deepseek", ignoreCase = true) || PalomaModels.isTextOnly(model)) "none" else "low"
 
-    private fun streamRouterWithFailover(
+    internal fun streamRouterWithFailover(
         secrets: PalomaSecrets,
         model: String,
         messages: JSONArray,
         tools: JSONArray,
         allowTools: Boolean = true,
-        runGen: Long,
+        runGen: Long = runGeneration.get(),
         onTextDelta: (String) -> Unit,
     ): JSONObject {
-        val payload = JSONObject().apply {
-            put("model", model)
-            put("messages", messages)
-            if (allowTools) {
-                put("tools", tools)
-                put("tool_choice", "auto")
-            }
-            put("max_tokens", 1024)
-            put("reasoning_effort", reasoningEffort(model))
-            put("stream", true)
-        }.toString()
-
-        val endpoints = listOf(secrets.orbrouterPrimary, secrets.orbrouterFallback).distinct()
+        val endpoints = buildPalomaEndpointCascade(secrets, model)
         var lastError: Throwable? = null
-        for (base in endpoints) {
+        for (tier in endpoints) {
             if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
-            val req = Request.Builder()
-                .url("$base/chat/completions")
-                .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+            val tierMessages = if (tier.isLocalLinfer || PalomaModels.isTextOnly(tier.model)) {
+                PalomaModelRouting.withoutImages(messages)
+            } else {
+                messages
+            }
+            val payload = JSONObject().apply {
+                put("model", tier.model)
+                put("messages", tierMessages)
+                if (allowTools) {
+                    put("tools", tools)
+                    put("tool_choice", "auto")
+                }
+                put("max_tokens", 1024)
+                put("reasoning_effort", if (tier.isLocalLinfer) "none" else reasoningEffort(tier.model))
+                put("stream", true)
+            }.toString()
+
+            val reqBuilder = Request.Builder()
+                .url("${tier.baseUrl}/chat/completions")
                 .post(payload.toRequestBody(JSON_MEDIA))
-                .build()
-            val call = PalomaConfig.httpClient.newCall(req)
+            if (!tier.apiKey.isNullOrBlank()) {
+                reqBuilder.header("Authorization", "Bearer ${tier.apiKey}")
+            }
+            val client = if (tier.isLocalLinfer) PalomaConfig.localLinferClient else PalomaConfig.httpClient
+            val call = client.newCall(reqBuilder.build())
             activeHttpCall.set(call)
             try {
                 if (isRunCancelled(runGen)) {
@@ -1344,6 +1351,7 @@ object PalomaHarness {
                         return@use
                     }
                     val contentAcc = StringBuilder()
+                    val thinkStripper = PalomaThinkStripper()
                     val toolCallsByIndex = linkedMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>()
                     resp.body.charStream().buffered().useLines { lines ->
                         for (raw in lines) {
@@ -1355,7 +1363,8 @@ object PalomaHarness {
                             val chunk = try { JSONObject(data) } catch (_: Throwable) { continue }
                             val delta = chunk.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
                             if (!delta.isNull("content")) {
-                                val piece = delta.optString("content", "")
+                                val rawPiece = delta.optString("content", "")
+                                val piece = thinkStripper.feed(rawPiece)
                                 if (piece.isNotEmpty()) {
                                     contentAcc.append(piece)
                                     onTextDelta(piece)
@@ -1381,6 +1390,11 @@ object PalomaHarness {
                                 }
                             }
                         }
+                    }
+                    val trailing = thinkStripper.flush()
+                    if (trailing.isNotEmpty()) {
+                        contentAcc.append(trailing)
+                        onTextDelta(trailing)
                     }
                     val msgOut = JSONObject().apply {
                         put("role", "assistant")
@@ -1414,38 +1428,46 @@ object PalomaHarness {
                 activeHttpCall.compareAndSet(call, null)
             }
         }
-        throw lastError ?: RuntimeException("All OrbRouter endpoints failed")
+        throw lastError ?: RuntimeException("All Paloma endpoints (OrbRouter + local lean-infer :8090) failed")
     }
 
-    private fun callRouterWithFailover(
+    internal fun callRouterWithFailover(
         secrets: PalomaSecrets,
         model: String,
         messages: JSONArray,
         tools: JSONArray,
         allowTools: Boolean = true,
-        runGen: Long,
+        runGen: Long = runGeneration.get(),
     ): JSONObject {
-        val payload = JSONObject().apply {
-            put("model", PalomaModelRouting.modelFor(model, messages))
-            put("messages", if (PalomaModels.isTextOnly(model) && !PalomaModelRouting.hasUnseenImage(messages)) PalomaModelRouting.withoutImages(messages) else messages)
-            if (allowTools) {
-                put("tools", tools)
-                put("tool_choice", "auto")
-            }
-            put("max_tokens", 1024)
-            put("reasoning_effort", reasoningEffort(model))
-        }.toString()
-
-        val endpoints = listOf(secrets.orbrouterPrimary, secrets.orbrouterFallback).distinct()
+        val routedModel = PalomaModelRouting.modelFor(model, messages)
+        val endpoints = buildPalomaEndpointCascade(secrets, routedModel)
         var lastError: Throwable? = null
-        for (base in endpoints) {
+        for (tier in endpoints) {
             if (isRunCancelled(runGen)) throw CancellationException("Stopped by user")
-            val req = Request.Builder()
-                .url("$base/chat/completions")
-                .header("Authorization", "Bearer ${secrets.orbrouterApiKey}")
+            val tierMessages = if (tier.isLocalLinfer || (PalomaModels.isTextOnly(tier.model) && !PalomaModelRouting.hasUnseenImage(messages))) {
+                PalomaModelRouting.withoutImages(messages)
+            } else {
+                messages
+            }
+            val payload = JSONObject().apply {
+                put("model", tier.model)
+                put("messages", tierMessages)
+                if (allowTools) {
+                    put("tools", tools)
+                    put("tool_choice", "auto")
+                }
+                put("max_tokens", 1024)
+                put("reasoning_effort", if (tier.isLocalLinfer) "none" else reasoningEffort(tier.model))
+            }.toString()
+
+            val reqBuilder = Request.Builder()
+                .url("${tier.baseUrl}/chat/completions")
                 .post(payload.toRequestBody(JSON_MEDIA))
-                .build()
-            val call = PalomaConfig.httpClient.newCall(req)
+            if (!tier.apiKey.isNullOrBlank()) {
+                reqBuilder.header("Authorization", "Bearer ${tier.apiKey}")
+            }
+            val client = if (tier.isLocalLinfer) PalomaConfig.localLinferClient else PalomaConfig.httpClient
+            val call = client.newCall(reqBuilder.build())
             activeHttpCall.set(call)
             try {
                 if (isRunCancelled(runGen)) {
@@ -1454,7 +1476,16 @@ object PalomaHarness {
                 }
                 call.execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
-                    if (resp.isSuccessful) return JSONObject(body)
+                    if (resp.isSuccessful) {
+                        val parsed = JSONObject(body)
+                        val msg = parsed.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                        if (msg != null && !msg.isNull("content")) {
+                            val stripper = PalomaThinkStripper()
+                            val clean = stripper.feed(msg.optString("content", "")) + stripper.flush()
+                            msg.put("content", clean.trim())
+                        }
+                        return parsed
+                    }
                     lastError = RuntimeException("HTTP ${resp.code}: ${body.take(120)}")
                 }
             } catch (ce: CancellationException) {
@@ -1466,7 +1497,7 @@ object PalomaHarness {
                 activeHttpCall.compareAndSet(call, null)
             }
         }
-        throw lastError ?: RuntimeException("All OrbRouter endpoints failed")
+        throw lastError ?: RuntimeException("All Paloma endpoints (OrbRouter + local lean-infer :8090) failed")
     }
 
     /**

@@ -2,6 +2,9 @@ package de.mm20.launcher2.ui.starship
 
 import android.content.Context
 import android.content.Intent
+import de.mm20.launcher2.ui.starship.paloma.PalomaConfig
+import de.mm20.launcher2.ui.starship.paloma.PalomaModels
+import de.mm20.launcher2.ui.starship.paloma.PalomaThinkStripper
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -54,19 +57,20 @@ object MonolithAgentHarness {
         // 1. Try fast local phone-control commands first (<50ms latency)
         tryLocalCommand(context, clean)?.let { return it }
 
-        // 2. If Orb Router / builtin/fast config exists, call fast LLM with tool-calling
-        val cfgFile = File("/sdcard/Monolith/agent.json")
-        if (cfgFile.exists()) {
-            try {
-                val cfg = JSONObject(cfgFile.readText())
-                val baseUrl = cfg.optString("base_url").trimEnd('/')
-                val apiKey = cfg.optString("api_key")
-                val model = cfg.optString("model", "builtin/fast")
-                if (baseUrl.isNotEmpty() && apiKey.isNotEmpty()) {
-                    return runFastLlm(context, baseUrl, apiKey, model, clean)
-                }
-            } catch (t: Throwable) {
-                return AgentResult("Agent error: ${t.message?.take(80) ?: "unknown"}")
+        // 2. Cascade: Orb Router primary -> fallback -> on-device lean-infer (http://127.0.0.1:8090/v1)
+        val tiers = buildAgentCascade(context)
+        for (tier in tiers) {
+            runCatching {
+                runFastLlm(
+                    context = context,
+                    baseUrl = tier.baseUrl,
+                    apiKey = tier.apiKey,
+                    model = tier.model,
+                    prompt = clean,
+                    isLocalLinfer = tier.isLocal,
+                )
+            }.onSuccess { result ->
+                if (result != null) return result
             }
         }
 
@@ -141,26 +145,91 @@ object MonolithAgentHarness {
         return null
     }
 
+    internal data class FastLlmTier(
+        val baseUrl: String,
+        val apiKey: String?,
+        val model: String,
+        val isLocal: Boolean,
+    )
+
+    internal fun normalizeOpenAiV1Base(rawBase: String): String {
+        val clean = rawBase.trim().trimEnd('/')
+        if (clean.isEmpty()) return ""
+        return if (clean.endsWith("/v1")) clean else "$clean/v1"
+    }
+
+    private fun buildAgentCascade(context: Context): List<FastLlmTier> {
+        val paloma = runCatching { PalomaConfig.load(context) }.getOrNull()
+        var primaryUrl = paloma?.orbrouterPrimary.orEmpty()
+        var fallbackUrl = paloma?.orbrouterFallback.orEmpty()
+        var apiKey = paloma?.orbrouterApiKey.orEmpty()
+        var model = "builtin/fast"
+        var localUrl = paloma?.localLinferUrl?.ifBlank { null } ?: "http://127.0.0.1:8090/v1"
+        var localModel = paloma?.localModel?.ifBlank { null } ?: PalomaModels.LOCAL_HERETIC_MODEL
+
+        val cfgFile = File("/sdcard/Monolith/agent.json")
+        if (cfgFile.exists()) {
+            runCatching {
+                val cfg = JSONObject(cfgFile.readText())
+                cfg.optString("base_url").trim().takeIf { it.isNotEmpty() }?.let { primaryUrl = it }
+                cfg.optString("fallback_url").trim().takeIf { it.isNotEmpty() }?.let { fallbackUrl = it }
+                cfg.optString("api_key").trim().takeIf { it.isNotEmpty() }?.let { apiKey = it }
+                cfg.optString("model").trim().takeIf { it.isNotEmpty() }?.let { model = it }
+                cfg.optString("local_linfer_url").trim().takeIf { it.isNotEmpty() }?.let { localUrl = it }
+                cfg.optString("local_model").trim().takeIf { it.isNotEmpty() }?.let { localModel = it }
+            }
+        }
+
+        if (PalomaModels.isLocalModel(model)) {
+            val v1Local = normalizeOpenAiV1Base(localUrl)
+            val chosen = model.trim().substringAfterLast('/').let {
+                if (it.equals("local", ignoreCase = true) || it.isEmpty()) localModel else it
+            }
+            return if (v1Local.isNotEmpty()) listOf(FastLlmTier(v1Local, null, chosen, isLocal = true)) else emptyList()
+        }
+
+        val out = mutableListOf<FastLlmTier>()
+        val seen = mutableSetOf<String>()
+        if (apiKey.isNotBlank()) {
+            for (u in listOf(primaryUrl, fallbackUrl)) {
+                val v1 = normalizeOpenAiV1Base(u)
+                if (v1.isNotEmpty() && seen.add(v1)) {
+                    out.add(FastLlmTier(v1, apiKey, model, isLocal = false))
+                }
+            }
+        }
+        val v1Local = normalizeOpenAiV1Base(localUrl)
+        if (v1Local.isNotEmpty() && seen.add(v1Local)) {
+            out.add(FastLlmTier(v1Local, null, localModel, isLocal = true))
+        }
+        return out
+    }
+
     private fun runFastLlm(
         context: Context,
         baseUrl: String,
-        apiKey: String,
+        apiKey: String?,
         model: String,
         prompt: String,
-    ): AgentResult {
-        val url = URL("$baseUrl/v1/chat/completions")
+        isLocalLinfer: Boolean = false,
+    ): AgentResult? {
+        val v1Base = normalizeOpenAiV1Base(baseUrl)
+        val url = URL("$v1Base/chat/completions")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 8000
-            readTimeout = 20000
+            connectTimeout = if (isLocalLinfer) 4000 else 8000
+            readTimeout = if (isLocalLinfer) 60000 else 20000
             doOutput = true
-            setRequestProperty("Authorization", "Bearer $apiKey")
+            if (!apiKey.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
             setRequestProperty("Content-Type", "application/json")
         }
 
         val payload = JSONObject().apply {
             put("model", model)
             put("max_tokens", 220)
+            if (isLocalLinfer) put("reasoning_effort", "none")
             put(
                 "messages",
                 JSONArray()
@@ -170,7 +239,7 @@ object MonolithAgentHarness {
                             .put(
                                 "content",
                                 "You are Monolith, Thomas's ultra-concise mobile assistant inside his Razr Dynamic Island. " +
-                                    "Reply in 1-2 crisp sentences. If the user wants to open an app or control the phone, " +
+                                    "Reply in 1-2 crisp sentences in the user's language (French or English). If the user wants to open an app or control the phone, " +
                                     "return JSON {\"action\":\"open_app|note|dark|light\",\"arg\":\"...\",\"reply\":\"...\"}."
                             )
                     )
@@ -179,18 +248,20 @@ object MonolithAgentHarness {
         }
 
         conn.outputStream.use { it.write(payload.toString().toByteArray()) }
-        val body = (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream)
-            .bufferedReader().readText()
+        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+        val body = stream?.bufferedReader()?.readText().orEmpty()
         if (conn.responseCode !in 200..299) {
-            return AgentResult("LLM HTTP ${conn.responseCode}: ${body.take(80)}")
+            return null
         }
 
-        val content = JSONObject(body)
+        val rawContent = JSONObject(body)
             .getJSONArray("choices")
             .getJSONObject(0)
             .getJSONObject("message")
             .getString("content")
-            .trim()
+        val stripper = PalomaThinkStripper()
+        val content = (stripper.feed(rawContent) + stripper.flush()).trim()
+        if (content.isEmpty()) return null
 
         // Optional structured action execution
         if (content.startsWith("{") && content.endsWith("}")) {

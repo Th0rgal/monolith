@@ -16,16 +16,41 @@ object PalomaModels {
     const val OBLITERATED_MODEL = "obliterated"
     const val ASSISTANT_MODEL = "builtin/assistant"
     const val ERGO_MODEL = "ethereumfoundation/ergo"
+    const val LOCAL_HERETIC_MODEL = "qwen4-35b-a3b-heretic-v3"
+
+    val LOCAL_MODEL_ALIASES: Set<String> = setOf(
+        "local",
+        LOCAL_HERETIC_MODEL,
+        "qwen4-35b-a3b-uncensored-heretic-v3",
+        "heretic-v3",
+        "qwen4-35b-a3b-linfer",
+        "qwen4-35b-a3b-tri",
+        "qwen4-35b-a3b",
+        "qwen4-35b-a3b-engram",
+        "ternary-bonsai-2.5-27b",
+    )
 
     val OPTIONS: List<PalomaModelOption> = listOf(
         PalomaModelOption(DEFAULT_MODEL, "builtin/fast", "Fast router"),
         PalomaModelOption(ERGO_MODEL, "ergo", "Faster steps · images go to builtin/fast"),
         PalomaModelOption(OBLITERATED_MODEL, "obliterated", "Uncensored"),
         PalomaModelOption(ASSISTANT_MODEL, "builtin/assistant", "Assistant"),
+        PalomaModelOption(LOCAL_HERETIC_MODEL, "heretic-v3 · local", "On-device lean-infer (:8090) · offline"),
     )
 
-    /** Models whose endpoint rejects image input. */
+    /** Models whose cloud endpoint rejects image input and should route unseen images to [DEFAULT_MODEL]. */
     fun isTextOnly(model: String): Boolean = model.equals(ERGO_MODEL, ignoreCase = true)
+
+    /** True when [model] targets the on-device Android-host `lean-infer` daemon (`127.0.0.1:8090`). */
+    fun isLocalModel(model: String): Boolean {
+        val m = model.trim().lowercase(java.util.Locale.ROOT)
+        if (m.isEmpty()) return false
+        return m in LOCAL_MODEL_ALIASES ||
+            m.startsWith("local-npu/") ||
+            m.startsWith("bonsai-local/") ||
+            m.startsWith("lean-infer/") ||
+            m.startsWith("linfer/")
+    }
 
     fun normalize(raw: String?): String = raw?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_MODEL
 }
