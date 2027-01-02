@@ -143,6 +143,11 @@ def buildMediaContextMenu (mediaPath : String) (x y : Int) : ContextMenuState :=
       MenuItem.action s!"media:save:{mediaPath}" (if isImg then "Save Image As…" else "Save File As…") "cloud-upload"
     ] }
 
+/-- Use Folio's LeanUI crop geometry inside the Relay texture atlas. -/
+def mediaCrop (src : Rect) (width height : Nat) : Rect :=
+  let crop := aspectCropSrc src.w.toNat src.h.toNat width height
+  { crop with x := src.x + crop.x, y := src.y + crop.y }
+
 def videoPath (path : String) : Bool :=
   [".mp4", ".mov", ".mkv", ".webm", ".3gp", ".avi", ".m4v"].any (fun ext => path.toLower.endsWith ext)
 
@@ -196,7 +201,10 @@ private def normalizedCaption (s : String) : String :=
   ((s.replace "\r\n" "\n").replace "\r" "\n").replace "\t" " "
 
 private def messageCaption (m : ChatMessage) : String :=
-  if m.voice then (if m.voiceError.isEmpty then m.transcript else m.voiceError)
+  if m.mediaPath.endsWith ".poster.rgba" then
+    let caption := (m.body.replace "[Video]" "" |>.replace "🎥" "" |>.replace "📹" "" |>.replace "🎬" "").trimAscii.toString
+    if caption.isEmpty || caption == "Video" then "Video preview" else "Video preview · " ++ caption
+  else if m.voice then (if m.voiceError.isEmpty then m.transcript else m.voiceError)
   else if m.mediaPath.endsWith ".rgba" then photoCaption m.body
   else if let some (_, caption) := markedDocument? m.body then caption
   else if videoPath m.mediaPath then ""
@@ -1367,7 +1375,7 @@ private def buildMessageBubble (st : RelayState) (theme : Theme) (texLookup : Te
           (BorderStyle.uniform (pxToSub 1) pal.borderSubtle)
           [ WidgetNode.mk none false false
               (BoxStyle.row 0 |>.withFixedSize (pxToSub dispW) (pxToSub dispH))
-              (.image 0 srcRect (pxToSub 11) atlasGen)
+              (.image 0 (mediaCrop srcRect dispW dispH) (pxToSub 11) atlasGen)
               [] ]
           (some (widMsgMediaBase + m.id))
       [ WidgetNode.box (BoxStyle.row 0 |>.withPadding (Edges.trbl 0 0 (pxToSub (if hideCaption then 0 else 6)) 0))
@@ -2145,7 +2153,7 @@ private def buildConversationPane (st : RelayState) (theme : Theme) (texLookup :
         let thumb := match texLookup file.preview with
           | some src => WidgetNode.mk none false false
               (BoxStyle.row 0 |>.withFixedSize (pxToSub 32) (pxToSub 32))
-              (.image 0 src (pxToSub 6) atlasGen) []
+              (.image 0 (mediaCrop src 32 32) (pxToSub 6) atlasGen) []
           | none => icon "file" pal.textMuted 17
         let removeId := widRemoveFile + i
         WidgetNode.rrect

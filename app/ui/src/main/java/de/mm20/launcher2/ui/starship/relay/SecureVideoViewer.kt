@@ -43,14 +43,26 @@ import kotlinx.coroutines.delay
 import java.io.File
 
 @Composable
-internal fun SecureVideoViewer(file: File, viewOnce: Boolean, onDismiss: () -> Unit, onPurge: () -> Unit) {
+internal fun SecureVideoViewer(initialFile: File, message: RelayMessage, onDismiss: () -> Unit, onPurge: (File) -> Unit) {
+    val viewOnce = message.ephemeral == RelayAttachments.Ephemeral.VIEW_ONCE
+    val context = LocalContext.current
+    var file by remember(initialFile) { mutableStateOf(initialFile) }
+    val poster = remember(file) { file.isVideoPoster() }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     var video by remember { mutableStateOf<VideoView?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var position by rememberSaveable { mutableIntStateOf(0) }
     var playing by rememberSaveable { mutableStateOf(true) }
     var duration by remember { mutableIntStateOf(0) }
-    var failed by remember { mutableStateOf(false) }
+    var failed by remember(file) { mutableStateOf(poster) }
+    var checking by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(attempt) {
+        if (!poster || !RelayArchiveRetry.eligible(message)) return@LaunchedEffect
+        checking = true
+        try { RelayArchiveRetry.fetch(context, message, manual = attempt > 0)?.let { file = it } }
+        finally { checking = false }
+    }
     var visible by remember { mutableStateOf(true) }
     var drag by remember { mutableStateOf<Int?>(null) }
     var menu by remember { mutableStateOf(false) }
@@ -115,7 +127,6 @@ internal fun SecureVideoViewer(file: File, viewOnce: Boolean, onDismiss: () -> U
     }.focusRequester(focus).focusable()) {
         if (failed) {
             // Some older archive entries marked as video contain only a JPEG preview.
-            val context = LocalContext.current
             val preview = remember(file) {
                 ImageRequest.Builder(context).data(file).diskCachePolicy(CachePolicy.DISABLED)
                     .memoryCachePolicy(CachePolicy.DISABLED).build()
@@ -200,7 +211,7 @@ internal fun SecureVideoViewer(file: File, viewOnce: Boolean, onDismiss: () -> U
                             Icon(painterResource(R.drawable.more_vert_24px), "More options", tint = Color.White)
                         }
                         DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem(text = { Text("Purge") }, onClick = { menu = false; onPurge() })
+                            DropdownMenuItem(text = { Text("Purge") }, onClick = { menu = false; onPurge(file) })
                         }
                     }
                 }
@@ -242,10 +253,25 @@ internal fun SecureVideoViewer(file: File, viewOnce: Boolean, onDismiss: () -> U
                         )
                     }
                 }
-                if (failed) Text("This copy can’t be played.",
-                    Modifier.align(Alignment.BottomCenter).padding(16.dp)
-                        .background(Color.Black.copy(.75f), RoundedCornerShape(12.dp)).padding(12.dp),
-                    color = Color.White)
+                if (failed) Column(Modifier.align(Alignment.BottomCenter).padding(16.dp)
+                    .background(Color.Black.copy(.78f), RoundedCornerShape(12.dp)).padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(when {
+                        checking -> "Checking for the original video…"
+                        poster -> "Only a still preview is available."
+                        else -> "Android couldn’t decode this video."
+                    }, color = Color.White)
+                    Row {
+                        if (poster && RelayArchiveRetry.eligible(message)) {
+                            TextButton(onClick = { attempt++ }, enabled = !checking) { Text("Retry") }
+                        }
+                        if (message.channel == RelayChannel.WHATSAPP) {
+                            TextButton(onClick = { openWhatsAppChat(context, message.contactId) }) {
+                                Text("Open WhatsApp")
+                            }
+                        }
+                    }
+                }
             }
         }
         feedback?.let {

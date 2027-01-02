@@ -3576,6 +3576,10 @@ internal fun RelayMessageBubbleContent(
         isAvailable && mediaFile != null && (message.kind == RelayAttachments.Kind.IMAGE || message.kind == RelayAttachments.Kind.VIDEO) -> {
             val context = LocalContext.current
             val isVideo = message.kind == RelayAttachments.Kind.VIDEO
+            val poster by produceState(false, mediaFile, isVideo) {
+                value = isVideo && withContext(Dispatchers.IO) { mediaFile.isVideoPoster() }
+                if (value) RelayArchiveRetry.fetch(context, message)
+            }
             val imageRequest = remember(mediaFile.absolutePath) {
                 ImageRequest.Builder(context)
                     .data(mediaFile)
@@ -3605,7 +3609,7 @@ internal fun RelayMessageBubbleContent(
                         .height(180.dp),
                 )
                 if (isVideo) {
-                    Box(
+                    if (!poster) Box(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .size(42.dp)
@@ -3623,7 +3627,7 @@ internal fun RelayMessageBubbleContent(
                         )
                     }
                     Text(
-                        text = "VIDEO",
+                        text = if (poster) "VIDEO PREVIEW" else "VIDEO",
                         fontFamily = OrbMonoFontFamily,
                         fontSize = 9.sp,
                         letterSpacing = 0.8.sp,
@@ -3692,6 +3696,32 @@ internal fun RelayMessageBubbleContent(
                 fontSize = 11.sp,
                 color = palette.fgSubtle,
             )
+        }
+
+        message.channel == RelayChannel.WHATSAPP &&
+            (message.kind == RelayAttachments.Kind.VIDEO || message.ephemeral == RelayAttachments.Ephemeral.VIEW_ONCE) -> {
+            val context = LocalContext.current
+            var attempt by remember(message.id) { mutableIntStateOf(0) }
+            var loading by remember(message.id) { mutableStateOf(true) }
+            LaunchedEffect(message.id, attempt) {
+                loading = true
+                try { RelayArchiveRetry.fetch(context, message, manual = attempt > 0) }
+                finally { loading = false }
+            }
+            Column {
+                Text(if (message.ephemeral == RelayAttachments.Ephemeral.VIEW_ONCE) "View-once media" else "Video",
+                    fontFamily = OrbBodyFontFamily, color = palette.fgMuted)
+                if (loading) Text("Checking availability…", color = palette.fgSubtle)
+                else Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    if (RelayArchiveRetry.eligible(message)) Text("Retry",
+                        Modifier.clickable { attempt++ }.padding(vertical = 8.dp), color = palette.fgMuted)
+                    Text("Open WhatsApp", Modifier.clickable { openWhatsAppChat(context, message.contactId) }
+                        .padding(vertical = 8.dp), color = palette.fgMuted)
+                }
+                cleanMediaCaption(message.body).takeIf { it.isNotBlank() }?.let {
+                    LinkifiedMessageText(text = it, palette = palette)
+                }
+            }
         }
 
         message.state == RelayAttachments.State.PLACEHOLDER -> {

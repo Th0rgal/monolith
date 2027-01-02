@@ -1041,6 +1041,9 @@ class RelaySyncEngine:
             with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
                 if 200 <= resp.status < 300:
                     data = resp.read(limit + 1)
+                    length = resp.headers.get("Content-Length")
+                    if length is not None and int(length) != len(data):
+                        return None
                     return data if len(data) <= limit else None
         except Exception:
             return None
@@ -1139,20 +1142,27 @@ class RelaySyncEngine:
             body = str(m["body"]).strip().lower()
             m["voice"] = body.startswith(("🎤", "🎵", "[voice]", "[audio]", "voice message", "voice note", "audio message"))
             m["video"] = body.startswith(("🎥", "📹", "🎬", "[video]")) or body == "video"
-            # A missed receipt has no media type or caption. Never guess from
-            # nearby photos, even in the same chat. Retry late previews by ID.
-            if m["channel"] == "WA" and body.startswith("①"):
+            # WhatsApp videos and private receipts have provider IDs. Fetch
+            # directly even when the list page has moved past a late upload.
+            once = body.startswith("①")
+            if m["channel"] == "WA" and (once or m["video"]):
                 mid = int(m["id"])
                 remote_id = str(m.get("remote_msg_id") or "")
                 if not remote_id or attempted >= 5 or now < self._media_retry.get(mid, 0):
                     continue
                 attempted += 1
                 arc_id = urllib.parse.quote(remote_id, safe="")
-                raw = self._http_bytes(f"{self.gateway_url}/api/media-archive/items/{arc_id}/bytes", tok, timeout_sec=6)
-                preview = _encode_premul_rgba(raw, 260, 180, square_crop=False) if raw else None
+                raw = self._http_bytes(f"{self.gateway_url}/api/media-archive/items/{arc_id}/bytes",
+                                       tok, timeout_sec=30)
+                if raw and (raw[4:8] == b"ftyp" or raw.startswith(b"\x1aE\xdf\xa3")):
+                    self._save_video(mid, raw)
+                    self._media_retry.pop(mid, None)
+                    continue
+                preview = (_encode_premul_rgba(raw, 260, 180) if once else _image_preview(raw)) if raw else None
                 if preview:
                     blob, width, height = preview
-                    path = media_dir / f"msg_{mid}.rgba"
+                    suffix = ".rgba" if once else ".poster.rgba"
+                    path = media_dir / f"msg_{mid}{suffix}"
                     path.write_bytes(blob)
                     self.store.set_message_media(mid, str(path), width, height)
                     self._media_retry.pop(mid, None)

@@ -106,8 +106,8 @@ class SecureImageActivity : ComponentActivity() {
         val archiveMsgId = message.mediaMsgId
         setContent {
             if (message.kind == RelayAttachments.Kind.VIDEO) {
-                SecureVideoViewer(mediaFile, isViewOnce, onDismiss = { finish() },
-                    onPurge = { purgeAndFinish(rowId, mediaFile, archiveMsgId) })
+                SecureVideoViewer(mediaFile, message, onDismiss = { finish() },
+                    onPurge = { purgeAndFinish(rowId, it, archiveMsgId) })
                 return@setContent
             }
             SecureImageViewer(

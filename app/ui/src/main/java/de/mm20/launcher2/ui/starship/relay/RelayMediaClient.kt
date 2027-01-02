@@ -205,11 +205,15 @@ object RelayMediaClient {
     }
 
     private fun RelayMessage.exactViewOnce() =
-        channel == RelayChannel.WHATSAPP && ephemeral == RelayAttachments.Ephemeral.VIEW_ONCE &&
-            (!gatewayId.isNullOrBlank() || body == RelayAttachments.MISSED_VIEW_ONCE)
+        channel == RelayChannel.WHATSAPP && ephemeral == RelayAttachments.Ephemeral.VIEW_ONCE
 
     internal fun canAttachArchive(row: RelayMessage, id: String, reserved: Set<String>): Boolean =
-        if (row.exactViewOnce()) id == row.gatewayId else id !in reserved
+        when {
+            row.exactViewOnce() -> id.isNotBlank() && id == row.gatewayId
+            row.channel == RelayChannel.WHATSAPP && row.kind == RelayAttachments.Kind.VIDEO &&
+                !row.gatewayId.isNullOrBlank() -> id == row.gatewayId && id !in reserved
+            else -> id !in reserved
+        }
 
     private suspend fun syncInternal(
         context: Context,
@@ -226,14 +230,25 @@ object RelayMediaClient {
             sinceMs = minTsMs,
             limit = if (contactId != null) 80 else 120,
         )
+        // An upload may arrive after the receipt, or fall outside the newest archive page.
+        // Retry by provider ID independently of the fuzzy matcher's attempt budget.
+        candidates.asSequence().filter { it.exactViewOnce() && RelayArchiveRetry.eligible(it) }
+            .take(4).forEach { row ->
+                scope.launch {
+                    if (RelayArchiveRetry.fetch(context, row) == null && nowMs - row.timestamp < 60_000) {
+                        kotlinx.coroutines.delay(35_000)
+                        RelayArchiveRetry.fetch(context, row)
+                    }
+                }
+            }
         if (candidates.isEmpty()) return
 
         // Do not let a nearby caption or another placeholder claim a private preview.
         val reserved = RelayStore.viewOnceArchiveIds(context, minTsMs)
-        val claimedRows = candidates.filter { row ->
+        val claimedRows = candidates.filterNot { it.exactViewOnce() }.filter { row ->
             val maxAttemptsForRow = if (contactId != null) MAX_ATTEMPTS + 2 else MAX_ATTEMPTS
             nowMs - row.timestamp <= MAX_AGE_MS &&
-                (row.exactViewOnce() || row.state != RelayAttachments.State.PLACEHOLDER || getRowAttempts(row.id) < maxAttemptsForRow) &&
+                (row.state != RelayAttachments.State.PLACEHOLDER || getRowAttempts(row.id) < maxAttemptsForRow) &&
                 inFlightRowIds.add(row.id)
         }
         if (claimedRows.isEmpty()) return
@@ -284,7 +299,8 @@ object RelayMediaClient {
                 } else {
                     CAPTION_MATCH_WINDOW_MS
                 }
-                val matched = if (row.exactViewOnce()) pool.firstOrNull() else candidateKeys.firstNotNullOfOrNull { key ->
+                val matched = pool.firstOrNull { row.channel == RelayChannel.WHATSAPP && it.msgId == row.gatewayId }
+                    ?: candidateKeys.firstNotNullOfOrNull { key ->
                     match(key, row.timestamp, pool, now, windowMs = windowMs)
                 } ?: if (row.state == RelayAttachments.State.PLACEHOLDER) {
                     matchByTime(row.timestamp, pool, now)
@@ -404,7 +420,7 @@ object RelayMediaClient {
         }
     }
 
-    private fun fetchItems(config: RelayGatewayConfig, sinceUnix: Long): List<Item>? {
+    internal fun fetchItems(config: RelayGatewayConfig, sinceUnix: Long): List<Item>? {
         var conn: HttpURLConnection? = null
         return try {
             conn = RelayGateway.openGet(
@@ -461,6 +477,7 @@ object RelayMediaClient {
         input: InputStream,
         targetDir: File,
         expectedSha256: String?,
+        expectedBytes: Long? = null,
     ): Pair<String, File>? {
         if (!targetDir.exists()) targetDir.mkdirs()
         val tmpFile = File(targetDir, ".relay_tmp_${System.nanoTime()}_${tmpCounter.incrementAndGet()}")
@@ -472,13 +489,14 @@ object RelayMediaClient {
                 while (true) {
                     val n = input.read(buf)
                     if (n <= 0) break
+                    if (expectedBytes != null && totalBytes + n > expectedBytes) throw java.io.IOException("Excess media bytes")
                     digest.update(buf, 0, n)
                     output.write(buf, 0, n)
                     totalBytes += n
                 }
                 output.fd.sync()
             }
-            if (totalBytes <= 0L) {
+            if (totalBytes <= 0L || (expectedBytes != null && totalBytes != expectedBytes)) {
                 tmpFile.delete()
                 return null
             }
@@ -516,6 +534,7 @@ object RelayMediaClient {
                 url = "${config.baseUrl}/api/media-archive/items/$encodedId/bytes",
                 token = config.token,
             )
+            if (item.mime.startsWith("video/")) conn.readTimeout = 45_000
             val code = conn.responseCode
             if (code !in 200..299) {
                 Log.d(TAG, "download msg_id=${item.msgId} HTTP $code")

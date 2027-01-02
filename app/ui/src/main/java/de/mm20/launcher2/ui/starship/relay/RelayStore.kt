@@ -1797,7 +1797,7 @@ object RelayStore {
                 "id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE media_msg_id=? AND id<>?)",
                 arrayOf(msgId.toString(), mediaMsgId, msgId.toString()),
             )
-        } else database.update("messages", cv, "id=?", arrayOf(msgId.toString()))
+        } else database.update("messages", cv, "id=? AND state!='purged'", arrayOf(msgId.toString()))
         if (changed == 0) return
         notifyMessagesChanged()
     }
