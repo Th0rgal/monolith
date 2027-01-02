@@ -20,6 +20,9 @@
 
 ## Conversation controls
 
+- On the Razr, Relay favorites and Android contact stars sync both ways with Contacts access. The first sync keeps both sets of favorites. Later, pinning or unpinning in Relay changes the Android star, and starring or unstarring in Contacts changes the Relay pin. Only a unique full phone number match qualifies. Group chats, archived conversations and ambiguous matches stay separate.
+- Incoming Telegram messages refresh the conversation title for a single linked chat whose name still matches its previous Telegram title. Relay keeps custom names and merged conversations intact.
+
 - In a WhatsApp, Signal or Telegram group, type **@** in a new text message, then filter by name or handle. Tap or click a member, or use **↑ / ↓** and **Enter** on desktop. **Esc** dismisses suggestions. A selection carries the member ID through normal text edits. Editing the handle removes the tag. Lookup sends no read receipt.
 - Relay uses the group's current membership when sending. Telegram can return up to 500 visible participants, including people without usernames. Hidden member lists, broadcasts and unavailable bridges can leave the picker empty. Send tagged text separately from attachments.
 

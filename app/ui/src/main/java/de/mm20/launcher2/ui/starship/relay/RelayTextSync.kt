@@ -234,6 +234,9 @@ object RelayTextSync {
                 else -> continue
             }
             if (isWhatsAppStatus(channel, msg.chatJid)) continue
+            if (channel == RelayChannel.TELEGRAM && !msg.fromMe &&
+                RelayStore.refreshTelegramTitle(context, msg.chatJid, msg.chatName, normalizeToEpochMs(msg.tsUnix))
+            ) enrichedAny = true
             if (msg.chatPhone.isNotBlank() && checkedPhones.add(channel to msg.chatJid) &&
                 RelayStore.fillChatPhone(context, channel, msg.chatJid, msg.chatPhone)
             ) enrichedAny = true

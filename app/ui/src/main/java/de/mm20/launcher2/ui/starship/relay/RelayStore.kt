@@ -163,6 +163,7 @@ object RelayStore {
             }
             refreshContacts()
             RelayOutbox.recover(context.applicationContext)
+            RelayContactStars.start(context.applicationContext)
         }
     }
 
@@ -1132,6 +1133,31 @@ object RelayStore {
         }
         notifyMessagesChanged()
         return toRemove.size
+    }
+
+    internal fun refreshTelegramTitle(context: Context, jid: String, name: String, timestamp: Long): Boolean {
+        val title = sanitizeDisplayName(name)
+        if (!jid.startsWith("tg:") || title.isBlank() || title == jid || title == OUTGOING_SENDER) return false
+        if (contacts.value.none { it.displayName != title && it.identities.singleOrNull()?.externalKey == jid }) return false
+        val database = db(context)
+        database.beginTransaction()
+        try {
+            val contact = database.rawQuery(
+                """SELECT c.id FROM identities i JOIN contacts c ON c.id=i.contact_id
+                   WHERE i.channel='TG' AND i.external_key=? AND i.raw_title<>?
+                     AND c.display_name=i.raw_title
+                     AND NOT EXISTS (SELECT 1 FROM identities j WHERE j.contact_id=c.id AND j.id<>i.id)
+                     AND NOT EXISTS (SELECT 1 FROM messages m
+                         WHERE m.contact_id=c.id AND m.is_outgoing=0 AND m.timestamp>?)""",
+                arrayOf(jid, title, timestamp.toString()),
+            ).use { if (it.moveToFirst()) it.getString(0) else null } ?: return false
+            database.execSQL("UPDATE contacts SET display_name=? WHERE id=?", arrayOf(title, contact))
+            database.execSQL("UPDATE identities SET raw_title=? WHERE contact_id=?", arrayOf(title, contact))
+            database.setTransactionSuccessful()
+            return true
+        } finally {
+            database.endTransaction()
+        }
     }
 
     /** Only enrich exact chat matches. A display name alone cannot identify an SMS recipient. */
