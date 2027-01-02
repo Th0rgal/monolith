@@ -552,6 +552,25 @@ class RelayDesktopStore:
         edited_target_raw = int(item.get("edited_target_ts") or 0)
 
         with self._lock, self._connect() as conn:
+            # A replay can carry a newer Telegram title even when we already
+            # have the message. Only replace an automatic, single-chat label.
+            if (ch == "TG" and chat_jid.startswith("tg:") and chat_name
+                    and chat_name != chat_jid and chat_name != OUTGOING_SENDER
+                    and not from_me and not react_emoji and not edited_target_raw):
+                row = conn.execute("""
+                    SELECT i.id, i.contact_id FROM identities i
+                    JOIN contacts c ON c.id=i.contact_id
+                    WHERE i.channel='TG' AND i.external_key=? AND i.raw_title<>?
+                      AND c.display_name=i.raw_title
+                      AND NOT EXISTS (SELECT 1 FROM identities j
+                                      WHERE j.contact_id=c.id AND j.id<>i.id)
+                      AND NOT EXISTS (SELECT 1 FROM messages m
+                                      WHERE m.contact_id=c.id AND m.is_outgoing=0 AND m.timestamp_ms>?)
+                """, (chat_jid, chat_name, ts_ms)).fetchone()
+                if row:
+                    conn.execute("UPDATE contacts SET display_name=? WHERE id=?", (chat_name, row["contact_id"]))
+                    conn.execute("UPDATE identities SET raw_title=? WHERE id=?", (chat_name, row["id"]))
+
             # Resolve keyed receipts before title matching. Repeated sync pages
             # should not re-create identities or dirty an unchanged conversation.
             client = str(item.get("client_message_id") or "") if from_me else ""
